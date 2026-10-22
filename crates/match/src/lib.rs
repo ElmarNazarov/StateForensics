@@ -1,1 +1,516 @@
+//! Identity model and match engine (spec §8.2, SF-FR-11/12).
+//!
+//! Order of evaluation: approved crosswalk → composite key. Key collisions and crosswalk
+//! conflicts become `Ambiguous`. Fuzzy scoring only produces *review candidates*; a fuzzy
+//! score never makes an identity decisive (SF-NFR-06: zero false definitive matches).
 
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use sf_canonical::{Value, sha256_ref};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchRecord {
+    pub record_ref: String,
+    pub source: String,
+    /// Normalized source key string (joined key values).
+    pub external_id: String,
+    /// Canonical fields after field mapping (logical field names).
+    pub fields: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SourceMapping {
+    /// Logical key fields as found in this source (after field mapping).
+    #[serde(default)]
+    pub key: Vec<String>,
+    #[serde(default, rename = "useCrosswalk")]
+    pub use_crosswalk: bool,
+    /// Approved key normalisation per key field: trim | upper | lower | none.
+    #[serde(default)]
+    pub normalize: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParentRef {
+    #[serde(rename = "entityType")]
+    pub entity_type: String,
+    pub key: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EntityTypeCfg {
+    pub name: String,
+    pub key: Vec<String>,
+    #[serde(default)]
+    pub regulated: bool,
+    #[serde(default)]
+    pub parent: Option<ParentRef>,
+    pub sources: BTreeMap<String, SourceMapping>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrosswalkEntry {
+    pub source: String,
+    #[serde(default)]
+    pub namespace: String,
+    #[serde(rename = "externalId")]
+    pub external_id: String,
+    #[serde(rename = "logicalId")]
+    pub logical_id: String,
+    pub status: String,
+    #[serde(default, rename = "validFrom")]
+    pub valid_from: Option<String>,
+    #[serde(default, rename = "validTo")]
+    pub valid_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FuzzyFeature {
+    pub field: String,
+    pub kind: String,
+    #[serde(default = "one")]
+    pub weight: f64,
+    #[serde(default)]
+    pub param: Option<String>,
+}
+fn one() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FuzzyCfg {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, rename = "blockingKeys")]
+    pub blocking_keys: Vec<String>,
+    #[serde(default)]
+    pub features: Vec<FuzzyFeature>,
+    #[serde(default = "thr")]
+    pub threshold: f64,
+    #[serde(default = "mar")]
+    pub margin: f64,
+    #[serde(default = "cap", rename = "maxCandidates")]
+    pub max_candidates: usize,
+}
+fn thr() -> f64 {
+    0.9
+}
+fn mar() -> f64 {
+    0.05
+}
+fn cap() -> usize {
+    50
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchInput {
+    pub entity_type: EntityTypeCfg,
+    pub records: Vec<MatchRecord>,
+    #[serde(default)]
+    pub crosswalk: Vec<CrosswalkEntry>,
+    #[serde(default)]
+    pub fuzzy: Option<FuzzyCfg>,
+    /// Evaluation instant for crosswalk validity (RFC 3339). Explicit for determinism.
+    #[serde(default)]
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Candidate {
+    pub record_ref: String,
+    pub logical_id: String,
+    pub score: f64,
+    pub components: BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Assignment {
+    Matched { logical_id: String, method: String },
+    Ambiguous { reason: String, candidates: Vec<String> },
+    Unmatched { reason: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Conflict {
+    pub kind: String,
+    pub logical_id: String,
+    pub records: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MatchStats {
+    pub records: usize,
+    pub matched: usize,
+    pub ambiguous: usize,
+    pub unmatched: usize,
+    pub fuzzy_candidates: usize,
+    pub fuzzy_limit_hits: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchOutput {
+    pub assignments: BTreeMap<String, Assignment>,
+    /// logical id → source → record refs
+    pub entities: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    pub parents: BTreeMap<String, String>,
+    pub conflicts: Vec<Conflict>,
+    pub review_queue: Vec<Candidate>,
+    pub stats: MatchStats,
+    pub digest: String,
+}
+
+fn norm_key(v: &Value, how: Option<&str>) -> Option<String> {
+    if v.is_missing() {
+        return None;
+    }
+    let s = v.to_string();
+    Some(match how {
+        Some("trim") => s.trim().to_string(),
+        Some("upper") => s.trim().to_uppercase(),
+        Some("lower") => s.trim().to_lowercase(),
+        _ => s,
+    })
+}
+
+pub fn logical_id_for(entity_type: &str, parts: &[String]) -> String {
+    format!("{}:{}", entity_type, parts.join("|"))
+}
+
+fn crosswalk_valid(e: &CrosswalkEntry, as_of: Option<&str>) -> bool {
+    if e.status != "approved" {
+        return false;
+    }
+    let Some(t) = as_of else { return e.valid_to.is_none() };
+    let after_start = e.valid_from.as_deref().is_none_or(|f| f <= t);
+    let before_end = e.valid_to.as_deref().is_none_or(|to| t < to);
+    after_start && before_end
+}
+
+pub fn run(input: &MatchInput) -> MatchOutput {
+    let et = &input.entity_type;
+    let mut assignments: BTreeMap<String, Assignment> = BTreeMap::new();
+    let mut stats = MatchStats { records: input.records.len(), ..Default::default() };
+
+    // Approved crosswalk index: (source, external id) → logical ids.
+    let mut xw: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
+    for e in input.crosswalk.iter().filter(|e| crosswalk_valid(e, input.as_of.as_deref())) {
+        xw.entry((e.source.as_str(), e.external_id.as_str())).or_default().insert(e.logical_id.as_str());
+    }
+
+    for r in &input.records {
+        let Some(map) = et.sources.get(&r.source) else {
+            assignments.insert(r.record_ref.clone(), Assignment::Unmatched { reason: "source_not_mapped".into() });
+            continue;
+        };
+        let a = if map.use_crosswalk {
+            match xw.get(&(r.source.as_str(), r.external_id.as_str())) {
+                Some(ids) if ids.len() == 1 => Assignment::Matched { logical_id: ids.iter().next().unwrap().to_string(), method: "crosswalk".into() },
+                Some(ids) => Assignment::Ambiguous { reason: "crosswalk_conflict".into(), candidates: ids.iter().map(|s| s.to_string()).collect() },
+                None => Assignment::Unmatched { reason: "no_approved_crosswalk".into() },
+            }
+        } else {
+            let keys = if map.key.is_empty() { &et.key } else { &map.key };
+            let parts: Option<Vec<String>> = keys
+                .iter()
+                .map(|k| r.fields.get(k).and_then(|v| norm_key(v, map.normalize.get(k).map(String::as_str))))
+                .collect();
+            match parts {
+                Some(p) => Assignment::Matched { logical_id: logical_id_for(&et.name, &p), method: if p.len() > 1 { "composite".into() } else { "exact".into() } },
+                None => Assignment::Unmatched { reason: "missing_key".into() },
+            }
+        };
+        assignments.insert(r.record_ref.clone(), a);
+    }
+
+    // Collision detection: distinct external ids from the same source on one logical id.
+    let by_ref: BTreeMap<&str, &MatchRecord> = input.records.iter().map(|r| (r.record_ref.as_str(), r)).collect();
+    let mut groups: BTreeMap<(String, String), BTreeSet<(String, String)>> = BTreeMap::new();
+    for (rref, a) in &assignments {
+        if let Assignment::Matched { logical_id, .. } = a {
+            let r = by_ref[rref.as_str()];
+            groups.entry((logical_id.clone(), r.source.clone())).or_default().insert((r.external_id.clone(), rref.clone()));
+        }
+    }
+    let mut conflicts = Vec::new();
+    for ((lid, _src), members) in &groups {
+        let ext: BTreeSet<&String> = members.iter().map(|(e, _)| e).collect();
+        if ext.len() > 1 {
+            let refs: Vec<String> = members.iter().map(|(_, r)| r.clone()).collect();
+            for rr in &refs {
+                assignments.insert(rr.clone(), Assignment::Ambiguous { reason: "key_collision".into(), candidates: vec![lid.clone()] });
+            }
+            conflicts.push(Conflict { kind: "key_collision".into(), logical_id: lid.clone(), records: refs });
+        }
+    }
+
+    // Bounded fuzzy candidates for unmatched records (review only).
+    let mut review_queue = Vec::new();
+    if let Some(fz) = input.fuzzy.as_ref().filter(|f| f.enabled) {
+        let mut targets: BTreeMap<String, &MatchRecord> = BTreeMap::new();
+        for (rref, a) in &assignments {
+            if let Assignment::Matched { logical_id, .. } = a {
+                targets.entry(logical_id.clone()).or_insert(by_ref[rref.as_str()]);
+            }
+        }
+        let block_of = |r: &MatchRecord| -> Option<Vec<String>> { fz.blocking_keys.iter().map(|k| r.fields.get(k).and_then(|v| norm_key(v, Some("lower")))).collect() };
+        let mut blocks: BTreeMap<Vec<String>, Vec<(&String, &MatchRecord)>> = BTreeMap::new();
+        for (lid, r) in &targets {
+            if let Some(b) = block_of(r) {
+                blocks.entry(b).or_default().push((lid, r));
+            }
+        }
+        let unmatched: Vec<&MatchRecord> = input
+            .records
+            .iter()
+            .filter(|r| matches!(assignments.get(&r.record_ref), Some(Assignment::Unmatched { .. })))
+            .collect();
+        let scored: Vec<(String, Vec<Candidate>, bool)> = unmatched
+            .par_iter()
+            .map(|r| {
+                let Some(b) = block_of(r) else { return (r.record_ref.clone(), vec![], false) };
+                let pool = blocks.get(&b).map(Vec::as_slice).unwrap_or(&[]);
+                let limited = pool.len() > fz.max_candidates;
+                let mut cands: Vec<Candidate> = pool
+                    .iter()
+                    .filter(|(_, t)| t.source != r.source)
+                    .take(fz.max_candidates)
+                    .map(|(lid, t)| score(r, t, lid, fz))
+                    .collect();
+                cands.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.logical_id.cmp(&b.logical_id)));
+                (r.record_ref.clone(), cands, limited)
+            })
+            .collect();
+        for (rref, cands, limited) in scored {
+            if limited {
+                stats.fuzzy_limit_hits += 1;
+            }
+            let above: Vec<&Candidate> = cands.iter().filter(|c| c.score >= fz.threshold).collect();
+            if above.is_empty() {
+                continue;
+            }
+            let clear_winner = above.len() == 1 || above[0].score - above[1].score >= fz.margin;
+            let reason = if !clear_winner {
+                "fuzzy_margin_insufficient"
+            } else if et.regulated {
+                "fuzzy_regulated_requires_review"
+            } else {
+                "fuzzy_requires_review"
+            };
+            stats.fuzzy_candidates += above.len();
+            assignments.insert(rref.clone(), Assignment::Ambiguous { reason: reason.into(), candidates: above.iter().map(|c| c.logical_id.clone()).collect() });
+            review_queue.extend(above.into_iter().cloned());
+        }
+    }
+
+    // Entities and parents.
+    let mut entities: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    let mut parents = BTreeMap::new();
+    for (rref, a) in &assignments {
+        match a {
+            Assignment::Matched { logical_id, .. } => {
+                let r = by_ref[rref.as_str()];
+                entities.entry(logical_id.clone()).or_default().entry(r.source.clone()).or_default().push(rref.clone());
+                if let Some(p) = &et.parent {
+                    let parts: Option<Vec<String>> = p.key.iter().map(|k| r.fields.get(k).and_then(|v| norm_key(v, None))).collect();
+                    if let Some(parts) = parts {
+                        parents.insert(logical_id.clone(), logical_id_for(&p.entity_type, &parts));
+                    }
+                }
+                stats.matched += 1;
+            }
+            Assignment::Ambiguous { .. } => stats.ambiguous += 1,
+            Assignment::Unmatched { .. } => stats.unmatched += 1,
+        }
+    }
+    let digest = sha256_ref(&(&assignments, &conflicts, &review_queue));
+    MatchOutput { assignments, entities, parents, conflicts, review_queue, stats, digest }
+}
+
+fn score(r: &MatchRecord, t: &MatchRecord, lid: &str, fz: &FuzzyCfg) -> Candidate {
+    let mut comps = BTreeMap::new();
+    let mut total = 0.0;
+    let mut wsum = 0.0;
+    for f in &fz.features {
+        let a = r.fields.get(&f.field).unwrap_or(&Value::Absent);
+        let b = t.fields.get(&f.field).unwrap_or(&Value::Absent);
+        let s = feature(a, b, &f.kind, f.param.as_deref());
+        comps.insert(f.field.clone(), s);
+        total += s * f.weight;
+        wsum += f.weight;
+    }
+    let score = if wsum > 0.0 { (total / wsum * 1e6).round() / 1e6 } else { 0.0 };
+    Candidate { record_ref: r.record_ref.clone(), logical_id: lid.to_string(), score, components: comps }
+}
+
+fn feature(a: &Value, b: &Value, kind: &str, param: Option<&str>) -> f64 {
+    if a.is_missing() || b.is_missing() {
+        return 0.0;
+    }
+    match kind {
+        "exact" => (a == b) as u8 as f64,
+        "jaro_winkler" => strsim::jaro_winkler(&a.to_string().to_lowercase(), &b.to_string().to_lowercase()),
+        "decimal_close" => match (a.as_decimal(), b.as_decimal()) {
+            (Some((x, ux)), Some((y, uy))) if ux == uy => {
+                let tol: rust_decimal::Decimal = param.and_then(|p| p.parse().ok()).unwrap_or_default();
+                ((x - y).abs() <= tol) as u8 as f64
+            }
+            _ => 0.0,
+        },
+        "date_within_days" => {
+            let days: i64 = param.and_then(|p| p.parse().ok()).unwrap_or(0);
+            let parse = |v: &Value| match v {
+                Value::Time { v } => Some(v.date_naive()),
+                Value::Str { v } => chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").ok(),
+                _ => None,
+            };
+            match (parse(a), parse(b)) {
+                (Some(x), Some(y)) => ((x - y).num_days().abs() <= days) as u8 as f64,
+                _ => 0.0,
+            }
+        }
+        _ => 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(r: &str, src: &str, ext: &str, fields: &[(&str, Value)]) -> MatchRecord {
+        MatchRecord { record_ref: r.into(), source: src.into(), external_id: ext.into(), fields: fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+    }
+
+    fn et(sources: &[(&str, SourceMapping)]) -> EntityTypeCfg {
+        EntityTypeCfg { name: "order".into(), key: vec!["order_no".into()], regulated: false, parent: None, sources: sources.iter().map(|(s, m)| (s.to_string(), m.clone())).collect() }
+    }
+
+    #[test]
+    fn composite_key_matches_across_sources() {
+        let cfg = EntityTypeCfg { key: vec!["order_no".into(), "line".into()], ..et(&[("erp", SourceMapping::default()), ("wms", SourceMapping::default())]) };
+        let out = run(&MatchInput {
+            entity_type: cfg,
+            records: vec![
+                rec("e1", "erp", "1|1", &[("order_no", Value::id("1")), ("line", Value::id("1"))]),
+                rec("w1", "wms", "1|1", &[("order_no", Value::id("1")), ("line", Value::id("1"))]),
+            ],
+            crosswalk: vec![],
+            fuzzy: None,
+            as_of: None,
+        });
+        assert_eq!(out.entities.len(), 1);
+        assert_eq!(out.entities["order:1|1"].len(), 2);
+        assert!(matches!(&out.assignments["e1"], Assignment::Matched { method, .. } if method == "composite"));
+    }
+
+    #[test]
+    fn leading_zero_ids_are_distinct_entities() {
+        let out = run(&MatchInput {
+            entity_type: et(&[("erp", SourceMapping::default()), ("wms", SourceMapping::default())]),
+            records: vec![rec("e1", "erp", "0042", &[("order_no", Value::id("0042"))]), rec("w1", "wms", "42", &[("order_no", Value::id("42"))])],
+            crosswalk: vec![],
+            fuzzy: None,
+            as_of: None,
+        });
+        assert_eq!(out.entities.len(), 2);
+    }
+
+    #[test]
+    fn normalisation_collision_is_ambiguous_not_merged() {
+        let m = SourceMapping { normalize: [("order_no".to_string(), "upper".to_string())].into(), ..Default::default() };
+        let out = run(&MatchInput {
+            entity_type: et(&[("erp", m)]),
+            records: vec![rec("a", "erp", "ab", &[("order_no", Value::id("ab"))]), rec("b", "erp", "AB", &[("order_no", Value::id("AB"))])],
+            crosswalk: vec![],
+            fuzzy: None,
+            as_of: None,
+        });
+        assert!(matches!(&out.assignments["a"], Assignment::Ambiguous { reason, .. } if reason == "key_collision"));
+        assert_eq!(out.conflicts.len(), 1);
+        assert!(out.entities.is_empty());
+    }
+
+    #[test]
+    fn crosswalk_versions_and_conflicts() {
+        let m = SourceMapping { use_crosswalk: true, ..Default::default() };
+        let xw = |ext: &str, lid: &str, status: &str, from: Option<&str>, to: Option<&str>| CrosswalkEntry {
+            source: "1c".into(),
+            namespace: "doc".into(),
+            external_id: ext.into(),
+            logical_id: lid.into(),
+            status: status.into(),
+            valid_from: from.map(Into::into),
+            valid_to: to.map(Into::into),
+        };
+        let input = MatchInput {
+            entity_type: et(&[("1c", m)]),
+            records: vec![rec("r1", "1c", "ZK-1", &[]), rec("r2", "1c", "ZK-2", &[]), rec("r3", "1c", "ZK-3", &[])],
+            crosswalk: vec![
+                xw("ZK-1", "order:1", "approved", Some("2026-01-01"), Some("2026-06-01")),
+                xw("ZK-1", "order:9", "approved", Some("2026-06-01"), None),
+                xw("ZK-2", "order:2", "approved", None, None),
+                xw("ZK-2", "order:3", "approved", None, None),
+                xw("ZK-3", "order:4", "proposed", None, None),
+            ],
+            fuzzy: None,
+            as_of: Some("2026-03-01".into()),
+        };
+        let out = run(&input);
+        assert_eq!(out.assignments["r1"], Assignment::Matched { logical_id: "order:1".into(), method: "crosswalk".into() });
+        assert!(matches!(&out.assignments["r2"], Assignment::Ambiguous { reason, .. } if reason == "crosswalk_conflict"));
+        assert!(matches!(&out.assignments["r3"], Assignment::Unmatched { .. }));
+        let later = run(&MatchInput { as_of: Some("2026-07-01".into()), ..input });
+        assert_eq!(later.assignments["r1"], Assignment::Matched { logical_id: "order:9".into(), method: "crosswalk".into() });
+    }
+
+    #[test]
+    fn fuzzy_never_decisive_and_bounded() {
+        let mx = SourceMapping { use_crosswalk: true, ..Default::default() };
+        let fz = FuzzyCfg {
+            enabled: true,
+            blocking_keys: vec!["city".into()],
+            features: vec![FuzzyFeature { field: "name".into(), kind: "jaro_winkler".into(), weight: 1.0, param: None }],
+            threshold: 0.8,
+            margin: 0.05,
+            max_candidates: 2,
+        };
+        let mut records = vec![rec("x", "crm", "C-1", &[("name", Value::str("Acme Ltd")), ("city", Value::str("Riga"))])];
+        for i in 0..5 {
+            records.push(rec(&format!("t{i}"), "erp", &format!("{i}"), &[("order_no", Value::id(format!("{i}"))), ("name", Value::str("Acme Ltd")), ("city", Value::str("Riga"))]));
+        }
+        let out = run(&MatchInput { entity_type: et(&[("erp", SourceMapping::default()), ("crm", mx)]), records, crosswalk: vec![], fuzzy: Some(fz), as_of: None });
+        match &out.assignments["x"] {
+            Assignment::Ambiguous { reason, candidates } => {
+                assert_eq!(reason, "fuzzy_margin_insufficient");
+                assert!(candidates.len() <= 2);
+            }
+            other => panic!("expected ambiguous, got {other:?}"),
+        }
+        assert_eq!(out.stats.fuzzy_limit_hits, 1);
+    }
+
+    #[test]
+    fn deterministic_digest() {
+        let mk = || MatchInput {
+            entity_type: et(&[("erp", SourceMapping::default())]),
+            records: (0..50).map(|i| rec(&format!("r{i}"), "erp", &format!("{i}"), &[("order_no", Value::id(format!("{i}")))])).collect(),
+            crosswalk: vec![],
+            fuzzy: None,
+            as_of: None,
+        };
+        assert_eq!(run(&mk()).digest, run(&mk()).digest);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn never_merges_distinct_external_ids_from_one_source(ids in proptest::collection::btree_set("[a-c]{1,2}", 1..8)) {
+            let m = SourceMapping { normalize: [("order_no".to_string(), "upper".to_string())].into(), ..Default::default() };
+            let records: Vec<_> = ids.iter().enumerate().map(|(i, s)| rec(&format!("r{i}"), "erp", s, &[("order_no", Value::id(s.clone()))])).collect();
+            let out = run(&MatchInput { entity_type: et(&[("erp", m)]), records, crosswalk: vec![], fuzzy: None, as_of: None });
+            for srcs in out.entities.values() {
+                for refs in srcs.values() { proptest::prop_assert_eq!(refs.len(), 1); }
+            }
+        }
+    }
+}
