@@ -1,0 +1,280 @@
+use crate::value::Value;
+use chrono::{DateTime, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono_tz::Tz;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::str::FromStr;
+use thiserror::Error;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldType {
+    String,
+    Id,
+    Decimal,
+    Integer,
+    Bool,
+    Timestamp,
+    Date,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FieldSpec {
+    #[serde(rename = "type")]
+    pub ty: FieldType,
+    #[serde(default)]
+    pub unit: Option<String>,
+    /// Maximum fractional digits accepted; more digits is an error (never silent rounding).
+    #[serde(default)]
+    pub scale: Option<u32>,
+    /// Raw column/attribute name when it differs from the canonical field name.
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default, rename = "nullTokens")]
+    pub null_tokens: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DstPolicy {
+    /// Ambiguous local times (DST fold) are rejected. Default.
+    #[default]
+    Reject,
+    Earliest,
+    Latest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NormalizePolicy {
+    /// IANA zone used to interpret timestamps without offset.
+    #[serde(default = "utc")]
+    pub zone: String,
+    #[serde(default)]
+    pub dst: DstPolicy,
+    /// Trim surrounding whitespace of string/id values (explicit, approved normalisation).
+    #[serde(default)]
+    pub trim: bool,
+}
+
+fn utc() -> String {
+    "UTC".into()
+}
+
+impl Default for NormalizePolicy {
+    fn default() -> Self {
+        Self { zone: utc(), dst: DstPolicy::Reject, trim: false }
+    }
+}
+
+#[derive(Debug, Clone, Error, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "code", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NormError {
+    #[error("invalid decimal '{raw}'")]
+    InvalidDecimal { raw: String },
+    #[error("decimal '{raw}' exceeds scale {scale}")]
+    ScaleExceeded { raw: String, scale: u32 },
+    #[error("invalid integer '{raw}'")]
+    InvalidInteger { raw: String },
+    #[error("invalid boolean '{raw}'")]
+    InvalidBool { raw: String },
+    #[error("invalid timestamp '{raw}'")]
+    InvalidTimestamp { raw: String },
+    #[error("ambiguous local time '{raw}' in {zone} (DST)")]
+    AmbiguousLocalTime { raw: String, zone: String },
+    #[error("non-existent local time '{raw}' in {zone} (DST gap)")]
+    NonexistentLocalTime { raw: String, zone: String },
+    #[error("unknown time zone '{zone}'")]
+    UnknownZone { zone: String },
+    #[error("invalid date '{raw}'")]
+    InvalidDate { raw: String },
+}
+
+fn is_plain_decimal(s: &str) -> bool {
+    let body = s.strip_prefix(['-', '+']).unwrap_or(s);
+    let mut parts = body.splitn(2, '.');
+    let int = parts.next().unwrap_or("");
+    let frac = parts.next();
+    !int.is_empty()
+        && int.bytes().all(|b| b.is_ascii_digit())
+        && frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Normalize one raw field. `None` means the field was absent in the source record.
+pub fn normalize_field(raw: Option<&str>, spec: &FieldSpec, policy: &NormalizePolicy) -> Result<Value, NormError> {
+    let Some(raw0) = raw else { return Ok(Value::Absent) };
+    let s = if policy.trim || !matches!(spec.ty, FieldType::String | FieldType::Id) { raw0.trim() } else { raw0 };
+    if spec.null_tokens.iter().any(|t| t == s) {
+        return Ok(Value::Null);
+    }
+    if s.is_empty() && !matches!(spec.ty, FieldType::String) {
+        return Ok(Value::Null);
+    }
+    match spec.ty {
+        FieldType::String => Ok(Value::str(s)),
+        FieldType::Id => Ok(Value::id(s)),
+        FieldType::Decimal => {
+            if !is_plain_decimal(s) {
+                return Err(NormError::InvalidDecimal { raw: s.into() });
+            }
+            let d = Decimal::from_str(s).map_err(|_| NormError::InvalidDecimal { raw: s.into() })?;
+            if let Some(scale) = spec.scale
+                && d.scale() > scale
+            {
+                // Only reject when significant digits would be lost.
+                let n = d.normalize();
+                if n.scale() > scale {
+                    return Err(NormError::ScaleExceeded { raw: s.into(), scale });
+                }
+            }
+            Ok(Value::dec(d, spec.unit.as_deref()))
+        }
+        FieldType::Integer => {
+            let body = s.strip_prefix(['-', '+']).unwrap_or(s);
+            if body.is_empty() || !body.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(NormError::InvalidInteger { raw: s.into() });
+            }
+            let d = Decimal::from_str(s).map_err(|_| NormError::InvalidInteger { raw: s.into() })?;
+            Ok(Value::dec(d, spec.unit.as_deref()))
+        }
+        FieldType::Bool => match s {
+            "true" | "TRUE" | "True" => Ok(Value::Bool { v: true }),
+            "false" | "FALSE" | "False" => Ok(Value::Bool { v: false }),
+            _ => Err(NormError::InvalidBool { raw: s.into() }),
+        },
+        FieldType::Timestamp => parse_timestamp(s, policy).map(|v| Value::Time { v }),
+        FieldType::Date => NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            .map(|d| Value::str(d.format("%Y-%m-%d").to_string()))
+            .map_err(|_| NormError::InvalidDate { raw: s.into() }),
+    }
+}
+
+/// RFC 3339 with offset → UTC. Naive local time is interpreted in the policy zone;
+/// DST folds follow the explicit policy and DST gaps are always rejected.
+pub fn parse_timestamp(s: &str, policy: &NormalizePolicy) -> Result<DateTime<Utc>, NormError> {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+    let naive = NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f"))
+        .map_err(|_| NormError::InvalidTimestamp { raw: s.into() })?;
+    let tz: Tz = policy.zone.parse().map_err(|_| NormError::UnknownZone { zone: policy.zone.clone() })?;
+    match tz.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => Ok(dt.with_timezone(&Utc)),
+        LocalResult::Ambiguous(a, b) => match policy.dst {
+            DstPolicy::Reject => Err(NormError::AmbiguousLocalTime { raw: s.into(), zone: policy.zone.clone() }),
+            DstPolicy::Earliest => Ok(a.min(b).with_timezone(&Utc)),
+            DstPolicy::Latest => Ok(a.max(b).with_timezone(&Utc)),
+        },
+        LocalResult::None => Err(NormError::NonexistentLocalTime { raw: s.into(), zone: policy.zone.clone() }),
+    }
+}
+
+/// Normalize a whole record according to a field schema. Fields present in the raw record
+/// but not declared in the schema are reported (caller quarantines: no silent reinterpretation).
+pub fn normalize_record(
+    raw: &BTreeMap<String, Option<String>>,
+    schema: &BTreeMap<String, FieldSpec>,
+    policy: &NormalizePolicy,
+) -> Result<BTreeMap<String, Value>, (String, NormError)> {
+    let mut out = BTreeMap::new();
+    for (name, spec) in schema {
+        let col = spec.source.as_deref().unwrap_or(name);
+        let rawv = raw.get(col).map(|o| o.as_deref());
+        let v = match rawv {
+            None => Value::Absent,
+            Some(None) => Value::Null,
+            Some(Some(s)) => normalize_field(Some(s), spec, policy).map_err(|e| (name.clone(), e))?,
+        };
+        out.insert(name.clone(), v);
+    }
+    Ok(out)
+}
+
+/// Raw columns not declared in the schema (by raw column name).
+pub fn undeclared_columns(raw: &BTreeMap<String, Option<String>>, schema: &BTreeMap<String, FieldSpec>) -> Vec<String> {
+    raw.keys()
+        .filter(|k| !schema.iter().any(|(n, s)| s.source.as_deref().unwrap_or(n) == k.as_str()))
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn spec(ty: FieldType) -> FieldSpec {
+        FieldSpec { ty, unit: None, scale: None, source: None, null_tokens: vec![] }
+    }
+
+    #[test]
+    fn ids_keep_leading_zeros() {
+        let v = normalize_field(Some("000123"), &spec(FieldType::Id), &NormalizePolicy::default()).unwrap();
+        assert_eq!(v, Value::id("000123"));
+    }
+
+    #[test]
+    fn decimal_rejects_float_notation_and_locale() {
+        let p = NormalizePolicy::default();
+        for bad in ["1e3", "1,5", "1 000", "0x10", "", ".5", "5."] {
+            let r = normalize_field(Some(bad), &spec(FieldType::Decimal), &p);
+            assert!(bad.is_empty() && r == Ok(Value::Null) || r.is_err(), "{bad} -> {r:?}");
+        }
+        assert_eq!(
+            normalize_field(Some("10.50"), &spec(FieldType::Decimal), &p).unwrap(),
+            Value::dec(Decimal::from_str("10.50").unwrap(), None)
+        );
+    }
+
+    #[test]
+    fn decimal_scale_never_rounds() {
+        let mut s = spec(FieldType::Decimal);
+        s.scale = Some(2);
+        let p = NormalizePolicy::default();
+        assert!(matches!(normalize_field(Some("1.005"), &s, &p), Err(NormError::ScaleExceeded { .. })));
+        assert!(normalize_field(Some("1.500"), &s, &p).is_ok());
+    }
+
+    #[test]
+    fn dst_ambiguity_rejected_by_default_and_gap_always() {
+        let mut p = NormalizePolicy { zone: "Europe/Berlin".into(), ..Default::default() };
+        // 2026-10-25 02:30 occurs twice in Berlin.
+        assert!(matches!(parse_timestamp("2026-10-25 02:30:00", &p), Err(NormError::AmbiguousLocalTime { .. })));
+        p.dst = DstPolicy::Earliest;
+        assert_eq!(parse_timestamp("2026-10-25 02:30:00", &p).unwrap().to_rfc3339(), "2026-10-25T00:30:00+00:00");
+        // 2026-03-29 02:30 does not exist in Berlin.
+        assert!(matches!(parse_timestamp("2026-03-29 02:30:00", &p), Err(NormError::NonexistentLocalTime { .. })));
+    }
+
+    #[test]
+    fn null_tokens_and_absent() {
+        let mut s = spec(FieldType::Decimal);
+        s.null_tokens = vec!["N/A".into()];
+        let p = NormalizePolicy::default();
+        assert_eq!(normalize_field(Some("N/A"), &s, &p).unwrap(), Value::Null);
+        assert_eq!(normalize_field(None, &s, &p).unwrap(), Value::Absent);
+        let schema: BTreeMap<_, _> = [("qty".to_string(), s)].into();
+        let raw: BTreeMap<String, Option<String>> = [("other".to_string(), Some("1".into()))].into();
+        assert_eq!(normalize_record(&raw, &schema, &p).unwrap()["qty"], Value::Absent);
+        assert_eq!(undeclared_columns(&raw, &schema), vec!["other".to_string()]);
+    }
+
+    proptest! {
+        #[test]
+        fn decimal_parse_is_exact(int in -1_000_000_000i64..1_000_000_000, frac in 0u32..10_000) {
+            let raw = format!("{int}.{frac:04}");
+            let v = normalize_field(Some(&raw), &spec(FieldType::Decimal), &NormalizePolicy::default()).unwrap();
+            let (d, _) = v.as_decimal().unwrap();
+            prop_assert_eq!(d.to_string(), raw);
+        }
+
+        #[test]
+        fn normalization_is_deterministic(s in "[0-9]{1,12}") {
+            let p = NormalizePolicy::default();
+            let a = normalize_field(Some(&s), &spec(FieldType::Id), &p).unwrap();
+            let b = normalize_field(Some(&s), &spec(FieldType::Id), &p).unwrap();
+            prop_assert_eq!(a, b);
+        }
+    }
+}
