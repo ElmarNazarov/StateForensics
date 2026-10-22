@@ -1,8 +1,18 @@
 [package]
 name = "sf-graph"
+description = "Evidence graph, partial-order forensic timeline, hypotheses with evidence classes and impact scope"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+sf-canonical.workspace = true
+sf-diff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+petgraph.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
