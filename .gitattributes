@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.md text eol=lf
+*.xlsx binary
+*.zip binary
+*.png binary
+docs/specifications/technical-specification.md -text
