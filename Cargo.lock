@@ -766,6 +766,14 @@ dependencies = [
 [[package]]
 name = "sf-diff"
 version = "0.9.0"
+dependencies = [
+ "chrono",
+ "proptest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sf-canonical",
+]
 
 [[package]]
 name = "sf-engine"
