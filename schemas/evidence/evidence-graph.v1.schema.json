@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/evidence/evidence-graph.v1.json",
+  "title": "Evidence graph v1",
+  "type": "object",
+  "required": ["nodes", "edges", "digest"],
+  "properties": {
+    "digest": {"type": "string"},
+    "nodes": {"type": "array", "items": {"type": "object", "required": ["id", "kind"], "properties": {
+      "id": {"type": "string"},
+      "kind": {"enum": ["source_record", "state", "event", "transaction", "span", "queue_message", "handler", "entity_version", "rule_outcome", "snapshot_gap", "missing_event"]},
+      "source": {"type": "string"}, "label": {"type": "string"}, "time": {"type": ["string", "null"]}, "refs": {"type": "array", "items": {"type": "string"}}
+    }}},
+    "edges": {"type": "array", "items": {"type": "object", "required": ["src", "dst", "edge_kind", "confidence"], "properties": {
+      "src": {"type": "string"}, "dst": {"type": "string"},
+      "edge_kind": {"enum": ["identity", "transaction", "explicit_causation", "trace_parent", "observed_precedes", "dependency_hypothesis", "offset_contiguous", "entity_fk"]},
+      "confidence": {"enum": ["observed", "inferred", "unknown"]},
+      "method": {"type": "string"},
+      "evidence_refs": {"type": "array", "items": {"type": "string"}},
+      "conflict_flags": {"type": "array", "items": {"enum": ["cycle", "clock_conflict", "crosswalk_invalid", "ambiguous_endpoint"]}}
+    }}},
+    "hypotheses": {"type": "array", "items": {"type": "object", "required": ["id", "evidence_class", "statement"], "properties": {
+      "id": {"type": "string"}, "statement": {"type": "string"},
+      "evidence_class": {"enum": ["OBSERVED_FACT", "CORRELATED", "MECHANISM_SUPPORTED", "EXPERIMENT_SUPPORTED", "UNKNOWN"]},
+      "supporting_refs": {"type": "array", "items": {"type": "string"}},
+      "conflicting_refs": {"type": "array", "items": {"type": "string"}},
+      "missing_evidence": {"type": "array", "items": {"type": "string"}},
+      "origin": {"enum": ["rule", "ai"]}
+    }}}
+  }
+}

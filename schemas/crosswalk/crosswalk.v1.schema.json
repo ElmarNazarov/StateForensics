@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/crosswalk/crosswalk.v1.json",
+  "title": "Crosswalk revision v1",
+  "type": "object",
+  "required": ["revision", "entries"],
+  "properties": {
+    "revision": {"type": "integer", "minimum": 1},
+    "parentRevision": {"type": ["integer", "null"]},
+    "entries": {"type": "array", "items": {
+      "type": "object", "required": ["source", "namespace", "externalId", "logicalId", "status"],
+      "properties": {
+        "source": {"type": "string"}, "namespace": {"type": "string"},
+        "externalId": {"type": "string"}, "logicalId": {"type": "string"},
+        "validFrom": {"type": "string"}, "validTo": {"type": "string"},
+        "confidence": {"enum": ["exact", "reviewed", "suggested"]},
+        "status": {"enum": ["approved", "proposed", "rejected", "superseded"]},
+        "reviewId": {"type": "string"}
+      }
+    }}
+  }
+}

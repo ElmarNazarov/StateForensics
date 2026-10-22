@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/rule/rule-spec.v1.json",
+  "title": "RuleSpec v1 (mappings, authorities, invariants)",
+  "type": "object",
+  "required": ["ruleSpecVersion", "project", "entityTypes", "invariants"],
+  "additionalProperties": false,
+  "properties": {
+    "ruleSpecVersion": {"const": "v1"},
+    "project": {"type": "string"},
+    "version": {"type": "integer", "minimum": 1},
+    "entityTypes": {"type": "object", "additionalProperties": {"$ref": "#/$defs/entityType"}},
+    "authorities": {"type": "array", "items": {"$ref": "#/$defs/authority"}},
+    "conversions": {"type": "array", "items": {"$ref": "#/$defs/conversion"}},
+    "invariants": {"type": "array", "items": {"$ref": "#/$defs/invariant"}},
+    "matching": {"$ref": "#/$defs/matching"}
+  },
+  "$defs": {
+    "entityType": {
+      "type": "object", "required": ["key", "sources"],
+      "properties": {
+        "key": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "regulated": {"type": "boolean", "description": "Money/regulated: ambiguous identity never auto-decisive."},
+        "parent": {"type": "object", "properties": {"entityType": {"type": "string"}, "key": {"type": "array", "items": {"type": "string"}}}},
+        "sources": {"type": "object", "additionalProperties": {"type": "object", "required": ["entityType", "key"], "properties": {
+          "entityType": {"type": "string"},
+          "key": {"type": "array", "items": {"type": "string"}},
+          "fieldMap": {"type": "object", "additionalProperties": {"type": "string"}},
+          "normalize": {"type": "object", "additionalProperties": {"enum": ["trim", "upper", "lower", "strip-leading-zeros-forbidden", "none"]}},
+          "useCrosswalk": {"type": "boolean"}
+        }}}
+      }
+    },
+    "authority": {
+      "type": "object", "required": ["entityType", "field", "source", "version"],
+      "properties": {
+        "entityType": {"type": "string"}, "field": {"type": "string"}, "source": {"type": "string"},
+        "version": {"type": "integer"},
+        "lifecycle": {"type": "object", "properties": {"field": {"type": "string"}, "in": {"type": "array", "items": {"type": "string"}}}},
+        "validFrom": {"type": "string", "format": "date-time"}, "validTo": {"type": "string", "format": "date-time"},
+        "status": {"enum": ["draft", "approved", "revoked"]}
+      }
+    },
+    "conversion": {
+      "type": "object", "required": ["from", "to", "rate", "version", "status"],
+      "properties": {"from": {"type": "string"}, "to": {"type": "string"}, "rate": {"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$"}, "asOf": {"type": "string"}, "version": {"type": "integer"}, "status": {"enum": ["draft", "approved", "revoked"]}}
+    },
+    "invariant": {
+      "type": "object", "required": ["id", "version", "entityType", "statement", "status", "requires"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,80}$"},
+        "version": {"type": "integer", "minimum": 1},
+        "entityType": {"type": "string"},
+        "description": {"type": "string"},
+        "status": {"enum": ["draft", "approved", "revoked"]},
+        "precondition": {"$ref": "#/$defs/expr"},
+        "statement": {"$ref": "#/$defs/expr"},
+        "tolerance": {"type": "object", "properties": {"abs": {"type": "string"}, "scale": {"type": "integer"}}},
+        "lagSeconds": {"type": "integer", "minimum": 0},
+        "requires": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "expectedDifference": {"$ref": "#/$defs/expr"},
+        "severity": {"enum": ["low", "medium", "high", "critical"]},
+        "negativeControl": {"type": "object"}
+      }
+    },
+    "expr": {
+      "type": "object",
+      "description": "Typed AST: {op, args} | {field, source} | {authority} | {lit} | {children: {entityType, field, source}, agg}",
+      "properties": {
+        "op": {"enum": ["eq", "ne", "lt", "le", "gt", "ge", "and", "or", "not", "present", "absent", "in", "add", "sub", "mul", "within", "transition"]},
+        "args": {"type": "array", "items": {"$ref": "#/$defs/expr"}},
+        "field": {"type": "string"}, "source": {"type": "string"},
+        "authority": {"type": "string"},
+        "lit": {"type": "object"},
+        "set": {"type": "array"},
+        "agg": {"enum": ["sum", "count", "min", "max"]},
+        "children": {"type": "object"},
+        "allowed": {"type": "array", "items": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}}
+      }
+    },
+    "matching": {
+      "type": "object",
+      "properties": {
+        "fuzzy": {"type": "object", "properties": {
+          "enabled": {"type": "boolean"},
+          "blockingKeys": {"type": "array", "items": {"type": "string"}},
+          "features": {"type": "array", "items": {"type": "object", "properties": {"field": {"type": "string"}, "kind": {"enum": ["jaro_winkler", "exact", "decimal_close", "date_within_days"]}, "weight": {"type": "number"}, "param": {"type": "string"}}}},
+          "threshold": {"type": "number"}, "margin": {"type": "number"},
+          "maxCandidates": {"type": "integer", "minimum": 1, "maximum": 1000}
+        }}
+      }
+    }
+  }
+}

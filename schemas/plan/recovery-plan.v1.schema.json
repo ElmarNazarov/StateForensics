@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/plan/recovery-plan.v1.json",
+  "title": "RecoverySpec / ValidatedPlan v1",
+  "type": "object",
+  "required": ["plan_id", "case_digest", "verdict", "actions", "target_invariants"],
+  "properties": {
+    "plan_id": {"type": "string"},
+    "case_digest": {"type": "string"},
+    "verdict": {"enum": ["MODEL_ONLY", "LAB_VERIFIED", "FAILED", "UNKNOWN", "POLICY_DENIED", "NEEDS_REVIEW"]},
+    "target_invariants": {"type": "array", "items": {"type": "string"}},
+    "actions": {"type": "array", "maxItems": 100, "items": {"type": "object", "required": ["kind", "adapter", "logical_id", "idempotency_key"], "properties": {
+      "kind": {"enum": ["replay_event", "regenerate_projection", "rerun_backfill", "compensating_event", "recompute_view", "manual_correction"]},
+      "adapter": {"type": "string"}, "logical_id": {"type": "string"},
+      "params": {"type": "object"}, "idempotency_key": {"type": "string"},
+      "precondition_hash": {"type": "string"}, "depends_on": {"type": "array", "items": {"type": "integer"}},
+      "side_effects": {"type": "array", "items": {"type": "string"}}
+    }}},
+    "rejected_alternatives": {"type": "array", "items": {"type": "object", "properties": {"actions": {"type": "array"}, "reasons": {"type": "array", "items": {"type": "string"}}}}},
+    "expires_at": {"type": "string"},
+    "live_state_warning": {"const": "Live state may have changed since the evidence snapshot. This plan was rehearsed only in a lab/model and does not change any production system."}
+  }
+}

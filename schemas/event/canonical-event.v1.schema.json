@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/event/canonical-event.v1.json",
+  "title": "CanonicalEvent v1",
+  "description": "Immutable normalized event envelope (spec §7). Offsets are source-specific strings, never globally ordered.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["event_id", "source", "partition", "op", "entity_type", "source_key_ref", "schema_version", "observed_time", "classification", "digest"],
+  "properties": {
+    "event_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "source": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"},
+    "partition": {"type": "string", "maxLength": 128},
+    "offset": {"type": ["string", "null"], "maxLength": 128},
+    "transaction_ref": {"type": ["string", "null"]},
+    "op": {"enum": ["CREATE", "UPDATE", "DELETE", "SNAPSHOT", "TOMBSTONE", "OBSERVE"]},
+    "entity_type": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"},
+    "source_key_ref": {"type": "string", "description": "Tokenized source key (no raw PII)."},
+    "logical_entity_id": {"type": ["string", "null"]},
+    "schema_version": {"type": "string"},
+    "event_time": {"type": ["string", "null"], "format": "date-time"},
+    "observed_time": {"type": "string", "format": "date-time"},
+    "clock_uncertainty_ms": {"type": "integer", "minimum": 0},
+    "causation_ref": {"type": ["string", "null"]},
+    "correlation_ref": {"type": ["string", "null"]},
+    "trace_ref": {"type": ["string", "null"]},
+    "span_ref": {"type": ["string", "null"]},
+    "parent_span_ref": {"type": ["string", "null"]},
+    "before_ref": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$|^sha256:[a-z]+$"},
+    "after_ref": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$|^sha256:[a-z]+$"},
+    "fields": {"type": "object", "description": "Normalized typed field values", "additionalProperties": {"$ref": "#/$defs/value"}},
+    "classification": {"enum": ["synthetic", "sanitized", "restricted", "public"]},
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  },
+  "$defs": {
+    "value": {
+      "oneOf": [
+        {"type": "object", "required": ["t"], "properties": {"t": {"const": "absent"}}, "additionalProperties": false},
+        {"type": "object", "required": ["t"], "properties": {"t": {"const": "null"}}, "additionalProperties": false},
+        {"type": "object", "required": ["t", "v"], "properties": {"t": {"const": "str"}, "v": {"type": "string"}}, "additionalProperties": false},
+        {"type": "object", "required": ["t", "v"], "properties": {"t": {"const": "id"}, "v": {"type": "string"}}, "additionalProperties": false},
+        {"type": "object", "required": ["t", "v"], "properties": {"t": {"const": "dec"}, "v": {"type": "string", "pattern": "^-?[0-9]+(\\.[0-9]+)?$"}, "unit": {"type": "string"}}, "additionalProperties": false},
+        {"type": "object", "required": ["t", "v"], "properties": {"t": {"const": "bool"}, "v": {"type": "boolean"}}, "additionalProperties": false},
+        {"type": "object", "required": ["t", "v"], "properties": {"t": {"const": "time"}, "v": {"type": "string", "format": "date-time"}}, "additionalProperties": false}
+      ]
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/snapshot/snapshot.v1.json",
+  "title": "Snapshot reference v1",
+  "type": "object",
+  "required": ["snapshotId", "source", "method", "completeness", "inputDigest", "observedTime", "schemaVersion", "rowCount"],
+  "properties": {
+    "snapshotId": {"type": "string"}, "source": {"type": "string"},
+    "method": {"enum": ["file-import", "sql-repeatable-read", "sql-export-snapshot", "api-pagination", "cdc-snapshot", "stream-window"]},
+    "boundary": {"type": "object", "properties": {"startCursor": {"type": "string"}, "endCursor": {"type": "string"}, "transactionId": {"type": "string"}, "lsn": {"type": "string"}}},
+    "completeness": {"enum": ["declared-complete", "snapshot-boundary", "watermark", "partial", "unknown"]},
+    "partitions": {"type": "array", "items": {"type": "object", "properties": {"partition": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"}, "complete": {"type": "boolean"}}}},
+    "gaps": {"type": "array", "items": {"type": "object", "properties": {"partition": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"}, "reason": {"type": "string"}}}},
+    "inputDigest": {"type": "string"}, "cutoff": {"type": "string"}, "observedTime": {"type": "string"},
+    "schemaVersion": {"type": "string"}, "mappingVersion": {"type": "integer"},
+    "rowCount": {"type": "integer"}, "quarantinedCount": {"type": "integer"}
+  }
+}
