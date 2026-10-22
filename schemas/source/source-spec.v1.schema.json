@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/source/source-spec.v1.json",
+  "title": "SourceSpec v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["project", "sourceId", "adapter", "schemaVersion", "time", "keys"],
+  "properties": {
+    "project": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"},
+    "sourceId": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"},
+    "adapter": {"enum": ["csv-v1", "json-v1", "jsonl-v1", "xlsx-v1", "postgres-snapshot-v1", "mysql-snapshot-v1", "rest-v1", "odata-v4", "odata-v3", "debezium-postgres-v1", "debezium-mysql-v1", "kafka-v1", "rabbitmq-mirror-v1", "webhook-v1", "otlp-json-v1"]},
+    "location": {"type": "string", "description": "File path relative to the project import root, or URL of an approved read endpoint."},
+    "scope": {"type": "object", "properties": {
+      "tables": {"type": "array", "items": {"type": "string"}},
+      "entitySets": {"type": "array", "items": {"type": "string"}},
+      "topics": {"type": "array", "items": {"type": "string"}},
+      "queue": {"type": "string"},
+      "consumerGroup": {"type": "string"},
+      "entityType": {"type": "string"}
+    }, "additionalProperties": false},
+    "schemaVersion": {"type": "string"},
+    "checkpointRef": {"type": "string"},
+    "secretRef": {"type": "string", "pattern": "^(env|file|vault)://[A-Za-z0-9_./-]+$", "description": "Reference only; secret values are never accepted in specs."},
+    "piiPolicy": {"enum": ["deny-raw-cloud", "tokenize", "allow-sanitized"]},
+    "fieldClassifications": {"type": "object", "additionalProperties": {"enum": ["public", "internal", "pii", "secret", "money"]}},
+    "time": {"type": "object", "required": ["observedZone", "allowedLateSeconds"], "properties": {
+      "observedZone": {"type": "string"},
+      "allowedLateSeconds": {"type": "integer", "minimum": 0},
+      "clockUncertaintyMs": {"type": "integer", "minimum": 0},
+      "eventTimeField": {"type": "string"},
+      "dstPolicy": {"enum": ["reject", "earliest", "latest"]}
+    }, "additionalProperties": false},
+    "keys": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+    "fields": {"type": "object", "additionalProperties": {"type": "object", "properties": {
+      "type": {"enum": ["string", "id", "decimal", "integer", "bool", "timestamp", "date"]},
+      "unit": {"type": "string"}, "scale": {"type": "integer"}, "source": {"type": "string"},
+      "nullTokens": {"type": "array", "items": {"type": "string"}}
+    }, "required": ["type"]}},
+    "eventId": {"type": "object", "properties": {"field": {"type": "string"}, "offsetField": {"type": "string"}, "partitionField": {"type": "string"}, "causationField": {"type": "string"}, "traceField": {"type": "string"}, "transactionField": {"type": "string"}, "opField": {"type": "string"}}},
+    "completeness": {"enum": ["declared-complete", "snapshot-boundary", "watermark", "unknown"]},
+    "limits": {"type": "object", "properties": {"maxBytes": {"type": "integer"}, "maxRows": {"type": "integer"}, "maxColumns": {"type": "integer"}}}
+  }
+}

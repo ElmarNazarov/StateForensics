@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/finding/finding.v1.json",
+  "title": "Finding (DiscrepancySpec) v1",
+  "type": "object",
+  "required": ["finding_id", "signature", "category", "logical_id", "entity_type", "rule_id", "rule_version", "revision", "evidence"],
+  "properties": {
+    "finding_id": {"type": "string"},
+    "signature": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "category": {"enum": ["MATCHED", "PENDING_WINDOW", "CONFIRMED_MISMATCH", "POSSIBLE_MISMATCH", "AMBIGUOUS_IDENTITY", "SOURCE_GAP", "EXPECTED_DIFFERENCE", "UNKNOWN_RULE", "INFRA_ERROR"]},
+    "status": {"enum": ["observed", "pending", "ambiguous", "review", "confirmed", "expected", "unknown", "superseded"]},
+    "logical_id": {"type": "string"}, "entity_type": {"type": "string"},
+    "rule_id": {"type": "string"}, "rule_version": {"type": "integer"},
+    "authority_version": {"type": ["integer", "null"]},
+    "expected": {}, "actual": {},
+    "severity": {"enum": ["low", "medium", "high", "critical"]},
+    "cutoff": {"type": ["string", "null"]},
+    "revision": {"type": "integer", "minimum": 1},
+    "supersedes": {"type": ["string", "null"]},
+    "reason": {"type": "string"},
+    "occurrences": {"type": "array", "items": {"type": "object"}},
+    "evidence": {"type": "array", "items": {"type": "object", "properties": {"source": {"type": "string"}, "event_id": {"type": "string"}, "offset": {"type": ["string", "null"]}, "digest": {"type": "string"}}}}
+  }
+}

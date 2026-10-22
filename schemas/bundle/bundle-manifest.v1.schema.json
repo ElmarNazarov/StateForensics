@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/bundle/bundle-manifest.v1.json",
+  "title": "Forensic Case Bundle manifest v1",
+  "type": "object",
+  "required": ["bundle_version", "case_id", "created_at", "scope", "files", "inputs_digest", "policy", "signature"],
+  "properties": {
+    "bundle_version": {"const": "1"},
+    "case_id": {"type": "string"},
+    "created_at": {"type": "string"},
+    "scope": {"type": "object"},
+    "source_completeness": {"type": "object"},
+    "versions": {"type": "object"},
+    "files": {"type": "array", "items": {"type": "object", "required": ["path", "sha256", "bytes", "classification"], "properties": {
+      "path": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]*$"},
+      "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+      "bytes": {"type": "integer", "minimum": 0},
+      "classification": {"enum": ["synthetic", "sanitized", "public"]}
+    }}},
+    "inputs_digest": {"type": "string"},
+    "replay": {"type": "object", "properties": {"mode": {"enum": ["full", "inspect-only"]}, "reason": {"type": "string"}}},
+    "policy": {"type": "object"},
+    "signature": {"type": "object", "required": ["alg", "public_key", "value"], "properties": {"alg": {"const": "ed25519"}, "public_key": {"type": "string"}, "value": {"type": "string"}}}
+  }
+}
