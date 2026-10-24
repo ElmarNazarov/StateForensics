@@ -93,7 +93,15 @@ fn hypothesis(f: &sf_diff::Finding) -> Hypothesis {
 #[test]
 fn invalid_actions_rejected() {
     let cat = catalog();
-    let mut a = ProposedAction { kind: ActionKind::ReplayEvent, adapter: "warehouse.replay-reservation@1".into(), logical_id: "ol:1".into(), params: BTreeMap::new(), idempotency_key: "k".into(), precondition_hash: Some("h1".into()), depends_on: vec![] };
+    let mut a = ProposedAction {
+        kind: ActionKind::ReplayEvent,
+        adapter: "warehouse.replay-reservation@1".into(),
+        logical_id: "ol:1".into(),
+        params: BTreeMap::new(),
+        idempotency_key: "k".into(),
+        precondition_hash: Some("h1".into()),
+        depends_on: vec![],
+    };
     assert!(validate_action(&a, &cat, Some("h1")).is_ok());
     assert!(validate_action(&a, &cat, Some("h2")).unwrap_err().contains("stale"));
     a.params.insert("sql".into(), "UPDATE reservation SET qty=10".into());
@@ -109,7 +117,15 @@ fn invalid_actions_rejected() {
 #[test]
 fn synthesis_ranks_and_rejects() {
     let f = finding();
-    let req = PlanRequest { case_digest: "case-1".into(), findings: vec![f.clone()], hypotheses: vec![hypothesis(&f)], catalog: catalog(), precondition_hash: None, constraints: Default::default(), proposals: vec![] };
+    let req = PlanRequest {
+        case_digest: "case-1".into(),
+        findings: vec![f.clone()],
+        hypotheses: vec![hypothesis(&f)],
+        catalog: catalog(),
+        precondition_hash: None,
+        constraints: Default::default(),
+        proposals: vec![],
+    };
     let r = synthesize(&req);
     assert_eq!(r.candidates.len(), 1);
     let best = &r.candidates[0];
@@ -126,7 +142,15 @@ fn synthesis_ranks_and_rejects() {
 #[test]
 fn model_simulation_verdicts() {
     let f = finding();
-    let r = synthesize(&PlanRequest { case_digest: "case-1".into(), findings: vec![f.clone()], hypotheses: vec![hypothesis(&f)], catalog: catalog(), precondition_hash: None, constraints: Default::default(), proposals: vec![] });
+    let r = synthesize(&PlanRequest {
+        case_digest: "case-1".into(),
+        findings: vec![f.clone()],
+        hypotheses: vec![hypothesis(&f)],
+        catalog: catalog(),
+        precondition_hash: None,
+        constraints: Default::default(),
+        proposals: vec![],
+    });
     let mut neg = r.rejected.iter().find(|c| c.actions[0].kind == ActionKind::CompensatingEvent).unwrap().actions.clone();
     neg[0].params.insert("qty".into(), "10".into());
     let mut cat = catalog();

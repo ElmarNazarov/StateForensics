@@ -9,7 +9,7 @@ pub mod hypothesis;
 pub mod impact;
 pub mod timeline;
 
-pub use build::{Edge, EdgeKind, Graph, GraphInput, GapMarker, Node, NodeKind, build};
+pub use build::{Edge, EdgeKind, GapMarker, Graph, GraphInput, Node, NodeKind, build};
 pub use hypothesis::{EvidenceClass, Experiment, Hypothesis, explain, ground_proposals};
 pub use impact::{ImpactScope, impact_scope};
 pub use timeline::{TimelineEntry, timeline};

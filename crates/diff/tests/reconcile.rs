@@ -198,7 +198,10 @@ fn expected_difference_and_tolerance() {
     let mk = |b: &str, kind: &str| ReconcileInput {
         rules: rules.clone(),
         cutoff: "2026-12-21T00:00:00Z".into(),
-        entities: vec![view("order_line:1", vec![("a", st(&[("amount", dec("10.00"))], "2026-12-20T00:00:00Z")), ("b", st(&[("amount", dec(b)), ("kind", Value::str(kind))], "2026-12-20T00:00:00Z"))])],
+        entities: vec![view(
+            "order_line:1",
+            vec![("a", st(&[("amount", dec("10.00"))], "2026-12-20T00:00:00Z")), ("b", st(&[("amount", dec(b)), ("kind", Value::str(kind))], "2026-12-20T00:00:00Z"))],
+        )],
         completeness: complete(&["a", "b"]),
         previous: vec![],
         include_matched: true,
@@ -223,10 +226,7 @@ fn children_sum_and_transition() {
     .unwrap();
     let mut header = view("order:1", vec![("erp", st(&[("total", dec("30")), ("status", Value::str("SHIPPED"))], "2026-12-20T00:00:00Z"))]);
     header.entity_type = "order".into();
-    header.sources.get_mut("erp").unwrap().history = vec![
-        [("status".to_string(), Value::str("NEW"))].into(),
-        [("status".to_string(), Value::str("SHIPPED"))].into(),
-    ];
+    header.sources.get_mut("erp").unwrap().history = vec![[("status".to_string(), Value::str("NEW"))].into(), [("status".to_string(), Value::str("SHIPPED"))].into()];
     let mut l1 = view("order_line:1|1", vec![("erp", st(&[("amount", dec("10"))], "2026-12-20T00:00:00Z"))]);
     l1.parent = Some("order:1".into());
     let mut l2 = view("order_line:1|2", vec![("erp", st(&[("amount", dec("20"))], "2026-12-20T00:00:00Z"))]);

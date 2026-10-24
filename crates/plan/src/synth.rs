@@ -188,7 +188,12 @@ pub fn synthesize(req: &PlanRequest) -> PlanResult {
             actions.extend(actions_for(def, f, &hy, &req.case_digest, req.precondition_hash.as_deref()));
         }
         let supported = req.hypotheses.iter().any(|h| h.intervention_candidates.iter().any(|c| format!("\"{c}\"") == serde_json::to_string(&def.kind).unwrap_or_default()));
-        let rationale = format!("{} via {}{}", serde_json::to_string(&def.kind).unwrap_or_default().trim_matches('"'), def.adapter, if supported { " (suggested by supporting hypothesis)" } else { " (catalog alternative)" });
+        let rationale = format!(
+            "{} via {}{}",
+            serde_json::to_string(&def.kind).unwrap_or_default().trim_matches('"'),
+            def.adapter,
+            if supported { " (suggested by supporting hypothesis)" } else { " (catalog alternative)" }
+        );
         all.push(assess(format!("cand-{}", &sha256_ref(&actions)[7..19]), actions, rationale, req));
     }
     for (i, p) in req.proposals.iter().enumerate() {
@@ -209,5 +214,11 @@ pub fn synthesize(req: &PlanRequest) -> PlanResult {
     rejected.sort_by(|a, b| a.id.cmp(&b.id));
     let selected = ok.first().map(|c| c.id.clone());
     let digest = sha256_ref(&(&ok.iter().map(|c| (&c.id, &c.actions)).collect::<Vec<_>>(), &rejected.iter().map(|c| (&c.id, &c.reasons)).collect::<Vec<_>>()));
-    PlanResult { candidates: ok, rejected, selected, digest, note: "Ranked by minimal risk heuristics; not a claim of a globally minimal correction. Plans are executable only in a lab or model.".into() }
+    PlanResult {
+        candidates: ok,
+        rejected,
+        selected,
+        digest,
+        note: "Ranked by minimal risk heuristics; not a claim of a globally minimal correction. Plans are executable only in a lab or model.".into(),
+    }
 }

@@ -133,12 +133,7 @@ pub const KEY_SEP: char = '\u{1f}';
 impl CanonicalEvent {
     pub fn from_raw(raw: &RawRecord, schema: &RecordSchema, salt: &[u8]) -> Result<CanonicalEvent, Quarantine> {
         let raw_digest = sha256_ref(raw);
-        let q = |reason: &str, field: Option<String>, detail: Option<NormError>| Quarantine {
-            reason: reason.into(),
-            field,
-            detail,
-            raw_digest: raw_digest.clone(),
-        };
+        let q = |reason: &str, field: Option<String>, detail: Option<NormError>| Quarantine { reason: reason.into(), field, detail, raw_digest: raw_digest.clone() };
         if !schema.known_schema_versions.iter().any(|v| v == &raw.schema_version) {
             return Err(q("unknown_schema_version", None, None));
         }
@@ -161,15 +156,10 @@ impl CanonicalEvent {
             None => Op::Observe,
             Some(s) => Op::parse(s).ok_or_else(|| q("unknown_op", Some("op".into()), None))?,
         };
-        let observed = parse_timestamp(&raw.observed_time, &schema.policy)
-            .map_err(|e| q("invalid_observed_time", Some("observed_time".into()), Some(e)))?;
+        let observed = parse_timestamp(&raw.observed_time, &schema.policy).map_err(|e| q("invalid_observed_time", Some("observed_time".into()), Some(e)))?;
         let event_time = match &raw.event_time {
             None => None,
-            Some(t) => Some(
-                parse_timestamp(t, &schema.policy)
-                    .map_err(|e| q("invalid_event_time", Some("event_time".into()), Some(e)))?
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            ),
+            Some(t) => Some(parse_timestamp(t, &schema.policy).map_err(|e| q("invalid_event_time", Some("event_time".into()), Some(e)))?.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
         };
         let event_id = match (&raw.event_id, &raw.offset) {
             (Some(id), _) if !id.is_empty() => id.clone(),

@@ -177,14 +177,32 @@ pub fn build(input: &GraphInput) -> Graph {
     for e in &input.events {
         if let Some(lid) = &e.logical_entity_id {
             let ent = format!("ent:{lid}");
-            nodes.entry(ent.clone()).or_insert_with(|| Node { id: ent.clone(), kind: NodeKind::EntityVersion, source: None, label: lid.clone(), time: None, uncertainty_ms: 0, refs: vec![], attrs: BTreeMap::new() });
+            nodes.entry(ent.clone()).or_insert_with(|| Node {
+                id: ent.clone(),
+                kind: NodeKind::EntityVersion,
+                source: None,
+                label: lid.clone(),
+                time: None,
+                uncertainty_ms: 0,
+                refs: vec![],
+                attrs: BTreeMap::new(),
+            });
             edges.insert(edge(&event_node_id(&e.source, &e.event_id), &ent, EdgeKind::Identity, "observed", "logical_entity_id", vec![e.digest.clone()]));
         }
     }
     for (child, parent) in &input.parents {
         let (c, p) = (format!("ent:{child}"), format!("ent:{parent}"));
         if nodes.contains_key(&c) {
-            nodes.entry(p.clone()).or_insert_with(|| Node { id: p.clone(), kind: NodeKind::EntityVersion, source: None, label: parent.clone(), time: None, uncertainty_ms: 0, refs: vec![], attrs: BTreeMap::new() });
+            nodes.entry(p.clone()).or_insert_with(|| Node {
+                id: p.clone(),
+                kind: NodeKind::EntityVersion,
+                source: None,
+                label: parent.clone(),
+                time: None,
+                uncertainty_ms: 0,
+                refs: vec![],
+                attrs: BTreeMap::new(),
+            });
             edges.insert(edge(&c, &p, EdgeKind::EntityFk, "observed", "declared parent key", vec![]));
         }
     }
@@ -237,7 +255,16 @@ pub fn build(input: &GraphInput) -> Graph {
                 }
                 None => {
                     let mid = format!("missing-span:{p}");
-                    nodes.entry(mid.clone()).or_insert_with(|| Node { id: mid.clone(), kind: NodeKind::MissingEvent, source: None, label: format!("parent span {p} not observed"), time: None, uncertainty_ms: 0, refs: vec![], attrs: BTreeMap::new() });
+                    nodes.entry(mid.clone()).or_insert_with(|| Node {
+                        id: mid.clone(),
+                        kind: NodeKind::MissingEvent,
+                        source: None,
+                        label: format!("parent span {p} not observed"),
+                        time: None,
+                        uncertainty_ms: 0,
+                        refs: vec![],
+                        attrs: BTreeMap::new(),
+                    });
                     edges.insert(edge(&mid, &me, EdgeKind::TraceParent, "unknown", "parent span not observed", vec![]));
                 }
             }
@@ -253,7 +280,16 @@ pub fn build(input: &GraphInput) -> Graph {
     }
     for ((src, t), members) in &tx {
         let tid = format!("tx:{src}:{t}");
-        nodes.entry(tid.clone()).or_insert_with(|| Node { id: tid.clone(), kind: NodeKind::Transaction, source: Some(src.clone()), label: format!("transaction {t}"), time: None, uncertainty_ms: 0, refs: vec![], attrs: BTreeMap::new() });
+        nodes.entry(tid.clone()).or_insert_with(|| Node {
+            id: tid.clone(),
+            kind: NodeKind::Transaction,
+            source: Some(src.clone()),
+            label: format!("transaction {t}"),
+            time: None,
+            uncertainty_ms: 0,
+            refs: vec![],
+            attrs: BTreeMap::new(),
+        });
         for m in members {
             edges.insert(edge(&tid, m, EdgeKind::Transaction, "observed", "transaction_ref", vec![]));
         }
@@ -280,7 +316,16 @@ pub fn build(input: &GraphInput) -> Graph {
         let gid = format!("gap:{}:{}:{}-{}", g.source, g.partition, g.from, g.to);
         let mut attrs = BTreeMap::new();
         attrs.insert("reason".into(), g.reason.clone());
-        nodes.entry(gid.clone()).or_insert_with(|| Node { id: gid.clone(), kind: NodeKind::SnapshotGap, source: Some(g.source.clone()), label: format!("gap {}/{} {}..{}", g.source, g.partition, g.from, g.to), time: None, uncertainty_ms: 0, refs: vec![], attrs });
+        nodes.entry(gid.clone()).or_insert_with(|| Node {
+            id: gid.clone(),
+            kind: NodeKind::SnapshotGap,
+            source: Some(g.source.clone()),
+            label: format!("gap {}/{} {}..{}", g.source, g.partition, g.from, g.to),
+            time: None,
+            uncertainty_ms: 0,
+            refs: vec![],
+            attrs,
+        });
         if let (Ok(f), Some(offs)) = (g.from.parse::<u128>(), parts.get(&(g.source.clone(), g.partition.clone())))
             && let Some((_, before)) = offs.range(..f).next_back()
         {
@@ -301,10 +346,19 @@ pub fn build(input: &GraphInput) -> Graph {
                 if a.source == b.source {
                     continue;
                 }
-                let (Some(ta), Some(tb)) = (a.event_time.as_deref().or(Some(&a.observed_time)).and_then(parse_t), b.event_time.as_deref().or(Some(&b.observed_time)).and_then(parse_t)) else { continue };
+                let (Some(ta), Some(tb)) = (a.event_time.as_deref().or(Some(&a.observed_time)).and_then(parse_t), b.event_time.as_deref().or(Some(&b.observed_time)).and_then(parse_t)) else {
+                    continue;
+                };
                 let slack = Duration::milliseconds((a.clock_uncertainty_ms + b.clock_uncertainty_ms) as i64);
                 if ta + slack < tb {
-                    edges.insert(edge(&event_node_id(&a.source, &a.event_id), &event_node_id(&b.source, &b.event_id), EdgeKind::ObservedPrecedes, "inferred", "timestamp order beyond clock uncertainty (not causation)", vec![]));
+                    edges.insert(edge(
+                        &event_node_id(&a.source, &a.event_id),
+                        &event_node_id(&b.source, &b.event_id),
+                        EdgeKind::ObservedPrecedes,
+                        "inferred",
+                        "timestamp order beyond clock uncertainty (not causation)",
+                        vec![],
+                    ));
                 }
             }
         }
@@ -316,9 +370,30 @@ pub fn build(input: &GraphInput) -> Graph {
         let mut attrs = BTreeMap::new();
         attrs.insert("category".into(), format!("{:?}", f.category));
         attrs.insert("rule".into(), format!("{}@{}", f.rule_id, f.rule_version));
-        nodes.insert(fid.clone(), Node { id: fid.clone(), kind: NodeKind::RuleOutcome, source: None, label: format!("{} {:?}", f.rule_id, f.category), time: Some(f.cutoff.clone()), uncertainty_ms: 0, refs: vec![f.signature.clone()], attrs });
+        nodes.insert(
+            fid.clone(),
+            Node {
+                id: fid.clone(),
+                kind: NodeKind::RuleOutcome,
+                source: None,
+                label: format!("{} {:?}", f.rule_id, f.category),
+                time: Some(f.cutoff.clone()),
+                uncertainty_ms: 0,
+                refs: vec![f.signature.clone()],
+                attrs,
+            },
+        );
         let ent = format!("ent:{}", f.logical_id);
-        nodes.entry(ent.clone()).or_insert_with(|| Node { id: ent.clone(), kind: NodeKind::EntityVersion, source: None, label: f.logical_id.clone(), time: None, uncertainty_ms: 0, refs: vec![], attrs: BTreeMap::new() });
+        nodes.entry(ent.clone()).or_insert_with(|| Node {
+            id: ent.clone(),
+            kind: NodeKind::EntityVersion,
+            source: None,
+            label: f.logical_id.clone(),
+            time: None,
+            uncertainty_ms: 0,
+            refs: vec![],
+            attrs: BTreeMap::new(),
+        });
         edges.insert(edge(&ent, &fid, EdgeKind::Identity, "observed", "rule evaluated on entity", vec![f.signature.clone()]));
     }
 

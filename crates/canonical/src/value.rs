@@ -10,9 +10,13 @@ use std::fmt;
 pub enum Value {
     Absent,
     Null,
-    Str { v: String },
+    Str {
+        v: String,
+    },
     /// Identifier: compared as an exact string; leading zeros are significant.
-    Id { v: String },
+    Id {
+        v: String,
+    },
     /// Exact decimal with optional unit/currency (e.g. "EUR", "pcs").
     Dec {
         #[serde(with = "rust_decimal::serde::str")]
@@ -20,8 +24,12 @@ pub enum Value {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unit: Option<String>,
     },
-    Bool { v: bool },
-    Time { v: DateTime<Utc> },
+    Bool {
+        v: bool,
+    },
+    Time {
+        v: DateTime<Utc>,
+    },
 }
 
 impl Value {

@@ -1,8 +1,28 @@
 [package]
 name = "sf-engine"
+description = "StateForensics deterministic engine process (JSON over stdin/stdout)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "sf-engine"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
 [dependencies]
+sf-canonical.workspace = true
+sf-match.workspace = true
+sf-diff.workspace = true
+sf-graph.workspace = true
+sf-plan.workspace = true
+sf-artifact.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

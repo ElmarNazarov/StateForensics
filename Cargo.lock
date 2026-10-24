@@ -990,6 +990,18 @@ dependencies = [
 [[package]]
 name = "sf-engine"
 version = "0.9.0"
+dependencies = [
+ "base64",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sf-artifact",
+ "sf-canonical",
+ "sf-diff",
+ "sf-graph",
+ "sf-match",
+ "sf-plan",
+]
 
 [[package]]
 name = "sf-graph"

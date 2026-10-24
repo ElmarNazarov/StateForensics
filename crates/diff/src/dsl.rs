@@ -31,10 +31,20 @@ pub enum Expr {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allowed: Option<Vec<(String, String)>>,
     },
-    Children { children: ChildRef, agg: String },
-    Field { field: String, source: String },
-    Authority { authority: String },
-    Lit { lit: Value },
+    Children {
+        children: ChildRef,
+        agg: String,
+    },
+    Field {
+        field: String,
+        source: String,
+    },
+    Authority {
+        authority: String,
+    },
+    Lit {
+        lit: Value,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, PartialOrd, Ord)]
@@ -106,9 +116,7 @@ fn align(a: (Decimal, Option<&str>), b: (Decimal, Option<&str>), rules: &RuleSpe
     match (a.1, b.1) {
         (None, None) => Ok((a.0, b.0, None)),
         (Some(ua), Some(ub)) if ua == ub => Ok((a.0, b.0, Some(ua.into()))),
-        (Some(ua), Some(ub)) => convert(b.0, ub, ua, &rules.conversions)
-            .map(|bv| (a.0, bv, Some(ua.to_string())))
-            .map_err(|_| Unknown::UnitMismatch { left: ua.into(), right: ub.into() }),
+        (Some(ua), Some(ub)) => convert(b.0, ub, ua, &rules.conversions).map(|bv| (a.0, bv, Some(ua.to_string()))).map_err(|_| Unknown::UnitMismatch { left: ua.into(), right: ub.into() }),
         (ua, ub) => Err(Unknown::UnitMismatch { left: ua.unwrap_or("-").into(), right: ub.unwrap_or("-").into() }),
     }
 }
@@ -210,105 +218,103 @@ fn present_val(ev: Ev) -> Result<Value, Unknown> {
 }
 
 fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(String, String)]>, ctx: &Ctx) -> Ev {
-    let res: Result<Ev, Unknown> = (|| {
-        match op {
-            "and" | "or" => {
-                let mut unknown = None;
-                for a in args {
-                    match as_bool(eval(a, ctx)) {
-                        Ok(b) if op == "and" && !b => return Ok(Ev::Bool(false)),
-                        Ok(b) if op == "or" && b => return Ok(Ev::Bool(true)),
-                        Ok(_) => {}
-                        Err(u) => {
-                            unknown.get_or_insert(u);
-                        }
+    let res: Result<Ev, Unknown> = (|| match op {
+        "and" | "or" => {
+            let mut unknown = None;
+            for a in args {
+                match as_bool(eval(a, ctx)) {
+                    Ok(b) if op == "and" && !b => return Ok(Ev::Bool(false)),
+                    Ok(b) if op == "or" && b => return Ok(Ev::Bool(true)),
+                    Ok(_) => {}
+                    Err(u) => {
+                        unknown.get_or_insert(u);
                     }
                 }
-                match unknown {
-                    Some(u) => Err(u),
-                    None => Ok(Ev::Bool(op == "and")),
-                }
             }
-            "not" => Ok(Ev::Bool(!as_bool(eval(arg(args, 0)?, ctx))?)),
-            "present" | "absent" => {
-                let p = match eval(arg(args, 0)?, ctx) {
-                    Ev::Val(v, _) => !v.is_missing(),
-                    Ev::Unknown(Unknown::MissingRecord { .. }) => false,
-                    Ev::Unknown(u) => return Err(u),
-                    Ev::Bool(_) => true,
-                };
-                Ok(Ev::Bool(if op == "present" { p } else { !p }))
+            match unknown {
+                Some(u) => Err(u),
+                None => Ok(Ev::Bool(op == "and")),
             }
-            "eq" | "ne" | "lt" | "le" | "gt" | "ge" => {
-                let a = present_val(eval(arg(args, 0)?, ctx))?;
-                let b = present_val(eval(arg(args, 1)?, ctx))?;
-                let r = match op {
-                    "eq" => eq_tol(&a, &b, ctx)?,
-                    "ne" => !eq_tol(&a, &b, ctx)?,
-                    _ => {
-                        let o = compare(&a, &b, ctx)?;
-                        match op {
-                            "lt" => o == Ordering::Less,
-                            "le" => o != Ordering::Greater,
-                            "gt" => o == Ordering::Greater,
-                            _ => o != Ordering::Less,
-                        }
-                    }
-                };
-                Ok(Ev::Bool(r))
-            }
-            "within" => {
-                let a = present_val(eval(arg(args, 0)?, ctx))?;
-                let b = present_val(eval(arg(args, 1)?, ctx))?;
-                let t = present_val(eval(arg(args, 2)?, ctx))?;
-                let (Some(x), Some(y), Some((tol, _))) = (a.as_decimal(), b.as_decimal(), t.as_decimal()) else {
-                    return Err(Unknown::TypeError { detail: "within expects decimals".into() });
-                };
-                let (x, y, _) = align(x, y, ctx.rules)?;
-                Ok(Ev::Bool((x - y).abs() <= tol))
-            }
-            "in" => {
-                let a = present_val(eval(arg(args, 0)?, ctx))?;
-                let set = set.unwrap_or(&[]);
-                Ok(Ev::Bool(set.iter().any(|s| s == &a || (s.as_text().is_some() && s.as_text() == a.as_text()))))
-            }
-            "add" | "sub" | "mul" => {
-                let a = present_val(eval(arg(args, 0)?, ctx))?;
-                let b = present_val(eval(arg(args, 1)?, ctx))?;
-                let (Some(x), Some(y)) = (a.as_decimal(), b.as_decimal()) else {
-                    return Err(Unknown::TypeError { detail: format!("{op} expects decimals") });
-                };
-                if op == "mul" {
-                    let unit = x.1.or(y.1).map(str::to_string);
-                    if x.1.is_some() && y.1.is_some() {
-                        return Err(Unknown::TypeError { detail: "mul of two unit-bearing values".into() });
-                    }
-                    return Ok(Ev::Val(Value::Dec { v: x.0 * y.0, unit }, None));
-                }
-                let (x, y, unit) = align(x, y, ctx.rules)?;
-                Ok(Ev::Val(Value::Dec { v: if op == "add" { x + y } else { x - y }, unit }, None))
-            }
-            "transition" => {
-                let Some(Expr::Field { field, source }) = args.first() else {
-                    return Err(Unknown::TypeError { detail: "transition expects a field reference".into() });
-                };
-                let st = ctx.sources.get(source).ok_or(Unknown::MissingRecord { source: source.clone() })?;
-                let allowed = allowed.unwrap_or(&[]);
-                let mut prev: Option<String> = None;
-                for h in &st.history {
-                    let Some(cur) = h.get(field).and_then(|v| v.as_text()).map(str::to_string) else { continue };
-                    if let Some(p) = &prev
-                        && p != &cur
-                        && !allowed.iter().any(|(f, t)| f == p && t == &cur)
-                    {
-                        return Ok(Ev::Bool(false));
-                    }
-                    prev = Some(cur);
-                }
-                Ok(Ev::Bool(true))
-            }
-            other => Err(Unknown::TypeError { detail: format!("unknown operator '{other}'") }),
         }
+        "not" => Ok(Ev::Bool(!as_bool(eval(arg(args, 0)?, ctx))?)),
+        "present" | "absent" => {
+            let p = match eval(arg(args, 0)?, ctx) {
+                Ev::Val(v, _) => !v.is_missing(),
+                Ev::Unknown(Unknown::MissingRecord { .. }) => false,
+                Ev::Unknown(u) => return Err(u),
+                Ev::Bool(_) => true,
+            };
+            Ok(Ev::Bool(if op == "present" { p } else { !p }))
+        }
+        "eq" | "ne" | "lt" | "le" | "gt" | "ge" => {
+            let a = present_val(eval(arg(args, 0)?, ctx))?;
+            let b = present_val(eval(arg(args, 1)?, ctx))?;
+            let r = match op {
+                "eq" => eq_tol(&a, &b, ctx)?,
+                "ne" => !eq_tol(&a, &b, ctx)?,
+                _ => {
+                    let o = compare(&a, &b, ctx)?;
+                    match op {
+                        "lt" => o == Ordering::Less,
+                        "le" => o != Ordering::Greater,
+                        "gt" => o == Ordering::Greater,
+                        _ => o != Ordering::Less,
+                    }
+                }
+            };
+            Ok(Ev::Bool(r))
+        }
+        "within" => {
+            let a = present_val(eval(arg(args, 0)?, ctx))?;
+            let b = present_val(eval(arg(args, 1)?, ctx))?;
+            let t = present_val(eval(arg(args, 2)?, ctx))?;
+            let (Some(x), Some(y), Some((tol, _))) = (a.as_decimal(), b.as_decimal(), t.as_decimal()) else {
+                return Err(Unknown::TypeError { detail: "within expects decimals".into() });
+            };
+            let (x, y, _) = align(x, y, ctx.rules)?;
+            Ok(Ev::Bool((x - y).abs() <= tol))
+        }
+        "in" => {
+            let a = present_val(eval(arg(args, 0)?, ctx))?;
+            let set = set.unwrap_or(&[]);
+            Ok(Ev::Bool(set.iter().any(|s| s == &a || (s.as_text().is_some() && s.as_text() == a.as_text()))))
+        }
+        "add" | "sub" | "mul" => {
+            let a = present_val(eval(arg(args, 0)?, ctx))?;
+            let b = present_val(eval(arg(args, 1)?, ctx))?;
+            let (Some(x), Some(y)) = (a.as_decimal(), b.as_decimal()) else {
+                return Err(Unknown::TypeError { detail: format!("{op} expects decimals") });
+            };
+            if op == "mul" {
+                let unit = x.1.or(y.1).map(str::to_string);
+                if x.1.is_some() && y.1.is_some() {
+                    return Err(Unknown::TypeError { detail: "mul of two unit-bearing values".into() });
+                }
+                return Ok(Ev::Val(Value::Dec { v: x.0 * y.0, unit }, None));
+            }
+            let (x, y, unit) = align(x, y, ctx.rules)?;
+            Ok(Ev::Val(Value::Dec { v: if op == "add" { x + y } else { x - y }, unit }, None))
+        }
+        "transition" => {
+            let Some(Expr::Field { field, source }) = args.first() else {
+                return Err(Unknown::TypeError { detail: "transition expects a field reference".into() });
+            };
+            let st = ctx.sources.get(source).ok_or(Unknown::MissingRecord { source: source.clone() })?;
+            let allowed = allowed.unwrap_or(&[]);
+            let mut prev: Option<String> = None;
+            for h in &st.history {
+                let Some(cur) = h.get(field).and_then(|v| v.as_text()).map(str::to_string) else { continue };
+                if let Some(p) = &prev
+                    && p != &cur
+                    && !allowed.iter().any(|(f, t)| f == p && t == &cur)
+                {
+                    return Ok(Ev::Bool(false));
+                }
+                prev = Some(cur);
+            }
+            Ok(Ev::Bool(true))
+        }
+        other => Err(Unknown::TypeError { detail: format!("unknown operator '{other}'") }),
     })();
     res.unwrap_or_else(Ev::Unknown)
 }

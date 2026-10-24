@@ -222,16 +222,8 @@ fn evaluate(inv: &Invariant, view: &EntityView, children: &[(&str, &BTreeMap<Str
         Some(Err(_)) => return Some(base(Category::UnknownRule, "invalid tolerance")),
     };
     let cut_s = fmt_t(cutoff);
-    let ctx = Ctx {
-        logical_id: &view.logical_id,
-        entity_type: &view.entity_type,
-        sources: &view.sources,
-        children,
-        rules: &input.rules,
-        tolerance: tol,
-        cutoff: &cut_s,
-        used_authority: RefCell::new(None),
-    };
+    let ctx =
+        Ctx { logical_id: &view.logical_id, entity_type: &view.entity_type, sources: &view.sources, children, rules: &input.rules, tolerance: tol, cutoff: &cut_s, used_authority: RefCell::new(None) };
     if let Some(pre) = &inv.precondition {
         match eval(pre, &ctx) {
             Ev::Bool(true) => {}
@@ -251,7 +243,15 @@ fn evaluate(inv: &Invariant, view: &EntityView, children: &[(&str, &BTreeMap<Str
     let (expected, actual) = side_values(inv, &ctx);
     let stmt = eval(&inv.statement, &ctx);
     let authority = ctx.used_authority.borrow().clone();
-    let mk = |category, reason: String, unknowns: Vec<Unknown>, comparable| Outcome { category, reason, expected: expected.clone(), actual: actual.clone(), unknowns, authority: authority.clone(), comparable };
+    let mk = |category, reason: String, unknowns: Vec<Unknown>, comparable| Outcome {
+        category,
+        reason,
+        expected: expected.clone(),
+        actual: actual.clone(),
+        unknowns,
+        authority: authority.clone(),
+        comparable,
+    };
     let comparable = match &cov {
         Coverage::Ok { comparable } => Some(*comparable),
         Coverage::Gap { .. } => None,
