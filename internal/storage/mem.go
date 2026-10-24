@@ -1,0 +1,645 @@
+package storage
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/stateforensics/stateforensics/internal/domain"
+)
+
+type objKey struct{ kind, project, id string }
+
+// FileStore is an embedded store: in-memory indexes with write-through persistence to a
+// directory (objects.json rewritten atomically, events/audit as append-only JSONL).
+// Dir == "" keeps everything in memory (tests).
+type FileStore struct {
+	mu       sync.RWMutex
+	dir      string
+	objects  map[objKey]json.RawMessage
+	events   map[string][]domain.LedgerEvent // project → ordered
+	byOffset map[string]string               // project|source|partition|offset → content digest
+	byID     map[string]string               // project|source|event_id → content digest
+	seq      int64
+	audit    []domain.AuditEvent
+	leases   map[string]lease
+	idem     map[string][2]string
+}
+
+type lease struct {
+	Owner   string    `json:"owner"`
+	Expires time.Time `json:"expires"`
+}
+
+func NewFileStore(dir string) (*FileStore, error) {
+	s := &FileStore{dir: dir, objects: map[objKey]json.RawMessage{}, events: map[string][]domain.LedgerEvent{}, byOffset: map[string]string{}, byID: map[string]string{}, leases: map[string]lease{}, idem: map[string][2]string{}}
+	if dir == "" {
+		return s, nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+type snapshot struct {
+	Objects []snapObj            `json:"objects"`
+	Leases  map[string]lease     `json:"leases"`
+	Idem    map[string][2]string `json:"idempotency"`
+}
+
+type snapObj struct {
+	Kind    string          `json:"kind"`
+	Project string          `json:"project"`
+	ID      string          `json:"id"`
+	Doc     json.RawMessage `json:"doc"`
+}
+
+func (s *FileStore) load() error {
+	b, err := os.ReadFile(filepath.Join(s.dir, "objects.json"))
+	if err == nil {
+		var sn snapshot
+		if err := json.Unmarshal(b, &sn); err != nil {
+			return fmt.Errorf("objects.json: %w", err)
+		}
+		for _, o := range sn.Objects {
+			s.objects[objKey{o.Kind, o.Project, o.ID}] = o.Doc
+		}
+		if sn.Leases != nil {
+			s.leases = sn.Leases
+		}
+		if sn.Idem != nil {
+			s.idem = sn.Idem
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := readJSONL(filepath.Join(s.dir, "events.jsonl"), func(raw []byte) error {
+		var e domain.LedgerEvent
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return err
+		}
+		s.indexEvent(e)
+		return nil
+	}); err != nil {
+		return err
+	}
+	return readJSONL(filepath.Join(s.dir, "audit.jsonl"), func(raw []byte) error {
+		var a domain.AuditEvent
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return err
+		}
+		s.audit = append(s.audit, a)
+		return nil
+	})
+}
+
+func readJSONL(path string, fn func([]byte) error) error {
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 64<<20)
+	for sc.Scan() {
+		if len(strings.TrimSpace(sc.Text())) == 0 {
+			continue
+		}
+		if err := fn(sc.Bytes()); err != nil {
+			return err
+		}
+	}
+	return sc.Err()
+}
+
+func (s *FileStore) indexEvent(e domain.LedgerEvent) {
+	if e.Seq > s.seq {
+		s.seq = e.Seq
+	}
+	if e.Offset != "" {
+		s.byOffset[e.ProjectID+"|"+e.Source+"|"+e.Partition+"|"+e.Offset] = e.ContentDigest
+	}
+	idk := e.ProjectID + "|" + e.Source + "|" + e.EventID
+	if _, ok := s.byID[idk]; !ok {
+		s.byID[idk] = e.ContentDigest
+		s.events[e.ProjectID] = append(s.events[e.ProjectID], e)
+	}
+}
+
+func (s *FileStore) persist() error {
+	if s.dir == "" {
+		return nil
+	}
+	sn := snapshot{Leases: s.leases, Idem: s.idem}
+	for k, v := range s.objects {
+		sn.Objects = append(sn.Objects, snapObj{k.kind, k.project, k.id, v})
+	}
+	sort.Slice(sn.Objects, func(i, j int) bool {
+		a, b := sn.Objects[i], sn.Objects[j]
+		return a.Kind+a.Project+a.ID < b.Kind+b.Project+b.ID
+	})
+	b, err := json.Marshal(sn)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(s.dir, "objects.json.tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(s.dir, "objects.json"))
+}
+
+func appendJSONL(path string, items ...any) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := bufio.NewWriter(f)
+	for _, it := range items {
+		b, err := json.Marshal(it)
+		if err != nil {
+			return err
+		}
+		w.Write(b)
+		w.WriteByte('\n')
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+func (s *FileStore) Create(_ context.Context, kind, project, id string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := objKey{kind, project, id}
+	if _, ok := s.objects[k]; ok {
+		return ErrConflict
+	}
+	s.objects[k] = b
+	return s.persist()
+}
+
+func (s *FileStore) Put(_ context.Context, kind, project, id string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.objects[objKey{kind, project, id}] = b
+	return s.persist()
+}
+
+func (s *FileStore) Update(_ context.Context, kind, project, id string, out any, fn func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := objKey{kind, project, id}
+	raw, ok := s.objects[k]
+	if !ok {
+		return ErrNotFound
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return err
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	s.objects[k] = b
+	return s.persist()
+}
+
+func (s *FileStore) Get(_ context.Context, kind, project, id string, out any) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	raw, ok := s.objects[objKey{kind, project, id}]
+	if !ok {
+		return ErrNotFound
+	}
+	return json.Unmarshal(raw, out)
+}
+
+func matchWhere(raw json.RawMessage, where map[string]any) bool {
+	if len(where) == 0 {
+		return true
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	for k, want := range where {
+		got, ok := m[k]
+		if !ok {
+			return false
+		}
+		wb, _ := json.Marshal(want)
+		gb, _ := json.Marshal(got)
+		if string(wb) != string(gb) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *FileStore) List(_ context.Context, kind, project string, q ListQuery, out any) (string, error) {
+	s.mu.RLock()
+	var ids []string
+	for k, v := range s.objects {
+		if k.kind == kind && (project == "*" || k.project == project) && matchWhere(v, q.Where) {
+			ids = append(ids, k.project+"\x00"+k.id)
+		}
+	}
+	sort.Strings(ids)
+	if q.Desc {
+		sort.Sort(sort.Reverse(sort.StringSlice(ids)))
+	}
+	limit := q.Limit
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	var raws []json.RawMessage
+	next := ""
+	for _, pid := range ids {
+		parts := strings.SplitN(pid, "\x00", 2)
+		id := parts[1]
+		if q.After != "" && ((!q.Desc && id <= q.After) || (q.Desc && id >= q.After)) {
+			continue
+		}
+		if len(raws) == limit {
+			next = idOf(raws[len(raws)-1])
+			break
+		}
+		raws = append(raws, s.objects[objKey{kind, parts[0], id}])
+	}
+	s.mu.RUnlock()
+	arr := "[" + joinRaw(raws) + "]"
+	if err := json.Unmarshal([]byte(arr), out); err != nil {
+		return "", err
+	}
+	return next, nil
+}
+
+func idOf(raw json.RawMessage) string {
+	var m struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &m)
+	return m.ID
+}
+
+func joinRaw(r []json.RawMessage) string {
+	parts := make([]string, len(r))
+	for i, x := range r {
+		parts[i] = string(x)
+	}
+	return strings.Join(parts, ",")
+}
+
+func (s *FileStore) Delete(_ context.Context, kind, project, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := objKey{kind, project, id}
+	if _, ok := s.objects[k]; !ok {
+		return ErrNotFound
+	}
+	delete(s.objects, k)
+	return s.persist()
+}
+
+func (s *FileStore) DeleteProject(_ context.Context, project string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k := range s.objects {
+		if k.project == project {
+			delete(s.objects, k)
+		}
+	}
+	delete(s.events, project)
+	for k := range s.byID {
+		if strings.HasPrefix(k, project+"|") {
+			delete(s.byID, k)
+		}
+	}
+	for k := range s.byOffset {
+		if strings.HasPrefix(k, project+"|") {
+			delete(s.byOffset, k)
+		}
+	}
+	if err := s.rewriteEvents(); err != nil {
+		return err
+	}
+	return s.persist()
+}
+
+func (s *FileStore) rewriteEvents() error {
+	if s.dir == "" {
+		return nil
+	}
+	tmp := filepath.Join(s.dir, "events.jsonl.tmp")
+	_ = os.Remove(tmp)
+	var all []any
+	for _, evs := range s.events {
+		for _, e := range evs {
+			all = append(all, e)
+		}
+	}
+	if err := appendJSONL(tmp, all...); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(s.dir, "events.jsonl"))
+}
+
+func (s *FileStore) AppendEvents(_ context.Context, project string, evs []domain.LedgerEvent) (LedgerResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var res LedgerResult
+	var toWrite []any
+	pendingOff := map[string]string{}
+	pendingID := map[string]string{}
+	for _, e := range evs {
+		e.ProjectID = project
+		offKey := project + "|" + e.Source + "|" + e.Partition + "|" + e.Offset
+		idKey := project + "|" + e.Source + "|" + e.EventID
+		if e.Offset != "" {
+			prev, ok := s.byOffset[offKey]
+			if !ok {
+				prev, ok = pendingOff[offKey]
+			}
+			if ok && prev != e.ContentDigest {
+				res.Conflicts = append(res.Conflicts, e)
+				continue
+			}
+			if ok {
+				res.Duplicates++
+				continue
+			}
+		}
+		prev, ok := s.byID[idKey]
+		if !ok {
+			prev, ok = pendingID[idKey]
+		}
+		if ok && prev != e.ContentDigest {
+			res.Conflicts = append(res.Conflicts, e)
+			continue
+		}
+		if ok {
+			// Same event at a new offset: record delivery, do not create a new logical event.
+			res.Redelivered++
+			if e.Offset != "" {
+				pendingOff[offKey] = e.ContentDigest
+				s.seq++
+				e.Seq = s.seq
+				toWrite = append(toWrite, e)
+			}
+			continue
+		}
+		s.seq++
+		e.Seq = s.seq
+		if e.Offset != "" {
+			pendingOff[offKey] = e.ContentDigest
+		}
+		pendingID[idKey] = e.ContentDigest
+		res.Inserted = append(res.Inserted, e)
+		toWrite = append(toWrite, e)
+	}
+	if s.dir != "" && len(toWrite) > 0 {
+		if err := appendJSONL(filepath.Join(s.dir, "events.jsonl"), toWrite...); err != nil {
+			return LedgerResult{}, err
+		}
+	}
+	for _, it := range toWrite {
+		s.indexEvent(it.(domain.LedgerEvent))
+	}
+	return res, nil
+}
+
+func (s *FileStore) ListEvents(_ context.Context, project string, f EventFilter) ([]domain.LedgerEvent, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	want := map[string]bool{}
+	for _, x := range f.Sources {
+		want[x] = true
+	}
+	var out []domain.LedgerEvent
+	for _, e := range s.events[project] {
+		if e.Seq <= f.AfterSeq || (len(want) > 0 && !want[e.Source]) {
+			continue
+		}
+		out = append(out, e)
+		if f.Limit > 0 && len(out) >= f.Limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (s *FileStore) PurgeEvents(_ context.Context, project, source string, olderThan time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.events[project][:0]
+	n := 0
+	for _, e := range s.events[project] {
+		t, _ := time.Parse(time.RFC3339Nano, e.ObservedTime)
+		if (source == "" || e.Source == source) && t.Before(olderThan) {
+			delete(s.byID, project+"|"+e.Source+"|"+e.EventID)
+			if e.Offset != "" {
+				delete(s.byOffset, project+"|"+e.Source+"|"+e.Partition+"|"+e.Offset)
+			}
+			n++
+			continue
+		}
+		kept = append(kept, e)
+	}
+	s.events[project] = kept
+	return n, s.rewriteEvents()
+}
+
+func (s *FileStore) CommitCheckpoint(_ context.Context, project string, cp domain.Checkpoint, expectedSeq int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := objKey{KCheckpoint, project, cp.ID}
+	if raw, ok := s.objects[k]; ok {
+		var cur domain.Checkpoint
+		_ = json.Unmarshal(raw, &cur)
+		if cur.Seq != expectedSeq {
+			return ErrConflict
+		}
+	} else if expectedSeq != 0 {
+		return ErrConflict
+	}
+	cp.Seq = expectedSeq + 1
+	b, _ := json.Marshal(cp)
+	s.objects[k] = b
+	return s.persist()
+}
+
+func (s *FileStore) AcquireLease(_ context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if l, ok := s.leases[name]; ok && l.Owner != owner && l.Expires.After(now) {
+		return false, nil
+	}
+	s.leases[name] = lease{Owner: owner, Expires: now.Add(ttl)}
+	return true, s.persist()
+}
+
+func (s *FileStore) ReleaseLease(_ context.Context, name, owner string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l, ok := s.leases[name]; ok && l.Owner == owner {
+		delete(s.leases, name)
+	}
+	return s.persist()
+}
+
+func (s *FileStore) AppendAudit(_ context.Context, e domain.AuditEvent) (domain.AuditEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := ""
+	if n := len(s.audit); n > 0 {
+		prev = s.audit[n-1].Hash
+		e.Seq = s.audit[n-1].Seq + 1
+	} else {
+		e.Seq = 1
+	}
+	if e.Time.IsZero() {
+		e.Time = time.Now().UTC()
+	}
+	e.PrevHash = prev
+	e.Hash = AuditHash(prev, e)
+	if s.dir != "" {
+		if err := appendJSONL(filepath.Join(s.dir, "audit.jsonl"), e); err != nil {
+			return e, err
+		}
+	}
+	s.audit = append(s.audit, e)
+	return e, nil
+}
+
+func (s *FileStore) ListAudit(_ context.Context, project string, afterSeq int64, limit int) ([]domain.AuditEvent, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []domain.AuditEvent
+	for _, a := range s.audit {
+		if a.Seq > afterSeq && (project == "*" || a.ProjectID == project) {
+			out = append(out, a)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *FileStore) ClaimIdempotency(_ context.Context, scope, key, inputHash, jobID string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := scope + "|" + key
+	if cur, ok := s.idem[k]; ok {
+		if cur[0] != inputHash {
+			return "", ErrConflict
+		}
+		return cur[1], nil
+	}
+	s.idem[k] = [2]string{inputHash, jobID}
+	return jobID, s.persist()
+}
+
+type backupDoc struct {
+	Version int                  `json:"version"`
+	Taken   time.Time            `json:"taken"`
+	Objects []snapObj            `json:"objects"`
+	Events  []domain.LedgerEvent `json:"events"`
+	Audit   []domain.AuditEvent  `json:"audit"`
+	Idem    map[string][2]string `json:"idempotency"`
+}
+
+func (s *FileStore) Backup(_ context.Context, w io.Writer) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	d := backupDoc{Version: 1, Taken: time.Now().UTC(), Audit: s.audit, Idem: s.idem}
+	for k, v := range s.objects {
+		d.Objects = append(d.Objects, snapObj{k.kind, k.project, k.id, v})
+	}
+	sort.Slice(d.Objects, func(i, j int) bool { return d.Objects[i].Kind+d.Objects[i].ID < d.Objects[j].Kind+d.Objects[j].ID })
+	for _, evs := range s.events {
+		d.Events = append(d.Events, evs...)
+	}
+	sort.Slice(d.Events, func(i, j int) bool { return d.Events[i].Seq < d.Events[j].Seq })
+	return json.NewEncoder(w).Encode(d)
+}
+
+func (s *FileStore) Restore(_ context.Context, r io.Reader) error {
+	var d backupDoc
+	if err := json.NewDecoder(r).Decode(&d); err != nil {
+		return err
+	}
+	if d.Version != 1 {
+		return fmt.Errorf("unsupported backup version %d", d.Version)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.objects = map[objKey]json.RawMessage{}
+	s.events = map[string][]domain.LedgerEvent{}
+	s.byID = map[string]string{}
+	s.byOffset = map[string]string{}
+	s.seq = 0
+	for _, o := range d.Objects {
+		s.objects[objKey{o.Kind, o.Project, o.ID}] = o.Doc
+	}
+	for _, e := range d.Events {
+		s.indexEvent(e)
+	}
+	s.audit = d.Audit
+	if d.Idem != nil {
+		s.idem = d.Idem
+	}
+	if s.dir != "" {
+		if err := s.rewriteEvents(); err != nil {
+			return err
+		}
+		_ = os.Remove(filepath.Join(s.dir, "audit.jsonl"))
+		items := make([]any, len(s.audit))
+		for i, a := range s.audit {
+			items[i] = a
+		}
+		if len(items) > 0 {
+			if err := appendJSONL(filepath.Join(s.dir, "audit.jsonl"), items...); err != nil {
+				return err
+			}
+		}
+	}
+	return s.persist()
+}
+
+func (s *FileStore) Ping(context.Context) error { return nil }
+func (s *FileStore) Close() error              { return nil }
+
+// ensure slice pointer for List
+var _ = reflect.TypeOf
