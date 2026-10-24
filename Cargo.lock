@@ -842,6 +842,15 @@ dependencies = [
 [[package]]
 name = "sf-plan"
 version = "0.9.0"
+dependencies = [
+ "proptest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sf-canonical",
+ "sf-diff",
+ "sf-graph",
+]
 
 [[package]]
 name = "sha2"
