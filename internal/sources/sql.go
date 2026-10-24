@@ -1,0 +1,227 @@
+package sources
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	_ "github.com/go-sql-driver/mysql"
+	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/stateforensics/stateforensics/internal/domain"
+)
+
+// sqlConnector takes a consistent read-only snapshot of approved tables inside ONE
+// read-only transaction (REPEATABLE READ / CONSISTENT SNAPSHOT). It issues only SELECTs.
+type sqlConnector struct {
+	spec    domain.SourceSpec
+	env     Env
+	db      *sql.DB
+	driver  string
+	secret  string
+	loaded  bool
+	rows    []row
+	tables  []string
+	bound   map[string]string
+	warn    []string
+}
+
+func newSQLConnector(spec domain.SourceSpec, env Env) (*sqlConnector, error) {
+	if len(spec.Scope.Tables) == 0 {
+		return nil, errors.New("scope.tables must list approved tables")
+	}
+	for _, t := range spec.Scope.Tables {
+		if !identRe.MatchString(t) {
+			return nil, fmt.Errorf("invalid table identifier %q", t)
+		}
+	}
+	dsn, err := env.Secrets.Resolve(spec.SecretRef)
+	if err != nil {
+		return nil, err
+	}
+	if dsn == "" {
+		return nil, errors.New("secretRef with a read-only DSN is required")
+	}
+	driver := "pgx"
+	if spec.Adapter == "mysql-snapshot-v1" {
+		driver = "mysql"
+	}
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		return nil, redact(err, dsn)
+	}
+	db.SetMaxOpenConns(1)
+	return &sqlConnector{spec: spec, env: env, db: db, driver: driver, secret: dsn, tables: spec.Scope.Tables}, nil
+}
+
+// redact strips the secret from driver errors so credentials never reach evidence or logs (T-02).
+func redact(err error, secret string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if secret != "" {
+		msg = strings.ReplaceAll(msg, secret, "[REDACTED]")
+		if i := strings.Index(secret, "://"); i >= 0 {
+			if at := strings.LastIndex(secret, "@"); at > i {
+				msg = strings.ReplaceAll(msg, secret[i+3:at], "[REDACTED]")
+			}
+		}
+	}
+	return errors.New(msg)
+}
+
+func quoteIdent(driver, t string) string {
+	parts := strings.Split(t, ".")
+	q := `"`
+	if driver == "mysql" {
+		q = "`"
+	}
+	for i, p := range parts {
+		parts[i] = q + p + q
+	}
+	return strings.Join(parts, ".")
+}
+
+// writePrivileges reports tables on which the connection role could write (least privilege check).
+func (c *sqlConnector) writePrivileges(ctx context.Context) []string {
+	var out []string
+	if c.driver != "pgx" {
+		return out
+	}
+	for _, t := range c.tables {
+		var can bool
+		if err := c.db.QueryRowContext(ctx, `SELECT has_table_privilege($1, 'INSERT') OR has_table_privilege($1, 'UPDATE') OR has_table_privilege($1, 'DELETE')`, t).Scan(&can); err == nil && can {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (c *sqlConnector) Discover(ctx context.Context) (Discovery, error) {
+	d := Discovery{Capabilities: SupportedAdapters[c.spec.Adapter], EntityTypes: []string{entityTypeOf(c.spec)}, Partitions: c.tables}
+	if err := c.db.PingContext(ctx); err != nil {
+		return d, redact(err, c.secret)
+	}
+	if w := c.writePrivileges(ctx); len(w) > 0 {
+		return d, fmt.Errorf("connection role has write privileges on %v; a dedicated read-only role is required", w)
+	}
+	for _, t := range c.tables {
+		rows, err := c.db.QueryContext(ctx, "SELECT * FROM "+quoteIdent(c.driver, t)+" WHERE 1=0")
+		if err != nil {
+			return d, redact(err, c.secret)
+		}
+		cols, _ := rows.Columns()
+		rows.Close()
+		d.Fields = append(d.Fields, cols...)
+		d.ReadScopes = append(d.ReadScopes, "select:"+t)
+	}
+	d.PIIPreview = piiPreview(c.spec, d.Fields)
+	return d, nil
+}
+
+func (c *sqlConnector) snapshot(ctx context.Context) error {
+	if w := c.writePrivileges(ctx); len(w) > 0 {
+		return fmt.Errorf("connection role has write privileges on %v; refusing snapshot", w)
+	}
+	var tx *sql.Tx
+	var err error
+	if c.driver == "mysql" {
+		conn, cerr := c.db.Conn(ctx)
+		if cerr != nil {
+			return redact(cerr, c.secret)
+		}
+		defer conn.Close()
+		if _, err = conn.ExecContext(ctx, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ"); err != nil {
+			return redact(err, c.secret)
+		}
+		tx, err = conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	} else {
+		tx, err = c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	}
+	if err != nil {
+		return redact(err, c.secret)
+	}
+	defer tx.Rollback() //nolint:errcheck // read-only transaction is always rolled back
+	c.bound = map[string]string{"isolation": "repeatable-read", "read_only": "true"}
+	if c.driver == "pgx" {
+		var snap, lsn string
+		if tx.QueryRowContext(ctx, "SELECT pg_current_snapshot()::text").Scan(&snap) == nil {
+			c.bound["pg_snapshot"] = snap
+		}
+		if tx.QueryRowContext(ctx, "SELECT pg_current_wal_lsn()::text").Scan(&lsn) == nil {
+			c.bound["lsn"] = lsn
+		}
+	} else {
+		var gtid sql.NullString
+		if tx.QueryRowContext(ctx, "SELECT @@GLOBAL.gtid_executed").Scan(&gtid) == nil && gtid.Valid {
+			c.bound["gtid_executed"] = gtid.String
+		}
+	}
+	for _, t := range c.tables {
+		rows, err := tx.QueryContext(ctx, "SELECT * FROM "+quoteIdent(c.driver, t))
+		if err != nil {
+			return redact(err, c.secret)
+		}
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]sql.NullString, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				rows.Close()
+				return redact(err, c.secret)
+			}
+			f := map[string]*string{"_table": sp(t)}
+			for i, col := range cols {
+				if vals[i].Valid {
+					s := vals[i].String
+					f[col] = &s
+				} else {
+					f[col] = nil
+				}
+			}
+			c.rows = append(c.rows, row{fields: f})
+			if c.spec.Limits.MaxRows > 0 && len(c.rows) > c.spec.Limits.MaxRows {
+				rows.Close()
+				return fmt.Errorf("row limit %d exceeded", c.spec.Limits.MaxRows)
+			}
+		}
+		rows.Close()
+	}
+	c.loaded = true
+	return nil
+}
+
+func (c *sqlConnector) ReadPage(ctx context.Context, cursor map[string]string, limit int) (Page, error) {
+	if !c.loaded {
+		if err := c.snapshot(ctx); err != nil {
+			return Page{}, err
+		}
+	}
+	part := "snapshot"
+	start, _ := strconv.Atoi(cursor[part])
+	if limit <= 0 {
+		limit = 5000
+	}
+	end := min(start+limit, len(c.rows))
+	pg := Page{Next: map[string]string{part: strconv.Itoa(end)}, Done: end >= len(c.rows), Completeness: "snapshot-boundary", Method: "sql-repeatable-read", Boundary: c.bound}
+	now := c.env.Now()
+	for i := start; i < end; i++ {
+		f := c.rows[i].fields
+		delete(f, "_table")
+		rec := buildRecord(c.spec, part, strconv.Itoa(i+1), f, now)
+		if rec.EventID == nil {
+			rec.EventID = sp(fmt.Sprintf("snap:%s:%d", c.bound["pg_snapshot"]+c.bound["gtid_executed"], i+1))
+		}
+		pg.Records = append(pg.Records, rec)
+	}
+	return pg, nil
+}
+
+func (c *sqlConnector) Close() error { return c.db.Close() }
