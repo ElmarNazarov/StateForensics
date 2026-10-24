@@ -29,10 +29,7 @@ pub fn convert(value: Decimal, from: &str, to: &str, conversions: &[Conversion])
     if from == to {
         return Ok(value);
     }
-    let found = conversions
-        .iter()
-        .filter(|c| c.status == "approved" && c.from == from && c.to == to)
-        .max_by_key(|c| c.version);
+    let found = conversions.iter().filter(|c| c.status == "approved" && c.from == from && c.to == to).max_by_key(|c| c.version);
     match found {
         Some(c) => {
             let rate = Decimal::from_str(&c.rate).map_err(|_| UnitError::InvalidRate(c.rate.clone()))?;

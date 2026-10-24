@@ -94,10 +94,7 @@ fn edge_kinds_are_separated_and_missing_not_fabricated() {
 
 #[test]
 fn causal_cycle_is_flagged_not_dropped() {
-    let g = build(&input(
-        vec![ev("a", "X", None, "ol:1", "2026-12-20T00:00:00Z", Some("Y"), None), ev("b", "Y", None, "ol:1", "2026-12-20T00:00:01Z", Some("X"), None)],
-        vec![],
-    ));
+    let g = build(&input(vec![ev("a", "X", None, "ol:1", "2026-12-20T00:00:00Z", Some("Y"), None), ev("b", "Y", None, "ol:1", "2026-12-20T00:00:01Z", Some("X"), None)], vec![]));
     assert_eq!(g.cycles.len(), 1);
     assert!(g.edges.iter().filter(|e| e.edge_kind == EdgeKind::ExplicitCausation).all(|e| e.conflict_flags.contains(&"cycle".to_string())));
 }
@@ -106,10 +103,7 @@ fn causal_cycle_is_flagged_not_dropped() {
 /// overlapping timestamps never yield any ordering edge.
 #[test]
 fn skewed_clocks_never_create_causation() {
-    let g = build(&input(
-        vec![ev("erp", "E1", None, "ol:1", "2026-12-20T00:00:10Z", None, None), ev("wms", "W1", None, "ol:1", "2026-12-20T00:00:00Z", Some("E1"), None)],
-        vec![],
-    ));
+    let g = build(&input(vec![ev("erp", "E1", None, "ol:1", "2026-12-20T00:00:10Z", None, None), ev("wms", "W1", None, "ol:1", "2026-12-20T00:00:00Z", Some("E1"), None)], vec![]));
     let c = g.edges.iter().find(|e| e.edge_kind == EdgeKind::ExplicitCausation).unwrap();
     assert!(c.conflict_flags.contains(&"clock_conflict".to_string()));
     let close = build(&input(vec![ev("erp", "E1", None, "ol:1", "2026-12-20T00:00:00.500Z", None, None), ev("wms", "W1", None, "ol:1", "2026-12-20T00:00:01Z", None, None)], vec![]));
@@ -123,10 +117,7 @@ fn skewed_clocks_never_create_causation() {
 #[test]
 fn mechanism_vs_unknown_vs_experiment() {
     let with_failure = build(&input(
-        vec![
-            ev("erp", "E1", Some("1"), "ol:1", "2026-12-20T00:00:00Z", None, Some("APPROVED")),
-            ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:05Z", Some("E1"), Some("PARTIAL_FAILURE")),
-        ],
+        vec![ev("erp", "E1", Some("1"), "ol:1", "2026-12-20T00:00:00Z", None, Some("APPROVED")), ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:05Z", Some("E1"), Some("PARTIAL_FAILURE"))],
         vec![],
     ));
     let f = finding("ol:1", Category::ConfirmedMismatch, 10, 8);

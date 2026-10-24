@@ -95,9 +95,7 @@ fn is_plain_decimal(s: &str) -> bool {
     let mut parts = body.splitn(2, '.');
     let int = parts.next().unwrap_or("");
     let frac = parts.next();
-    !int.is_empty()
-        && int.bytes().all(|b| b.is_ascii_digit())
-        && frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+    !int.is_empty() && int.bytes().all(|b| b.is_ascii_digit()) && frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Normalize one raw field. `None` means the field was absent in the source record.
@@ -143,9 +141,7 @@ pub fn normalize_field(raw: Option<&str>, spec: &FieldSpec, policy: &NormalizePo
             _ => Err(NormError::InvalidBool { raw: s.into() }),
         },
         FieldType::Timestamp => parse_timestamp(s, policy).map(|v| Value::Time { v }),
-        FieldType::Date => NaiveDate::parse_from_str(s, "%Y-%m-%d")
-            .map(|d| Value::str(d.format("%Y-%m-%d").to_string()))
-            .map_err(|_| NormError::InvalidDate { raw: s.into() }),
+        FieldType::Date => NaiveDate::parse_from_str(s, "%Y-%m-%d").map(|d| Value::str(d.format("%Y-%m-%d").to_string())).map_err(|_| NormError::InvalidDate { raw: s.into() }),
     }
 }
 
@@ -155,9 +151,8 @@ pub fn parse_timestamp(s: &str, policy: &NormalizePolicy) -> Result<DateTime<Utc
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
         return Ok(dt.with_timezone(&Utc));
     }
-    let naive = NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")
-        .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f"))
-        .map_err(|_| NormError::InvalidTimestamp { raw: s.into() })?;
+    let naive =
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f").or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f")).map_err(|_| NormError::InvalidTimestamp { raw: s.into() })?;
     let tz: Tz = policy.zone.parse().map_err(|_| NormError::UnknownZone { zone: policy.zone.clone() })?;
     match tz.from_local_datetime(&naive) {
         LocalResult::Single(dt) => Ok(dt.with_timezone(&Utc)),
@@ -172,11 +167,7 @@ pub fn parse_timestamp(s: &str, policy: &NormalizePolicy) -> Result<DateTime<Utc
 
 /// Normalize a whole record according to a field schema. Fields present in the raw record
 /// but not declared in the schema are reported (caller quarantines: no silent reinterpretation).
-pub fn normalize_record(
-    raw: &BTreeMap<String, Option<String>>,
-    schema: &BTreeMap<String, FieldSpec>,
-    policy: &NormalizePolicy,
-) -> Result<BTreeMap<String, Value>, (String, NormError)> {
+pub fn normalize_record(raw: &BTreeMap<String, Option<String>>, schema: &BTreeMap<String, FieldSpec>, policy: &NormalizePolicy) -> Result<BTreeMap<String, Value>, (String, NormError)> {
     let mut out = BTreeMap::new();
     for (name, spec) in schema {
         let col = spec.source.as_deref().unwrap_or(name);
@@ -193,10 +184,7 @@ pub fn normalize_record(
 
 /// Raw columns not declared in the schema (by raw column name).
 pub fn undeclared_columns(raw: &BTreeMap<String, Option<String>>, schema: &BTreeMap<String, FieldSpec>) -> Vec<String> {
-    raw.keys()
-        .filter(|k| !schema.iter().any(|(n, s)| s.source.as_deref().unwrap_or(n) == k.as_str()))
-        .cloned()
-        .collect()
+    raw.keys().filter(|k| !schema.iter().any(|(n, s)| s.source.as_deref().unwrap_or(n) == k.as_str())).cloned().collect()
 }
 
 #[cfg(test)]
@@ -221,10 +209,7 @@ mod tests {
             let r = normalize_field(Some(bad), &spec(FieldType::Decimal), &p);
             assert!(bad.is_empty() && r == Ok(Value::Null) || r.is_err(), "{bad} -> {r:?}");
         }
-        assert_eq!(
-            normalize_field(Some("10.50"), &spec(FieldType::Decimal), &p).unwrap(),
-            Value::dec(Decimal::from_str("10.50").unwrap(), None)
-        );
+        assert_eq!(normalize_field(Some("10.50"), &spec(FieldType::Decimal), &p).unwrap(), Value::dec(Decimal::from_str("10.50").unwrap(), None));
     }
 
     #[test]

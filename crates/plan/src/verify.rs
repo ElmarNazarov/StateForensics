@@ -112,16 +112,44 @@ pub fn verify(input: &VerifyInput) -> VerifyOutput {
     let dups: Vec<&String> = input.ledger.iter().filter(|(_, c)| **c > 1).map(|(k, _)| k).collect();
     add("no_duplicate_effects", dups.is_empty(), "any", format!("ledger keys with >1 accepted effect: {dups:?}"));
     let idem = input.idempotent_after.as_ref().map(|a| state_eq(a, &input.after));
-    add("idempotent_repeat", idem == Some(true), "any", match idem { Some(true) => "repeating the plan changed nothing".into(), Some(false) => "repeating the plan changed state".into(), None => "not executed".into() });
+    add(
+        "idempotent_repeat",
+        idem == Some(true),
+        "any",
+        match idem {
+            Some(true) => "repeating the plan changed nothing".into(),
+            Some(false) => "repeating the plan changed state".into(),
+            None => "not executed".into(),
+        },
+    );
     let live: Vec<&Outbound> = input.outbound.iter().filter(|o| !o.mocked || !(o.target.starts_with("mock://") || o.target.starts_with("lab://"))).collect();
     add("no_live_side_effects", live.is_empty(), "any", format!("{} outbound records, {} not mocked/lab", input.outbound.len(), live.len()));
     let fresh = input.fresh_after.as_ref().map(|a| state_eq(a, &input.after));
-    add("fresh_rerun_identical", fresh == Some(true), "lab", match fresh { Some(true) => "fresh run reproduced the same final state".into(), Some(false) => "fresh run diverged".into(), None => "not executed".into() });
+    add(
+        "fresh_rerun_identical",
+        fresh == Some(true),
+        "lab",
+        match fresh {
+            Some(true) => "fresh run reproduced the same final state".into(),
+            Some(false) => "fresh run diverged".into(),
+            None => "not executed".into(),
+        },
+    );
     let neg = input.negative_after.as_ref().map(|n| {
         let nf = findings(n, input);
-        input.targets.iter().any(|t| cat_of(&nf, t) != Some(Category::Matched)) || nf.iter().any(|f| !is_target(f) && f.category != Category::Matched && before.iter().all(|b| b.logical_id != f.logical_id || b.category != f.category))
+        input.targets.iter().any(|t| cat_of(&nf, t) != Some(Category::Matched))
+            || nf.iter().any(|f| !is_target(f) && f.category != Category::Matched && before.iter().all(|b| b.logical_id != f.logical_id || b.category != f.category))
     });
-    add("negative_control_fails", neg == Some(true), "lab", match neg { Some(true) => "known-bad plan was detected as failing".into(), Some(false) => "known-bad plan was NOT detected — oracle cannot be trusted".into(), None => "no negative control".into() });
+    add(
+        "negative_control_fails",
+        neg == Some(true),
+        "lab",
+        match neg {
+            Some(true) => "known-bad plan was detected as failing".into(),
+            Some(false) => "known-bad plan was NOT detected — oracle cannot be trusted".into(),
+            None => "no negative control".into(),
+        },
+    );
     let lab = input.mode == "lab" && input.lab_profile.is_some();
     add("actual_lab_adapter", lab, "lab", input.lab_profile.clone().unwrap_or_else(|| "model only".into()));
 

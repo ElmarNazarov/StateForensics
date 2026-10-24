@@ -212,10 +212,7 @@ pub fn run(input: &MatchInput) -> MatchOutput {
             }
         } else {
             let keys = if map.key.is_empty() { &et.key } else { &map.key };
-            let parts: Option<Vec<String>> = keys
-                .iter()
-                .map(|k| r.fields.get(k).and_then(|v| norm_key(v, map.normalize.get(k).map(String::as_str))))
-                .collect();
+            let parts: Option<Vec<String>> = keys.iter().map(|k| r.fields.get(k).and_then(|v| norm_key(v, map.normalize.get(k).map(String::as_str)))).collect();
             match parts {
                 Some(p) => Assignment::Matched { logical_id: logical_id_for(&et.name, &p), method: if p.len() > 1 { "composite".into() } else { "exact".into() } },
                 None => Assignment::Unmatched { reason: "missing_key".into() },
@@ -261,23 +258,14 @@ pub fn run(input: &MatchInput) -> MatchOutput {
                 blocks.entry(b).or_default().push((lid, r));
             }
         }
-        let unmatched: Vec<&MatchRecord> = input
-            .records
-            .iter()
-            .filter(|r| matches!(assignments.get(&r.record_ref), Some(Assignment::Unmatched { .. })))
-            .collect();
+        let unmatched: Vec<&MatchRecord> = input.records.iter().filter(|r| matches!(assignments.get(&r.record_ref), Some(Assignment::Unmatched { .. }))).collect();
         let scored: Vec<(String, Vec<Candidate>, bool)> = unmatched
             .par_iter()
             .map(|r| {
                 let Some(b) = block_of(r) else { return (r.record_ref.clone(), vec![], false) };
                 let pool = blocks.get(&b).map(Vec::as_slice).unwrap_or(&[]);
                 let limited = pool.len() > fz.max_candidates;
-                let mut cands: Vec<Candidate> = pool
-                    .iter()
-                    .filter(|(_, t)| t.source != r.source)
-                    .take(fz.max_candidates)
-                    .map(|(lid, t)| score(r, t, lid, fz))
-                    .collect();
+                let mut cands: Vec<Candidate> = pool.iter().filter(|(_, t)| t.source != r.source).take(fz.max_candidates).map(|(lid, t)| score(r, t, lid, fz)).collect();
                 cands.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.logical_id.cmp(&b.logical_id)));
                 (r.record_ref.clone(), cands, limited)
             })
@@ -391,10 +379,7 @@ mod tests {
         let cfg = EntityTypeCfg { key: vec!["order_no".into(), "line".into()], ..et(&[("erp", SourceMapping::default()), ("wms", SourceMapping::default())]) };
         let out = run(&MatchInput {
             entity_type: cfg,
-            records: vec![
-                rec("e1", "erp", "1|1", &[("order_no", Value::id("1")), ("line", Value::id("1"))]),
-                rec("w1", "wms", "1|1", &[("order_no", Value::id("1")), ("line", Value::id("1"))]),
-            ],
+            records: vec![rec("e1", "erp", "1|1", &[("order_no", Value::id("1")), ("line", Value::id("1"))]), rec("w1", "wms", "1|1", &[("order_no", Value::id("1")), ("line", Value::id("1"))])],
             crosswalk: vec![],
             fuzzy: None,
             as_of: None,

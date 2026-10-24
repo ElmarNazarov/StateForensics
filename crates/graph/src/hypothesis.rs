@@ -46,7 +46,7 @@ const FAILURE_STATES: &[&str] = &["FAILED", "ERROR", "REJECTED", "DEAD_LETTER", 
 
 fn hyp(finding: &Finding, kind: &str, class: EvidenceClass, statement: String) -> Hypothesis {
     Hypothesis {
-        id: format!("h-{}-{}", &finding.finding_id, kind),
+        id: format!("h-{}-{}", finding.finding_id, kind),
         kind: kind.into(),
         statement,
         evidence_class: class,
@@ -96,20 +96,22 @@ pub fn explain(finding: &Finding, g: &Graph, experiments: &[Experiment]) -> Vec<
     }
 
     // 1. Processing failure explicitly linked to the entity's events.
-    let failures: Vec<&str> = causal
-        .iter()
-        .filter(|id| nodes.get(*id).and_then(|n| n.attrs.get("status")).is_some_and(|s| FAILURE_STATES.contains(&s.as_str())))
-        .copied()
-        .collect();
+    let failures: Vec<&str> = causal.iter().filter(|id| nodes.get(*id).and_then(|n| n.attrs.get("status")).is_some_and(|s| FAILURE_STATES.contains(&s.as_str()))).copied().collect();
     if actual_low && !failures.is_empty() {
-        let linked: Vec<&crate::build::Edge> = g.edges.iter().filter(|e| e.edge_kind.is_causal_strong() && e.confidence == "observed" && (failures.contains(&e.dst.as_str()) || failures.contains(&e.src.as_str()))).collect();
+        let linked: Vec<&crate::build::Edge> =
+            g.edges.iter().filter(|e| e.edge_kind.is_causal_strong() && e.confidence == "observed" && (failures.contains(&e.dst.as_str()) || failures.contains(&e.src.as_str()))).collect();
         let (class, why) = if linked.is_empty() {
             (EvidenceClass::Correlated, "failure record present for the entity but no explicit causal link to the upstream change")
         } else {
             (EvidenceClass::MechanismSupported, "failure record explicitly caused by the upstream change")
         };
         let srcs: BTreeSet<String> = failures.iter().filter_map(|f| nodes.get(f).and_then(|n| n.source.clone())).collect();
-        let mut h = hyp(finding, "downstream_processing_failure", class, format!("Downstream processing failed in {} ({why}); the expected effect was not applied", srcs.into_iter().collect::<Vec<_>>().join(",")));
+        let mut h = hyp(
+            finding,
+            "downstream_processing_failure",
+            class,
+            format!("Downstream processing failed in {} ({why}); the expected effect was not applied", srcs.into_iter().collect::<Vec<_>>().join(",")),
+        );
         h.supporting_refs = failures.iter().map(|s| s.to_string()).collect();
         h.supporting_refs.extend(linked.iter().map(|e| e.src.clone()));
         h.supporting_refs.sort();
@@ -128,21 +130,37 @@ pub fn explain(finding: &Finding, g: &Graph, experiments: &[Experiment]) -> Vec<
             }
         }
         for (cause, effects) in fanout.iter().filter(|(_, v)| v.len() > 1) {
-            let mut h = hyp(finding, "duplicate_processing", EvidenceClass::MechanismSupported, format!("Upstream event {cause} produced {} distinct downstream effects (duplicate processing)", effects.len()));
+            let mut h = hyp(
+                finding,
+                "duplicate_processing",
+                EvidenceClass::MechanismSupported,
+                format!("Upstream event {cause} produced {} distinct downstream effects (duplicate processing)", effects.len()),
+            );
             h.supporting_refs = std::iter::once(cause.to_string()).chain(effects.iter().map(|s| s.to_string())).collect();
             h.intervention_candidates = vec!["compensating_event".into()];
             out.push(h);
         }
         let redelivered: Vec<&str> = entity_events.iter().filter(|id| nodes.get(*id).is_some_and(|n| n.attrs.contains_key("redelivered"))).copied().collect();
         if !redelivered.is_empty() {
-            let mut h = hyp(finding, "redelivery", EvidenceClass::ObservedFact, "The same source event was delivered more than once (at-least-once); deduplicated by event id, so redelivery alone does not explain the difference".into());
+            let mut h = hyp(
+                finding,
+                "redelivery",
+                EvidenceClass::ObservedFact,
+                "The same source event was delivered more than once (at-least-once); deduplicated by event id, so redelivery alone does not explain the difference".into(),
+            );
             h.supporting_refs = redelivered.iter().map(|s| s.to_string()).collect();
             out.push(h);
         }
     }
 
     // 3. Missing referenced upstream events or ingestion gaps.
-    let missing: Vec<&str> = g.edges.iter().filter(|e| e.confidence == "unknown" && (causal.contains(e.dst.as_str()) || causal.contains(e.src.as_str()))).map(|e| e.src.as_str()).filter(|s| s.starts_with("missing")).collect();
+    let missing: Vec<&str> = g
+        .edges
+        .iter()
+        .filter(|e| e.confidence == "unknown" && (causal.contains(e.dst.as_str()) || causal.contains(e.src.as_str())))
+        .map(|e| e.src.as_str())
+        .filter(|s| s.starts_with("missing"))
+        .collect();
     let gaps: Vec<&str> = g.nodes.iter().filter(|n| n.kind == NodeKind::SnapshotGap && n.source.as_ref().is_some_and(|s| mismatched_sources.contains(s))).map(|n| n.id.as_str()).collect();
     if !missing.is_empty() || !gaps.is_empty() {
         let mut h = hyp(finding, "unobserved_events", EvidenceClass::Correlated, "Referenced events or offset ranges were not observed; a gap in logging cannot prove missed processing".into());
@@ -156,7 +174,12 @@ pub fn explain(finding: &Finding, g: &Graph, experiments: &[Experiment]) -> Vec<
 
     // 4. Late arrival / still pending.
     if matches!(finding.category, Category::PendingWindow) || finding.revision > 1 {
-        let mut h = hyp(finding, "late_or_pending", EvidenceClass::ObservedFact, format!("Finding is time-dependent (revision {}, category {:?}); late events may revise it", finding.revision, finding.category));
+        let mut h = hyp(
+            finding,
+            "late_or_pending",
+            EvidenceClass::ObservedFact,
+            format!("Finding is time-dependent (revision {}, category {:?}); late events may revise it", finding.revision, finding.category),
+        );
         h.next_observations.push("Re-evaluate after the allowed lateness window and source watermark advance".into());
         out.push(h);
     }
@@ -172,7 +195,9 @@ pub fn explain(finding: &Finding, g: &Graph, experiments: &[Experiment]) -> Vec<
         out.push(h);
     }
 
-    if out.iter().all(|h| h.evidence_class == EvidenceClass::Unknown || h.kind == "late_or_pending" || h.kind == "redelivery") && matches!(finding.category, Category::ConfirmedMismatch | Category::PossibleMismatch) {
+    if out.iter().all(|h| h.evidence_class == EvidenceClass::Unknown || h.kind == "late_or_pending" || h.kind == "redelivery")
+        && matches!(finding.category, Category::ConfirmedMismatch | Category::PossibleMismatch)
+    {
         let mut h = hyp(finding, "unknown_cause", EvidenceClass::Unknown, "Cause unknown: no explicit evidence links the divergence to a mechanism".into());
         h.missing_evidence = mismatched_sources.iter().flat_map(|s| [format!("processing/dead-letter records of {s}"), format!("causation or trace ids between {s} and its upstream")]).collect();
         out.push(h);
