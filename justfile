@@ -34,6 +34,15 @@ engine:
 go-test: engine
     {{go_run}} go test ./...
 
+# PostgreSQL contract tests against a throwaway container.
+go-test-pg:
+    docker network create sf-test >/dev/null 2>&1 || true
+    docker rm -f sf-test-pg >/dev/null 2>&1 || true
+    docker run -d --name sf-test-pg --network sf-test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=sf postgres:17-alpine >/dev/null
+    sleep 6
+    docker run --rm --network sf-test -v {{root}}:/src -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -e SF_TEST_PG_DSN=postgres://postgres:test@sf-test-pg:5432/sf?sslmode=disable -w /src {{go_image}} go test -run PG ./internal/...
+    docker rm -f sf-test-pg >/dev/null
+
 go-vet:
     {{go_run}} go vet ./...
 
