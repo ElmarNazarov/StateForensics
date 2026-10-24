@@ -1,0 +1,301 @@
+// Package sources implements read-only source connectors (spec §2 support matrix, §6
+// SourceConnector.Discover/ReadPage/OpenStream). Connectors never write to a source.
+package sources
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/stateforensics/stateforensics/internal/domain"
+)
+
+// RawRecord mirrors the Rust `RawRecord` (strings only; typing happens in the engine).
+type RawRecord struct {
+	Source         string             `json:"source"`
+	Partition      string             `json:"partition"`
+	Offset         *string            `json:"offset,omitempty"`
+	EventID        *string            `json:"event_id,omitempty"`
+	Op             *string            `json:"op,omitempty"`
+	EntityType     string             `json:"entity_type"`
+	SchemaVersion  string             `json:"schema_version"`
+	Fields         map[string]*string `json:"fields"`
+	ObservedTime   string             `json:"observed_time"`
+	EventTime      *string            `json:"event_time,omitempty"`
+	CausationRef   *string            `json:"causation_ref,omitempty"`
+	CorrelationRef *string            `json:"correlation_ref,omitempty"`
+	TraceRef       *string            `json:"trace_ref,omitempty"`
+	SpanRef        *string            `json:"span_ref,omitempty"`
+	ParentSpanRef  *string            `json:"parent_span_ref,omitempty"`
+	TransactionRef *string            `json:"transaction_ref,omitempty"`
+	Classification string             `json:"classification"`
+}
+
+// Reject is a record that could not even be parsed into a RawRecord (malformed row, bad
+// encoding, formula cell, oversize). It is quarantined by digest, never silently dropped.
+type Reject struct {
+	Index     int    `json:"index"`
+	Reason    string `json:"reason"`
+	RawDigest string `json:"raw_digest"`
+	Partition string `json:"partition,omitempty"`
+	Offset    string `json:"offset,omitempty"`
+}
+
+type Page struct {
+	Records      []RawRecord       `json:"records"`
+	Rejects      []Reject          `json:"rejects"`
+	Gaps         []domain.Gap      `json:"gaps"`
+	Next         map[string]string `json:"next"` // partition → cursor
+	Done         bool              `json:"done"`
+	Boundary     map[string]string `json:"boundary,omitempty"`
+	Completeness string            `json:"completeness"`
+	Watermark    string            `json:"watermark,omitempty"`
+	Method       string            `json:"method"`
+}
+
+type Discovery struct {
+	Capabilities []string          `json:"capabilities"`
+	Fields       []string          `json:"fields"`
+	EntityTypes  []string          `json:"entity_types"`
+	Partitions   []string          `json:"partitions"`
+	Sample       int               `json:"sample_count"`
+	PIIPreview   map[string]string `json:"pii_preview"`
+	Warnings     []string          `json:"warnings"`
+	ReadScopes   []string          `json:"read_scopes"`
+}
+
+type Connector interface {
+	Discover(ctx context.Context) (Discovery, error)
+	ReadPage(ctx context.Context, cursor map[string]string, limit int) (Page, error)
+	Close() error
+}
+
+// Committer is implemented by stream connectors that must acknowledge only after the
+// ledger append and checkpoint are durable (at-least-once, §8.1).
+type Committer interface {
+	AfterCommit(ctx context.Context) error
+}
+
+type Env struct {
+	ImportRoot string
+	HTTP       *http.Client
+	// AllowHosts restricts HTTP/OData/webhook egress to approved hosts (empty = deny all remote).
+	AllowHosts []string
+	Now        func() time.Time
+	Secrets    SecretResolver
+}
+
+type SecretResolver interface {
+	Resolve(ref string) (string, error)
+}
+
+// EnvSecrets resolves env:// and file:// references. vault:// requires an external resolver.
+type EnvSecrets struct{ FileRoot string }
+
+func (e EnvSecrets) Resolve(ref string) (string, error) {
+	switch {
+	case ref == "":
+		return "", nil
+	case strings.HasPrefix(ref, "env://"):
+		v := os.Getenv(strings.TrimPrefix(ref, "env://"))
+		if v == "" {
+			return "", fmt.Errorf("secret %s is not set", ref)
+		}
+		return v, nil
+	case strings.HasPrefix(ref, "file://"):
+		p, err := SafeJoin(e.FileRoot, strings.TrimPrefix(ref, "file://"))
+		if err != nil {
+			return "", err
+		}
+		b, err := os.ReadFile(p)
+		return strings.TrimSpace(string(b)), err
+	default:
+		return "", fmt.Errorf("unsupported secret reference scheme in %q", ref)
+	}
+}
+
+var ErrUnsafePath = errors.New("unsafe path")
+
+// SafeJoin resolves rel under root, rejecting absolute paths, traversal and symlinks.
+func SafeJoin(root, rel string) (string, error) {
+	if root == "" || rel == "" || filepath.IsAbs(rel) || strings.Contains(rel, "..") || strings.ContainsAny(rel, ":\\") && !strings.HasPrefix(rel, "./") {
+		return "", ErrUnsafePath
+	}
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	absRoot, _ := filepath.Abs(root)
+	absP, _ := filepath.Abs(p)
+	if !strings.HasPrefix(absP, absRoot+string(os.PathSeparator)) {
+		return "", ErrUnsafePath
+	}
+	if fi, err := os.Lstat(absP); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", ErrUnsafePath
+	}
+	return absP, nil
+}
+
+func digest(b []byte) string {
+	h := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(h[:])
+}
+
+func sp(s string) *string { return &s }
+
+var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62})?$`)
+
+// SupportedAdapters lists the certified adapter ids and their capabilities.
+var SupportedAdapters = map[string][]string{
+	"csv-v1":               {"batch", "snapshot", "declared-complete"},
+	"json-v1":              {"batch", "snapshot", "declared-complete"},
+	"jsonl-v1":             {"batch", "snapshot", "declared-complete"},
+	"xlsx-v1":              {"batch", "snapshot", "declared-complete", "no-macro", "no-formula"},
+	"postgres-snapshot-v1": {"snapshot", "read-only-transaction", "snapshot-boundary"},
+	"mysql-snapshot-v1":    {"snapshot", "read-only-transaction", "snapshot-boundary"},
+	"rest-v1":              {"pagination", "retry", "incremental-token"},
+	"odata-v4":             {"pagination", "retry", "delta-token"},
+	"odata-v3":             {"pagination", "retry"},
+	"debezium-postgres-v1": {"cdc", "offsets", "transaction-metadata", "snapshot-boundary"},
+	"debezium-mysql-v1":    {"cdc", "offsets", "transaction-metadata", "snapshot-boundary"},
+	"kafka-v1":             {"stream", "offsets", "no-group-commit"},
+	"rabbitmq-mirror-v1":   {"stream", "mirror-queue-only"},
+	"webhook-v1":           {"push", "hmac-signature", "replay-protection"},
+	"otlp-json-v1":         {"batch", "trace-links"},
+}
+
+// Open validates the spec and returns a connector. Credentials are resolved here, inside the
+// trusted connector boundary, and never returned or logged.
+func Open(spec domain.SourceSpec, env Env) (Connector, error) {
+	if _, ok := SupportedAdapters[spec.Adapter]; !ok {
+		return nil, fmt.Errorf("unsupported adapter %q", spec.Adapter)
+	}
+	if env.Now == nil {
+		env.Now = time.Now
+	}
+	if env.HTTP == nil {
+		env.HTTP = &http.Client{Timeout: 30 * time.Second}
+	}
+	if env.Secrets == nil {
+		env.Secrets = EnvSecrets{}
+	}
+	switch spec.Adapter {
+	case "csv-v1":
+		return newFileConnector(spec, env, "csv")
+	case "json-v1", "jsonl-v1":
+		return newFileConnector(spec, env, "json")
+	case "xlsx-v1":
+		return newFileConnector(spec, env, "xlsx")
+	case "otlp-json-v1":
+		return newFileConnector(spec, env, "otlp")
+	case "postgres-snapshot-v1", "mysql-snapshot-v1":
+		return newSQLConnector(spec, env)
+	case "rest-v1", "odata-v4", "odata-v3":
+		return newHTTPConnector(spec, env)
+	case "debezium-postgres-v1", "debezium-mysql-v1", "kafka-v1":
+		return newStreamConnector(spec, env)
+	case "rabbitmq-mirror-v1":
+		return newRabbitConnector(spec, env)
+	case "webhook-v1":
+		return webhookConnector{spec: spec}, nil
+	}
+	return nil, fmt.Errorf("adapter %q not wired", spec.Adapter)
+}
+
+func entityTypeOf(spec domain.SourceSpec) string {
+	if spec.Scope.EntityType != "" {
+		return spec.Scope.EntityType
+	}
+	for k := range spec.Keys {
+		return k
+	}
+	return "record"
+}
+
+// piiPreview reports classified fields so onboarding shows what will be tokenized/redacted.
+func piiPreview(spec domain.SourceSpec, fields []string) map[string]string {
+	out := map[string]string{}
+	for _, f := range fields {
+		if c, ok := spec.FieldClassifications[f]; ok {
+			out[f] = c
+			continue
+		}
+		lf := strings.ToLower(f)
+		for _, hint := range []string{"email", "phone", "name", "address", "iban", "passport", "birth"} {
+			if strings.Contains(lf, hint) {
+				out[f] = "pii?"
+			}
+		}
+	}
+	return out
+}
+
+// buildRecord maps a flat field map to a RawRecord according to the spec's event id fields.
+func buildRecord(spec domain.SourceSpec, partition, offset string, fields map[string]*string, now time.Time) RawRecord {
+	get := func(name string) *string {
+		if name == "" {
+			return nil
+		}
+		if v, ok := fields[name]; ok && v != nil {
+			s := *v
+			return &s
+		}
+		return nil
+	}
+	r := RawRecord{
+		Source: spec.SourceID, Partition: partition, EntityType: entityTypeOf(spec), SchemaVersion: spec.SchemaVersion,
+		Fields: map[string]*string{}, ObservedTime: now.UTC().Format(time.RFC3339Nano), Classification: "synthetic",
+	}
+	if offset != "" {
+		r.Offset = sp(offset)
+	}
+	r.EventID = get(spec.EventID.Field)
+	if o := get(spec.EventID.OffsetField); o != nil {
+		r.Offset = o
+	}
+	if p := get(spec.EventID.PartitionField); p != nil {
+		r.Partition = *p
+	}
+	r.Op = get(spec.EventID.OpField)
+	if r.Op == nil {
+		r.Op = sp("SNAPSHOT")
+	}
+	r.CausationRef = get(spec.EventID.CausationField)
+	r.CorrelationRef = get(spec.EventID.CorrelationField)
+	r.TraceRef = get(spec.EventID.TraceField)
+	r.SpanRef = get(spec.EventID.SpanField)
+	r.ParentSpanRef = get(spec.EventID.ParentSpanField)
+	r.TransactionRef = get(spec.EventID.TransactionField)
+	r.EventTime = get(spec.Time.EventTimeField)
+	meta := map[string]bool{}
+	for _, m := range []string{spec.EventID.Field, spec.EventID.OffsetField, spec.EventID.PartitionField, spec.EventID.OpField, spec.EventID.CausationField, spec.EventID.CorrelationField, spec.EventID.TraceField, spec.EventID.SpanField, spec.EventID.ParentSpanField, spec.EventID.TransactionField, spec.Time.EventTimeField} {
+		if m != "" {
+			meta[m] = true
+		}
+	}
+	for k, v := range fields {
+		if !meta[k] {
+			r.Fields[k] = v
+		}
+	}
+	return r
+}
+
+func maxBytes(spec domain.SourceSpec) int64 {
+	if spec.Limits.MaxBytes > 0 {
+		return spec.Limits.MaxBytes
+	}
+	return 256 << 20
+}
+
+func maxColumns(spec domain.SourceSpec) int {
+	if spec.Limits.MaxColumns > 0 {
+		return spec.Limits.MaxColumns
+	}
+	return 512
+}

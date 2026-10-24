@@ -1,0 +1,312 @@
+package sources
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xuri/excelize/v2"
+
+	"github.com/stateforensics/stateforensics/internal/domain"
+)
+
+var fixedNow = func() time.Time { return time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC) }
+
+func writeFile(t *testing.T, dir, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readAll(t *testing.T, c Connector, limit int) (recs []RawRecord, rejects []Reject, gaps []domain.Gap, last Page) {
+	t.Helper()
+	cur := map[string]string{}
+	for i := 0; i < 100; i++ {
+		pg, err := c.ReadPage(context.Background(), cur, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, pg.Records...)
+		rejects = append(rejects, pg.Rejects...)
+		gaps = append(gaps, pg.Gaps...)
+		cur = pg.Next
+		last = pg
+		if pg.Done {
+			return
+		}
+	}
+	t.Fatal("did not finish")
+	return
+}
+
+func TestSafeJoinRejectsTraversal(t *testing.T) {
+	root := t.TempDir()
+	for _, bad := range []string{"../x.csv", "/etc/passwd", "a/../../b", `C:\x`} {
+		if _, err := SafeJoin(root, bad); err == nil {
+			t.Errorf("SafeJoin(%q) should fail", bad)
+		}
+	}
+	if _, err := SafeJoin(root, "data/x.csv"); err != nil {
+		t.Errorf("valid path rejected: %v", err)
+	}
+}
+
+func TestCSVQuarantinesMalformedRows(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a.csv", "id,amount\n1,10.00\n2,20.00,extra\n3,\"bad\"quote\n4,40.5\n")
+	c, err := Open(domain.SourceSpec{SourceID: "erp", Adapter: "csv-v1", Location: "a.csv", SchemaVersion: "1", Scope: domain.SourceScope{EntityType: "order"}}, Env{ImportRoot: dir, Now: fixedNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, rej, _, last := readAll(t, c, 2)
+	if len(recs) != 2 || len(rej) != 2 {
+		t.Fatalf("want 2 records + 2 rejects, got %d/%d (%+v)", len(recs), len(rej), rej)
+	}
+	if *recs[1].Fields["amount"] != "40.5" || recs[0].EntityType != "order" || *recs[0].Op != "SNAPSHOT" {
+		t.Fatalf("unexpected record %+v", recs[1])
+	}
+	if last.Completeness != "declared-complete" || !strings.HasPrefix(last.Boundary["input_digest"], "sha256:") {
+		t.Fatalf("bad completeness/boundary %+v", last)
+	}
+	// Deterministic event ids across re-reads (idempotent ingestion depends on it).
+	c2, _ := Open(domain.SourceSpec{SourceID: "erp", Adapter: "csv-v1", Location: "a.csv", SchemaVersion: "1"}, Env{ImportRoot: dir, Now: fixedNow})
+	recs2, _, _, _ := readAll(t, c2, 100)
+	if *recs2[0].EventID != *recs[0].EventID {
+		t.Fatal("event ids are not stable")
+	}
+}
+
+func TestCSVRejectsDuplicateHeader(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "d.csv", "id,id\n1,2\n")
+	if _, err := Open(domain.SourceSpec{Adapter: "csv-v1", Location: "d.csv"}, Env{ImportRoot: dir}); err == nil {
+		t.Fatal("duplicate header must fail")
+	}
+}
+
+func TestJSONLPreservesNumbersAndQuarantines(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "e.jsonl", `{"id":"a","amount":12345678901234567890.12,"meta":{"k":"v"}}`+"\n{broken\n[1,2]\n")
+	c, err := Open(domain.SourceSpec{SourceID: "s", Adapter: "jsonl-v1", Location: "e.jsonl", EventID: domain.EventIDSpec{Field: "id"}}, Env{ImportRoot: dir, Now: fixedNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, rej, _, _ := readAll(t, c, 10)
+	if len(recs) != 1 || len(rej) != 2 {
+		t.Fatalf("got %d recs %d rejects", len(recs), len(rej))
+	}
+	if *recs[0].Fields["amount"] != "12345678901234567890.12" || *recs[0].Fields["meta.k"] != "v" || *recs[0].EventID != "a" {
+		t.Fatalf("bad record %+v", recs[0].Fields)
+	}
+	if _, ok := recs[0].Fields["id"]; ok {
+		t.Fatal("event id field should be lifted out of fields")
+	}
+}
+
+func TestXLSXFormulaCellsQuarantinedAndMacrosRefused(t *testing.T) {
+	dir := t.TempDir()
+	f := excelize.NewFile()
+	_ = f.SetSheetRow("Sheet1", "A1", &[]any{"id", "amount"})
+	_ = f.SetSheetRow("Sheet1", "A2", &[]any{"1", "10.00"})
+	_ = f.SetCellValue("Sheet1", "A3", "2")
+	_ = f.SetCellFormula("Sheet1", "B3", "B2*2")
+	if err := f.SaveAs(filepath.Join(dir, "w.xlsx")); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Open(domain.SourceSpec{SourceID: "x", Adapter: "xlsx-v1", Location: "w.xlsx"}, Env{ImportRoot: dir, Now: fixedNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, rej, _, _ := readAll(t, c, 10)
+	if len(recs) != 1 || len(rej) != 1 || rej[0].Reason != "formula_cell" {
+		t.Fatalf("got %d recs, rejects %+v", len(recs), rej)
+	}
+	if *recs[0].Fields["amount"] != "10.00" {
+		t.Fatalf("cached text not preserved: %q", *recs[0].Fields["amount"])
+	}
+	writeFile(t, dir, "m.xlsx", "not a zip")
+	if _, err := Open(domain.SourceSpec{Adapter: "xlsx-v1", Location: "m.xlsx"}, Env{ImportRoot: dir}); err == nil {
+		t.Fatal("invalid workbook must fail")
+	}
+}
+
+func TestOTLPSpansKeepTraceLinks(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "t.json", `{"resourceSpans":[{"scopeSpans":[{"spans":[
+	 {"traceId":"t1","spanId":"s1","name":"post","startTimeUnixNano":"1700000000000000000"},
+	 {"traceId":"t1","spanId":"s2","parentSpanId":"s1","name":"consume","attributes":[{"key":"order.id","value":{"stringValue":"O-1"}}]}]}]}]}`)
+	c, err := Open(domain.SourceSpec{SourceID: "otel", Adapter: "otlp-json-v1", Location: "t.json"}, Env{ImportRoot: dir, Now: fixedNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, _, _, _ := readAll(t, c, 10)
+	if len(recs) != 2 || *recs[1].ParentSpanRef != "s1" || *recs[1].TraceRef != "t1" || *recs[1].Fields["order.id"] != "O-1" || recs[0].EventTime == nil {
+		t.Fatalf("bad spans %+v", recs)
+	}
+}
+
+func odataServer(t *testing.T, failPage2 bool) *httptest.Server {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("connector issued %s", r.Method)
+		}
+		if r.Header.Get("Authorization") != "Bearer zq-secret-77" {
+			w.WriteHeader(401)
+			return
+		}
+		switch r.URL.Query().Get("$skiptoken") {
+		case "":
+			fmt.Fprintf(w, `{"value":[{"Ref_Key":"1","Amount":"10.00"},{"Ref_Key":"2","Amount":"20.00"}],"@odata.nextLink":"%s/Orders?$skiptoken=2"}`, srv.URL)
+		case "2":
+			if failPage2 {
+				w.WriteHeader(503)
+				return
+			}
+			fmt.Fprint(w, `{"value":[{"Ref_Key":"3","Amount":"30.00"}],"@odata.deltaLink":"delta-abc"}`)
+		}
+	}))
+	return srv
+}
+
+func httpEnv(srv *httptest.Server) Env {
+	u, _ := url.Parse(srv.URL)
+	os.Setenv("SF_TEST_ODATA_TOKEN", "zq-secret-77")
+	return Env{AllowHosts: []string{u.Host}, HTTP: srv.Client(), Now: fixedNow, Secrets: EnvSecrets{}}
+}
+
+func TestODataPaginationAndDelta(t *testing.T) {
+	srv := odataServer(t, false)
+	defer srv.Close()
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}, EventID: domain.EventIDSpec{Field: "Ref_Key"}}
+	c, err := Open(spec, httpEnv(srv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, _, gaps, last := readAll(t, c, 2)
+	if len(recs) != 3 || len(gaps) != 0 || last.Boundary["delta:Orders"] != "delta-abc" || last.Completeness != "declared-complete" {
+		t.Fatalf("recs=%d gaps=%v last=%+v", len(recs), gaps, last)
+	}
+}
+
+func TestODataMissingPageBecomesGap(t *testing.T) {
+	srv := odataServer(t, true)
+	defer srv.Close()
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}}
+	c, _ := Open(spec, httpEnv(srv))
+	recs, _, gaps, last := readAll(t, c, 2)
+	if len(recs) != 2 || len(gaps) != 1 || last.Completeness != "partial" {
+		t.Fatalf("missing page must produce a gap and partial completeness: recs=%d gaps=%v %+v", len(recs), gaps, last)
+	}
+	if strings.Contains(fmt.Sprint(gaps), "zq-secret-77") {
+		t.Fatal("secret leaked into gap reason")
+	}
+}
+
+func TestHTTPEgressDeniedByDefault(t *testing.T) {
+	_, err := Open(domain.SourceSpec{Adapter: "rest-v1", Location: "https://example.invalid/api"}, Env{})
+	if err == nil || !strings.Contains(err.Error(), "allowlist") {
+		t.Fatalf("expected allowlist refusal, got %v", err)
+	}
+}
+
+func TestDebeziumFixtureBoundaryAndOffsetGap(t *testing.T) {
+	dir := t.TempDir()
+	lines := []string{
+		`{"topic":"erp.orders","partition":0,"offset":0,"value":{"payload":{"op":"r","after":{"id":"O-1","status":"NEW"},"source":{"snapshot":"true","lsn":10,"ts_ms":1700000000000}}}}`,
+		`{"topic":"erp.orders","partition":0,"offset":1,"value":{"payload":{"op":"r","after":{"id":"O-2","status":"NEW"},"source":{"snapshot":"last","lsn":10,"ts_ms":1700000000000}}}}`,
+		`{"topic":"erp.orders","partition":0,"offset":2,"value":{"payload":{"op":"u","before":{"id":"O-1","status":"NEW"},"after":{"id":"O-1","status":"PAID"},"source":{"snapshot":"false","lsn":11,"txId":77,"ts_ms":1700000001000}}}}`,
+		`{"topic":"erp.orders","partition":0,"offset":5,"value":{"payload":{"op":"d","before":{"id":"O-2","status":"NEW"},"source":{"lsn":12,"txId":78}}}}`,
+		`{"topic":"erp.orders","partition":0,"offset":6,"value":null}`,
+		`{"topic":"erp.orders","partition":0,"offset":7,"value":{"payload":{"op":"x"}}}`,
+	}
+	writeFile(t, dir, "cdc.jsonl", strings.Join(lines, "\n"))
+	spec := domain.SourceSpec{SourceID: "erp-cdc", Adapter: "debezium-postgres-v1", Location: "cdc.jsonl", Scope: domain.SourceScope{EntityType: "order"}}
+	c, err := Open(spec, Env{ImportRoot: dir, Now: fixedNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg1, err := c.ReadPage(context.Background(), map[string]string{}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pg1.Boundary["erp.orders:0"] != "snapshot-complete@1" || *pg1.Records[0].Op != "SNAPSHOT" {
+		t.Fatalf("snapshot boundary missing: %+v", pg1.Boundary)
+	}
+	pg2, _ := c.ReadPage(context.Background(), pg1.Next, 10)
+	if len(pg2.Records) != 2 || *pg2.Records[0].Op != "UPDATE" || *pg2.Records[0].TransactionRef != "77" || *pg2.Records[0].Fields["status"] != "PAID" {
+		t.Fatalf("bad stream records %+v", pg2.Records)
+	}
+	if *pg2.Records[1].Op != "DELETE" || *pg2.Records[1].Fields["id"] != "O-2" {
+		t.Fatal("delete must carry before-state")
+	}
+	if len(pg2.Gaps) != 1 || pg2.Gaps[0].From != "3" || pg2.Gaps[0].To != "5" {
+		t.Fatalf("offset gap not reported: %+v", pg2.Gaps)
+	}
+	if len(pg2.Rejects) != 1 || pg2.Next["erp.orders:0"] != "8" {
+		t.Fatalf("rejects=%+v next=%v", pg2.Rejects, pg2.Next)
+	}
+	// Re-reading from the same cursor yields identical event ids (at-least-once dedup).
+	pg2b, _ := c.ReadPage(context.Background(), pg1.Next, 10)
+	if *pg2b.Records[0].EventID != *pg2.Records[0].EventID {
+		t.Fatal("event ids not stable across re-reads")
+	}
+}
+
+func TestRabbitRefusesNonMirrorQueue(t *testing.T) {
+	_, err := Open(domain.SourceSpec{Adapter: "rabbitmq-mirror-v1", Scope: domain.SourceScope{Queue: "orders"}}, Env{})
+	if err == nil || !strings.Contains(err.Error(), "mirror") {
+		t.Fatalf("expected mirror-queue refusal, got %v", err)
+	}
+}
+
+func TestSQLRequiresApprovedTablesAndSecret(t *testing.T) {
+	if _, err := Open(domain.SourceSpec{Adapter: "postgres-snapshot-v1"}, Env{}); err == nil {
+		t.Fatal("tables required")
+	}
+	if _, err := Open(domain.SourceSpec{Adapter: "postgres-snapshot-v1", Scope: domain.SourceScope{Tables: []string{"orders; drop table x"}}}, Env{}); err == nil {
+		t.Fatal("identifier injection must be refused")
+	}
+	if _, err := Open(domain.SourceSpec{Adapter: "postgres-snapshot-v1", Scope: domain.SourceScope{Tables: []string{"public.orders"}}}, Env{}); err == nil {
+		t.Fatal("dsn secret required")
+	}
+	e := redact(errors.New("dial postgres://ro:hunter2@db/x failed"), "postgres://ro:hunter2@db/x")
+	if strings.Contains(e.Error(), "hunter2") {
+		t.Fatal("secret not redacted")
+	}
+}
+
+func TestWebhookSignatureReplayAndStale(t *testing.T) {
+	spec := domain.SourceSpec{SourceID: "wh", Adapter: "webhook-v1", EventID: domain.EventIDSpec{Field: "event_id"}}
+	secret := []byte("s3cret")
+	now := fixedNow()
+	body := []byte(`{"event_id":"e1","order":"O-1"}`)
+	sig := SignWebhook(secret, now, body)
+	n := &MemNonces{}
+	recs, err := VerifyWebhook(spec, secret, sig, "", body, now, n)
+	if err != nil || len(recs) != 1 || *recs[0].EventID != "e1" {
+		t.Fatalf("valid webhook rejected: %v", err)
+	}
+	if _, err := VerifyWebhook(spec, secret, sig, "", body, now, n); !errors.Is(err, ErrWebhookReplay) {
+		t.Fatalf("replay not detected: %v", err)
+	}
+	if _, err := VerifyWebhook(spec, secret, sig, "", []byte(`{"event_id":"e2"}`), now, &MemNonces{}); !errors.Is(err, ErrWebhookSignature) {
+		t.Fatalf("tampered body accepted: %v", err)
+	}
+	old := SignWebhook(secret, now.Add(-time.Hour), body)
+	if _, err := VerifyWebhook(spec, secret, old, "", body, now, &MemNonces{}); !errors.Is(err, ErrWebhookStale) {
+		t.Fatalf("stale webhook accepted: %v", err)
+	}
+	if _, err := VerifyWebhook(spec, []byte("other"), sig, "", body, now, &MemNonces{}); !errors.Is(err, ErrWebhookSignature) {
+		t.Fatal("wrong secret accepted")
+	}
+}
