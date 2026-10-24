@@ -1,8 +1,18 @@
 [package]
 name = "sf-plan"
+description = "Typed recovery action registry, plan synthesis, deterministic state model and verification oracle"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+sf-canonical.workspace = true
+sf-diff.workspace = true
+sf-graph.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rust_decimal.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
