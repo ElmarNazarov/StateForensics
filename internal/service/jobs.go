@@ -1,0 +1,368 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/stateforensics/stateforensics/internal/auth"
+	"github.com/stateforensics/stateforensics/internal/domain"
+	"github.com/stateforensics/stateforensics/internal/storage"
+)
+
+// Handler runs one job kind. Handlers must be idempotent for their logical input because a
+// job whose lease expires is re-queued (at-least-once, §17.3).
+type Handler func(ctx context.Context, job *domain.Job) (any, error)
+
+// Jobs is a durable job queue on the metadata store with leases, cancellation, idempotency
+// keys and an orphan reaper. Job state is separate from verdicts (§17.1).
+type Jobs struct {
+	s        *Service
+	handlers map[string]Handler
+	// Inline runs jobs synchronously on Submit (local CLI mode, no worker process).
+	Inline      bool
+	LeaseTTL    time.Duration
+	MaxAttempts int
+	wake        chan struct{}
+	mu          sync.Mutex
+	cancels     map[string]context.CancelFunc
+	log         *slog.Logger
+}
+
+func NewJobs(s *Service) *Jobs {
+	j := &Jobs{s: s, handlers: map[string]Handler{}, LeaseTTL: 30 * time.Second, MaxAttempts: 3, wake: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}, log: slog.Default()}
+	j.handlers["reconcile"] = func(ctx context.Context, job *domain.Job) (any, error) {
+		var req ReconcileRequest
+		if err := json.Unmarshal(job.Input, &req); err != nil {
+			return nil, err
+		}
+		return s.runReconciliation(ctx, job, req)
+	}
+	j.handlers["ingest"] = func(ctx context.Context, job *domain.Job) (any, error) {
+		var req struct {
+			SourceID string `json:"source_id"`
+			MaxPages int    `json:"max_pages"`
+		}
+		if err := json.Unmarshal(job.Input, &req); err != nil {
+			return nil, err
+		}
+		return s.Ingest(s.systemCtx(ctx, job), job.ProjectID, req.SourceID, req.MaxPages)
+	}
+	j.handlers["rehearse"] = func(ctx context.Context, job *domain.Job) (any, error) {
+		var req RehearseRequest
+		if err := json.Unmarshal(job.Input, &req); err != nil {
+			return nil, err
+		}
+		return s.runRehearsal(ctx, job, req)
+	}
+	return j
+}
+
+func (j *Jobs) Register(kind string, h Handler) { j.handlers[kind] = h }
+
+// systemCtx re-creates the submitting principal for handlers that call authorized methods.
+func (s *Service) systemCtx(ctx context.Context, job *domain.Job) context.Context {
+	if auth.From(ctx) != nil {
+		return ctx
+	}
+	return auth.With(ctx, &auth.Principal{Subject: job.CreatedBy, Kind: "user"})
+}
+
+// Submit creates a job. With an idempotency key, the same input returns the same logical
+// job and a different input under the same key is a CONFLICT (§17.1).
+func (j *Jobs) Submit(ctx context.Context, project, kind string, input any, idemKey string) (domain.Job, error) {
+	if _, ok := j.handlers[kind]; !ok {
+		return domain.Job{}, errf(CodeUnsupported, 400, "unknown job kind %q", kind)
+	}
+	in, err := json.Marshal(input)
+	if err != nil {
+		return domain.Job{}, Invalid("input: %v", err)
+	}
+	actor := subject(ctx)
+	h := hashJSON(map[string]any{"kind": kind, "project": project, "input": json.RawMessage(in)})
+	job := domain.Job{ID: domain.NewID("job"), ProjectID: project, Kind: kind, State: domain.JobQueued, IdempotencyKey: idemKey, InputHash: h, Input: in,
+		CreatedBy: actor, CreatedAt: j.s.Now(), UpdatedAt: j.s.Now()}
+	if idemKey != "" {
+		got, err := j.s.Store.ClaimIdempotency(ctx, project+"|"+kind+"|"+actor, idemKey, h, job.ID)
+		if errors.Is(err, storage.ErrConflict) {
+			return domain.Job{}, Conflict("idempotency key reused with a different request")
+		}
+		if err != nil {
+			return domain.Job{}, err
+		}
+		if got != job.ID {
+			var existing domain.Job
+			if err := j.s.Store.Get(ctx, storage.KJob, storage.GlobalProject, got, &existing); err != nil {
+				return domain.Job{}, err
+			}
+			return existing, nil
+		}
+	}
+	job.Events = []domain.JobEvent{{Seq: 1, Time: j.s.Now(), Type: "state", Message: domain.JobQueued}}
+	if err := j.s.Store.Create(ctx, storage.KJob, storage.GlobalProject, job.ID, job); err != nil {
+		return domain.Job{}, err
+	}
+	j.s.audit(ctx, project, "job.submit", job.ID, map[string]string{"kind": kind, "input_hash": h})
+	if j.Inline {
+		j.execute(ctx, job.ID, "inline")
+		_ = j.s.Store.Get(ctx, storage.KJob, storage.GlobalProject, job.ID, &job)
+		return job, nil
+	}
+	select {
+	case j.wake <- struct{}{}:
+	default:
+	}
+	return job, nil
+}
+
+func (j *Jobs) Event(ctx context.Context, job *domain.Job, typ, msg string) {
+	var cur domain.Job
+	_ = j.s.Store.Update(context.WithoutCancel(ctx), storage.KJob, storage.GlobalProject, job.ID, &cur, func() error {
+		cur.Events = append(cur.Events, domain.JobEvent{Seq: len(cur.Events) + 1, Time: j.s.Now(), Type: typ, Message: msg})
+		cur.UpdatedAt = j.s.Now()
+		return nil
+	})
+}
+
+// execute claims and runs one job; returns false when the lease is held elsewhere.
+func (j *Jobs) execute(parent context.Context, id, owner string) bool {
+	ok, err := j.s.Store.AcquireLease(parent, "job:"+id, owner, j.LeaseTTL)
+	if err != nil || !ok {
+		return false
+	}
+	defer j.s.Store.ReleaseLease(context.WithoutCancel(parent), "job:"+id, owner)
+	var job domain.Job
+	claimed := false
+	err = j.s.Store.Update(parent, storage.KJob, storage.GlobalProject, id, &job, func() error {
+		if job.State != domain.JobQueued {
+			return nil
+		}
+		if job.CancelRequested {
+			job.State = domain.JobCancelled
+			job.Events = append(job.Events, domain.JobEvent{Seq: len(job.Events) + 1, Time: j.s.Now(), Type: "state", Message: domain.JobCancelled})
+			return nil
+		}
+		exp := j.s.Now().Add(j.LeaseTTL)
+		job.State, job.LeaseOwner, job.LeaseExpires, job.Attempts, job.UpdatedAt = domain.JobRunning, owner, &exp, job.Attempts+1, j.s.Now()
+		job.Events = append(job.Events, domain.JobEvent{Seq: len(job.Events) + 1, Time: j.s.Now(), Type: "state", Message: fmt.Sprintf("%s (attempt %d)", domain.JobRunning, job.Attempts)})
+		claimed = true
+		return nil
+	})
+	if err != nil || !claimed {
+		return false
+	}
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	defer cancel()
+	j.mu.Lock()
+	j.cancels[id] = cancel
+	j.mu.Unlock()
+	defer func() { j.mu.Lock(); delete(j.cancels, id); j.mu.Unlock() }()
+	done := make(chan struct{})
+	go j.heartbeat(ctx, id, owner, cancel, done)
+	var result any
+	var runErr error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				runErr = fmt.Errorf("handler panic: %v", r)
+			}
+		}()
+		hctx := ctx
+		if auth.From(parent) != nil {
+			hctx = auth.With(ctx, auth.From(parent))
+		}
+		result, runErr = j.handlers[job.Kind](hctx, &job)
+	}()
+	close(done)
+	res, _ := json.Marshal(result)
+	_ = j.s.Store.Update(context.WithoutCancel(parent), storage.KJob, storage.GlobalProject, id, &job, func() error {
+		job.LeaseOwner, job.LeaseExpires, job.UpdatedAt = "", nil, j.s.Now()
+		switch {
+		case runErr == nil:
+			job.State, job.Result = domain.JobSucceeded, res
+		case job.CancelRequested || errors.Is(runErr, context.Canceled):
+			job.State, job.Error, job.ErrorCode = domain.JobCancelled, "cancelled", CodeInconclusive
+		default:
+			e := AsError(runErr)
+			job.State, job.Error, job.ErrorCode = domain.JobFailed, e.Message, e.Code
+			if e.Code == CodeApprovalRequired || e.Code == CodePolicyDenied {
+				job.State = domain.JobBlocked
+			}
+		}
+		job.Events = append(job.Events, domain.JobEvent{Seq: len(job.Events) + 1, Time: j.s.Now(), Type: "state", Message: job.State})
+		return nil
+	})
+	return true
+}
+
+func (j *Jobs) heartbeat(ctx context.Context, id, owner string, cancel context.CancelFunc, done chan struct{}) {
+	t := time.NewTicker(j.LeaseTTL / 3)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+			ok, err := j.s.Store.AcquireLease(ctx, "job:"+id, owner, j.LeaseTTL)
+			var job domain.Job
+			if err == nil && j.s.Store.Get(ctx, storage.KJob, storage.GlobalProject, id, &job) == nil {
+				if job.CancelRequested {
+					cancel()
+				}
+				exp := j.s.Now().Add(j.LeaseTTL)
+				_ = j.s.Store.Update(ctx, storage.KJob, storage.GlobalProject, id, &job, func() error { job.LeaseExpires = &exp; return nil })
+			}
+			if err == nil && !ok {
+				cancel() // lost the lease: another worker owns the job now
+			}
+		}
+	}
+}
+
+// Run polls for queued jobs until ctx ends. Several workers may run concurrently.
+func (j *Jobs) Run(ctx context.Context, owner string, concurrency int) {
+	if concurrency <= 0 {
+		concurrency = 2
+	}
+	sem := make(chan struct{}, concurrency)
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	reap := time.NewTicker(j.LeaseTTL)
+	defer reap.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			for i := 0; i < cap(sem); i++ {
+				sem <- struct{}{} // graceful drain
+			}
+			return
+		case <-reap.C:
+			j.Reap(ctx)
+			continue
+		case <-tick.C:
+		case <-j.wake:
+		}
+		var queued []domain.Job
+		_, _ = j.s.Store.List(ctx, storage.KJob, storage.GlobalProject, storage.ListQuery{Where: map[string]any{"state": domain.JobQueued}, Limit: 100}, &queued)
+		for _, q := range queued {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				continue
+			}
+			go func(id string) {
+				defer func() { <-sem }()
+				j.execute(ctx, id, owner)
+			}(q.ID)
+		}
+	}
+}
+
+// Reap re-queues RUNNING jobs whose lease expired (worker crash) or fails them after MaxAttempts.
+func (j *Jobs) Reap(ctx context.Context) int {
+	var running []domain.Job
+	_, _ = j.s.Store.List(ctx, storage.KJob, storage.GlobalProject, storage.ListQuery{Where: map[string]any{"state": domain.JobRunning}, Limit: 1000}, &running)
+	n := 0
+	for _, r := range running {
+		if r.LeaseExpires == nil || r.LeaseExpires.After(j.s.Now()) {
+			continue
+		}
+		var job domain.Job
+		_ = j.s.Store.Update(ctx, storage.KJob, storage.GlobalProject, r.ID, &job, func() error {
+			if job.State != domain.JobRunning || job.LeaseExpires == nil || job.LeaseExpires.After(j.s.Now()) {
+				return nil
+			}
+			if job.Attempts >= j.MaxAttempts {
+				job.State, job.Error, job.ErrorCode = domain.JobFailed, "lease expired; attempts exhausted", CodeInternal
+			} else {
+				job.State = domain.JobQueued
+			}
+			job.LeaseOwner, job.LeaseExpires = "", nil
+			job.Events = append(job.Events, domain.JobEvent{Seq: len(job.Events) + 1, Time: j.s.Now(), Type: "reaper", Message: "lease expired → " + job.State})
+			n++
+			return nil
+		})
+	}
+	return n
+}
+
+func (s *Service) GetJob(ctx context.Context, id string) (domain.Job, error) {
+	var job domain.Job
+	if err := s.Store.Get(ctx, storage.KJob, storage.GlobalProject, id, &job); err != nil {
+		return job, err
+	}
+	if _, err := s.authorize(ctx, job.ProjectID, auth.ProjectRead); err != nil {
+		return domain.Job{}, storage.ErrNotFound
+	}
+	return job, nil
+}
+
+func (s *Service) ListJobs(ctx context.Context, project string) ([]domain.Job, error) {
+	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+		return nil, err
+	}
+	out := []domain.Job{}
+	err := listAll(ctx, s.Store, storage.KJob, storage.GlobalProject, map[string]any{"project_id": project}, &out)
+	for i := range out {
+		out[i].Events = nil
+	}
+	return out, err
+}
+
+// CancelJob is idempotent; a running job observes the request at its next heartbeat.
+func (s *Service) CancelJob(ctx context.Context, id string) (domain.Job, error) {
+	job, err := s.GetJob(ctx, id)
+	if err != nil {
+		return job, err
+	}
+	if _, err := s.authorize(ctx, job.ProjectID, auth.ReconcileRun); err != nil {
+		if _, err2 := s.authorize(ctx, job.ProjectID, auth.LabRehearse); err2 != nil {
+			return domain.Job{}, err
+		}
+	}
+	err = s.Store.Update(ctx, storage.KJob, storage.GlobalProject, id, &job, func() error {
+		if job.State == domain.JobSucceeded || job.State == domain.JobFailed || job.State == domain.JobCancelled {
+			return nil
+		}
+		if !job.CancelRequested {
+			job.CancelRequested = true
+			job.Events = append(job.Events, domain.JobEvent{Seq: len(job.Events) + 1, Time: s.Now(), Type: "cancel", Message: "cancel requested by " + subject(ctx)})
+		}
+		if job.State == domain.JobQueued {
+			job.State = domain.JobCancelled
+		}
+		return nil
+	})
+	s.Jobs.mu.Lock()
+	if c, ok := s.Jobs.cancels[id]; ok {
+		c()
+	}
+	s.Jobs.mu.Unlock()
+	if err == nil {
+		s.audit(ctx, job.ProjectID, "job.cancel", id, nil)
+	}
+	return job, err
+}
+
+// WaitJob blocks until the job reaches a terminal state (CLI remote/local convenience).
+func (s *Service) WaitJob(ctx context.Context, id string, poll time.Duration) (domain.Job, error) {
+	for {
+		job, err := s.GetJob(ctx, id)
+		if err != nil {
+			return job, err
+		}
+		switch job.State {
+		case domain.JobSucceeded, domain.JobFailed, domain.JobCancelled, domain.JobBlocked:
+			return job, nil
+		}
+		select {
+		case <-ctx.Done():
+			return job, ctx.Err()
+		case <-time.After(poll):
+		}
+	}
+}

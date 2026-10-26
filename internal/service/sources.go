@@ -1,0 +1,614 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/stateforensics/stateforensics/internal/auth"
+	"github.com/stateforensics/stateforensics/internal/domain"
+	"github.com/stateforensics/stateforensics/internal/sources"
+	"github.com/stateforensics/stateforensics/internal/storage"
+)
+
+var sourceIDRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+
+var fieldTypes = map[string]bool{"string": true, "id": true, "decimal": true, "integer": true, "bool": true, "timestamp": true, "date": true}
+
+// ValidateSpec performs static checks of a SourceSpec v1 (no I/O).
+func ValidateSpec(spec domain.SourceSpec) map[string]string {
+	errs := map[string]string{}
+	if !sourceIDRe.MatchString(spec.SourceID) {
+		errs["sourceId"] = "must match ^[a-z][a-z0-9_-]{0,62}$"
+	}
+	if _, ok := sources.SupportedAdapters[spec.Adapter]; !ok {
+		errs["adapter"] = "unsupported adapter"
+	}
+	if spec.SchemaVersion == "" {
+		errs["schemaVersion"] = "required"
+	}
+	if len(spec.Keys) == 0 {
+		errs["keys"] = "at least one entity type key is required"
+	}
+	for et, k := range spec.Keys {
+		if len(k) == 0 {
+			errs["keys."+et] = "key fields required"
+		}
+		for _, f := range k {
+			if _, ok := spec.Fields[f]; !ok {
+				errs["keys."+et] = fmt.Sprintf("key field %q is not declared in fields", f)
+			}
+		}
+	}
+	if len(spec.Fields) == 0 {
+		errs["fields"] = "declare every field with a type (undeclared fields are quarantined)"
+	}
+	for name, f := range spec.Fields {
+		if !fieldTypes[f.Type] {
+			errs["fields."+name] = "unknown type " + f.Type
+		}
+	}
+	if spec.SecretRef != "" && !strings.HasPrefix(spec.SecretRef, "env://") && !strings.HasPrefix(spec.SecretRef, "file://") && !strings.HasPrefix(spec.SecretRef, "vault://") {
+		errs["secretRef"] = "must be a reference (env://, file://, vault://), never an inline secret"
+	}
+	if strings.Contains(spec.Location, "@") && strings.Contains(spec.Location, "://") {
+		errs["location"] = "credentials must not be embedded in location; use secretRef"
+	}
+	switch spec.Time.DSTPolicy {
+	case "", "reject", "earliest", "latest":
+	default:
+		errs["time.dstPolicy"] = "reject|earliest|latest"
+	}
+	if spec.Time.AllowedLateSeconds < 0 {
+		errs["time.allowedLateSeconds"] = "must be >= 0"
+	}
+	return errs
+}
+
+func (s *Service) CreateSource(ctx context.Context, project string, spec domain.SourceSpec) (domain.Source, error) {
+	if _, err := s.authorize(ctx, project, auth.SourceWrite); err != nil {
+		return domain.Source{}, err
+	}
+	spec.Project = project
+	if errs := ValidateSpec(spec); len(errs) > 0 {
+		return domain.Source{}, &Error{Code: CodeInvalidInput, Status: 400, Message: "invalid source spec", Fields: errs}
+	}
+	var existing []domain.Source
+	_ = listAll(ctx, s.Store, storage.KSource, project, nil, &existing)
+	for _, e := range existing {
+		if e.Spec.SourceID == spec.SourceID {
+			return domain.Source{}, Conflict("source %q already exists", spec.SourceID)
+		}
+	}
+	src := domain.Source{ID: domain.NewID("src"), ProjectID: project, Spec: spec, State: domain.SrcCreated, Capabilities: sources.SupportedAdapters[spec.Adapter],
+		AdapterVersion: spec.Adapter, SpecHash: hashJSON(spec), CreatedAt: s.Now(), UpdatedAt: s.Now(), Completeness: "unknown"}
+	if err := s.Store.Create(ctx, storage.KSource, project, src.ID, src); err != nil {
+		return domain.Source{}, err
+	}
+	s.audit(ctx, project, "source.create", src.ID, map[string]string{"source": spec.SourceID, "adapter": spec.Adapter, "spec_hash": src.SpecHash})
+	return src, nil
+}
+
+func (s *Service) GetSource(ctx context.Context, project, id string) (domain.Source, error) {
+	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+		return domain.Source{}, err
+	}
+	var src domain.Source
+	return src, s.Store.Get(ctx, storage.KSource, project, id, &src)
+}
+
+func (s *Service) ListSources(ctx context.Context, project string) ([]domain.Source, error) {
+	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+		return nil, err
+	}
+	out := []domain.Source{}
+	_, err := s.Store.List(ctx, storage.KSource, project, storage.ListQuery{Limit: 1000}, &out)
+	return out, err
+}
+
+func (s *Service) sourceByName(ctx context.Context, project, name string) (domain.Source, error) {
+	var all []domain.Source
+	if err := listAll(ctx, s.Store, storage.KSource, project, nil, &all); err != nil {
+		return domain.Source{}, err
+	}
+	for _, x := range all {
+		if x.Spec.SourceID == name || x.ID == name {
+			return x, nil
+		}
+	}
+	return domain.Source{}, storage.ErrNotFound
+}
+
+// ApproveSource records the source owner's approval of the declared read scopes.
+func (s *Service) ApproveSource(ctx context.Context, project, id string) (domain.Source, error) {
+	p, err := s.authorize(ctx, project, auth.SourceApprove)
+	if err != nil {
+		return domain.Source{}, err
+	}
+	var src domain.Source
+	err = s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
+		if src.Revoked {
+			return Denied("source is revoked")
+		}
+		src.Approved, src.ApprovedBy, src.UpdatedAt = true, p.Subject, s.Now()
+		return nil
+	})
+	if err == nil {
+		s.audit(ctx, project, "source.approve", id, map[string]string{"spec_hash": src.SpecHash})
+	}
+	return src, err
+}
+
+func (s *Service) RevokeSource(ctx context.Context, project, id string) (domain.Source, error) {
+	if _, err := s.authorize(ctx, project, auth.SourceApprove); err != nil {
+		return domain.Source{}, err
+	}
+	var src domain.Source
+	err := s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
+		src.Revoked, src.Approved, src.State, src.UpdatedAt = true, false, domain.SrcStopped, s.Now()
+		return nil
+	})
+	if err == nil {
+		s.audit(ctx, project, "source.revoke", id, nil)
+	}
+	return src, err
+}
+
+func (s *Service) SetSourceState(ctx context.Context, project, id, state string) (domain.Source, error) {
+	if _, err := s.authorize(ctx, project, auth.SourceIngest); err != nil {
+		return domain.Source{}, err
+	}
+	allowed := map[string]bool{domain.SrcPaused: true, domain.SrcStopped: true, domain.SrcStreaming: true}
+	if !allowed[state] {
+		return domain.Source{}, Invalid("state must be PAUSED, STOPPED or STREAMING")
+	}
+	var src domain.Source
+	err := s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
+		if state == domain.SrcStreaming && (!src.Approved || src.Revoked) {
+			return &Error{Code: CodeApprovalRequired, Status: 403, Message: "source owner approval required"}
+		}
+		src.State, src.UpdatedAt = state, s.Now()
+		return nil
+	})
+	if err == nil {
+		s.audit(ctx, project, "source.state", id, map[string]string{"state": state})
+	}
+	return src, err
+}
+
+// ValidateSource connects read-only, discovers fields/partitions and checks privileges.
+func (s *Service) ValidateSource(ctx context.Context, project, id string) (sources.Discovery, error) {
+	if _, err := s.authorize(ctx, project, auth.SourceWrite); err != nil {
+		return sources.Discovery{}, err
+	}
+	var src domain.Source
+	if err := s.Store.Get(ctx, storage.KSource, project, id, &src); err != nil {
+		return sources.Discovery{}, err
+	}
+	c, err := sources.Open(src.Spec, s.Env)
+	var d sources.Discovery
+	if err == nil {
+		d, err = c.Discover(ctx)
+		c.Close()
+	}
+	_ = s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
+		src.UpdatedAt = s.Now()
+		if err != nil {
+			src.State, src.LastError = domain.SrcFailed, err.Error()
+		} else {
+			src.LastError = ""
+			if src.State == domain.SrcFailed {
+				src.State = domain.SrcCreated
+			}
+		}
+		return nil
+	})
+	s.audit(ctx, project, "source.validate", id, map[string]any{"ok": err == nil})
+	if err != nil {
+		return d, Invalid("validation failed: %v", err)
+	}
+	// Undeclared discovered fields are listed as warnings: they would be quarantined.
+	declared := map[string]bool{}
+	for f, fd := range src.Spec.Fields {
+		declared[f] = true
+		if fd.Source != "" {
+			declared[fd.Source] = true
+		}
+	}
+	for _, f := range []string{src.Spec.EventID.Field, src.Spec.EventID.OffsetField, src.Spec.EventID.PartitionField, src.Spec.EventID.OpField, src.Spec.EventID.CausationField,
+		src.Spec.EventID.CorrelationField, src.Spec.EventID.TraceField, src.Spec.EventID.SpanField, src.Spec.EventID.ParentSpanField, src.Spec.EventID.TransactionField, src.Spec.Time.EventTimeField} {
+		declared[f] = true
+	}
+	for _, f := range d.Fields {
+		if !declared[f] {
+			d.Warnings = append(d.Warnings, fmt.Sprintf("field %q is not declared; records containing it will be quarantined", f))
+		}
+	}
+	return d, nil
+}
+
+// recordSchema builds the engine RecordSchema for one entity type of a source.
+func recordSchema(spec domain.SourceSpec, entityType string) map[string]any {
+	fields := map[string]any{}
+	for name, f := range spec.Fields {
+		fs := map[string]any{"type": f.Type}
+		if f.Unit != "" {
+			fs["unit"] = f.Unit
+		}
+		if f.Scale != nil {
+			fs["scale"] = *f.Scale
+		}
+		if f.Source != "" {
+			fs["source"] = f.Source
+		}
+		if len(f.NullTokens) > 0 {
+			fs["nullTokens"] = f.NullTokens
+		}
+		fields[name] = fs
+	}
+	zone := spec.Time.ObservedZone
+	if zone == "" {
+		zone = "UTC"
+	}
+	dst := spec.Time.DSTPolicy
+	if dst == "" {
+		dst = "reject"
+	}
+	return map[string]any{"entity_type": entityType, "key": spec.Keys[entityType], "fields": fields, "known_schema_versions": []string{spec.SchemaVersion},
+		"policy": map[string]any{"zone": zone, "dst": dst}, "clock_uncertainty_ms": spec.Time.ClockUncertaintyMs}
+}
+
+type normalizeOut struct {
+	Events         []json.RawMessage    `json:"events"`
+	ContentDigests []string             `json:"content_digests"`
+	Indexes        []int                `json:"indexes"`
+	Quarantined    [][2]json.RawMessage `json:"quarantined"`
+	Duplicates     int                  `json:"duplicates"`
+	InputDigest    string               `json:"input_digest"`
+}
+
+type eventHead struct {
+	EventID      string  `json:"event_id"`
+	Source       string  `json:"source"`
+	Partition    string  `json:"partition"`
+	Offset       *string `json:"offset"`
+	EntityType   string  `json:"entity_type"`
+	ObservedTime string  `json:"observed_time"`
+	Digest       string  `json:"digest"`
+}
+
+type IngestResult struct {
+	Batch        domain.IngestBatch `json:"batch"`
+	Gaps         []domain.Gap       `json:"gaps"`
+	Pages        int                `json:"pages"`
+	Completeness string             `json:"completeness"`
+}
+
+// Ingest pulls a snapshot (or the next stream pages) from an approved source and appends
+// canonical events to the ledger. Checkpoints advance only after the durable append (§8.1);
+// rejected records are quarantined by digest and never silently dropped.
+func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) (IngestResult, error) {
+	if _, err := s.authorize(ctx, project, auth.SourceIngest); err != nil {
+		return IngestResult{}, err
+	}
+	var src domain.Source
+	if err := s.Store.Get(ctx, storage.KSource, project, id, &src); err != nil {
+		return IngestResult{}, err
+	}
+	if !src.Approved || src.Revoked {
+		return IngestResult{}, &Error{Code: CodeApprovalRequired, Status: 403, Message: "source owner approval required before reading"}
+	}
+	if src.State == domain.SrcPaused || src.State == domain.SrcStopped {
+		return IngestResult{}, Conflict("source is %s", src.State)
+	}
+	salt, err := s.projectSalt(ctx, project)
+	if err != nil {
+		return IngestResult{}, err
+	}
+	conn, err := sources.Open(src.Spec, s.Env)
+	if err != nil {
+		s.markSource(ctx, project, id, domain.SrcFailed, err.Error(), "")
+		return IngestResult{}, Invalid("open source: %v", err)
+	}
+	defer conn.Close()
+	s.markSource(ctx, project, id, domain.SrcSnapshotting, "", "")
+
+	cursor, seqs, err := s.loadCursor(ctx, project, id)
+	if err != nil {
+		return IngestResult{}, err
+	}
+	batch := domain.IngestBatch{ID: domain.NewID("bat"), SourceID: id, Method: "", CreatedAt: s.Now(), Boundary: map[string]string{}}
+	var res IngestResult
+	if maxPages <= 0 {
+		maxPages = 1_000_000
+	}
+	completeness := ""
+	digests := []string{}
+	for page := 0; page < maxPages; page++ {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		pg, err := conn.ReadPage(ctx, cursor, 5000)
+		if err != nil {
+			s.markSource(ctx, project, id, domain.SrcFailed, err.Error(), "")
+			return res, fmt.Errorf("read page: %w", err)
+		}
+		res.Pages++
+		batch.Method = pg.Method
+		completeness = pg.Completeness
+		for k, v := range pg.Boundary {
+			batch.Boundary[k] = v
+		}
+		if err := s.ingestPage(ctx, project, src, salt, &batch, pg, &digests); err != nil {
+			return res, err
+		}
+		for _, g := range pg.Gaps {
+			g.ID, g.SourceID, g.Source = domain.NewID("gap"), id, src.Spec.SourceID
+			_ = s.Store.Create(ctx, storage.KGap, project, g.ID, g)
+			res.Gaps = append(res.Gaps, g)
+		}
+		// Durable append done → commit checkpoints (monotonic, restart-safe).
+		for part, cur := range pg.Next {
+			if cursor[part] == cur {
+				continue
+			}
+			cp := domain.Checkpoint{ID: id + "|" + part, SourceID: id, Partition: part, Cursor: cur, CommitBoundary: pg.Boundary[part], Seq: seqs[part] + 1, CommittedAt: s.Now()}
+			if err := s.Store.CommitCheckpoint(ctx, project, cp, seqs[part]); err != nil {
+				return res, Conflict("checkpoint moved concurrently: %v", err)
+			}
+			seqs[part]++
+			cursor[part] = cur
+		}
+		if cm, ok := conn.(sources.Committer); ok {
+			if err := cm.AfterCommit(ctx); err != nil {
+				return res, err
+			}
+		}
+		if pg.Done {
+			break
+		}
+	}
+	if len(res.Gaps) > 0 {
+		completeness = "gap"
+	}
+	sort.Strings(digests)
+	batch.InputDigest = hashJSON(digests)
+	batch.Completeness = completeness
+	var prev []domain.IngestBatch
+	_, _ = s.Store.List(ctx, storage.KBatch, project, storage.ListQuery{Where: map[string]any{"source_id": id}, Limit: 100000}, &prev)
+	batch.Revision = len(prev) + 1
+	if err := s.Store.Create(ctx, storage.KBatch, project, batch.ID, batch); err != nil {
+		return res, err
+	}
+	state := domain.SrcCreated
+	if strings.Contains(src.Spec.Adapter, "debezium") || strings.Contains(src.Spec.Adapter, "kafka") || strings.Contains(src.Spec.Adapter, "rabbit") {
+		state = domain.SrcStreaming
+	}
+	if len(res.Gaps) > 0 {
+		state = domain.SrcGapDetected
+	}
+	s.markSource(ctx, project, id, state, "", completeness)
+	res.Batch, res.Completeness = batch, completeness
+	s.audit(ctx, project, "source.ingest", id, map[string]any{"batch": batch.ID, "accepted": batch.Accepted, "quarantined": batch.Quarantined, "conflicts": batch.Conflicts, "gaps": len(res.Gaps)})
+	return res, nil
+}
+
+func (s *Service) markSource(ctx context.Context, project, id, state, lastErr, completeness string) {
+	var src domain.Source
+	_ = s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
+		src.State, src.LastError, src.UpdatedAt = state, lastErr, s.Now()
+		if completeness != "" {
+			src.Completeness = completeness
+			src.Watermark = s.Now().Format(time.RFC3339Nano)
+		}
+		return nil
+	})
+}
+
+func (s *Service) loadCursor(ctx context.Context, project, id string) (map[string]string, map[string]int64, error) {
+	var cps []domain.Checkpoint
+	if _, err := s.Store.List(ctx, storage.KCheckpoint, project, storage.ListQuery{Where: map[string]any{"source_id": id}, Limit: 100000}, &cps); err != nil {
+		return nil, nil, err
+	}
+	cur, seq := map[string]string{}, map[string]int64{}
+	for _, c := range cps {
+		cur[c.Partition], seq[c.Partition] = c.Cursor, c.Seq
+	}
+	return cur, seq, nil
+}
+
+func (s *Service) ingestPage(ctx context.Context, project string, src domain.Source, salt string, batch *domain.IngestBatch, pg sources.Page, digests *[]string) error {
+	now := s.Now()
+	project_ := project
+	var pr domain.Project
+	_ = s.Store.Get(ctx, storage.KProject, project, project, &pr)
+	rawTTL := time.Duration(pr.Retention.RawDays) * 24 * time.Hour
+	if rawTTL == 0 {
+		rawTTL = 7 * 24 * time.Hour
+	}
+	for _, r := range pg.Rejects {
+		q := domain.QuarantineRecord{ID: domain.NewID("qr"), SourceID: src.ID, BatchID: batch.ID, Index: r.Index, Reason: r.Reason, RawDigest: r.RawDigest, CreatedAt: now, ExpiresAt: now.Add(rawTTL)}
+		if err := s.Store.Create(ctx, storage.KQuarantine, project_, q.ID, q); err != nil {
+			return err
+		}
+		batch.Quarantined++
+		batch.Count++
+	}
+	byType := map[string][]sources.RawRecord{}
+	order := []string{}
+	for _, r := range pg.Records {
+		if _, ok := byType[r.EntityType]; !ok {
+			order = append(order, r.EntityType)
+		}
+		byType[r.EntityType] = append(byType[r.EntityType], r)
+	}
+	for _, et := range order {
+		recs := byType[et]
+		batch.Count += len(recs)
+		if _, ok := src.Spec.Keys[et]; !ok {
+			for i := range recs {
+				q := domain.QuarantineRecord{ID: domain.NewID("qr"), SourceID: src.ID, BatchID: batch.ID, Index: i, Reason: "unknown_entity_type", Field: et, RawDigest: hashJSON(recs[i]), CreatedAt: now, ExpiresAt: now.Add(rawTTL)}
+				_ = s.Store.Create(ctx, storage.KQuarantine, project_, q.ID, q)
+				batch.Quarantined++
+			}
+			continue
+		}
+		var out normalizeOut
+		if err := s.Engine.Call(ctx, "normalize", map[string]any{"schema": recordSchema(src.Spec, et), "records": recs, "salt": salt}, &out); err != nil {
+			return err
+		}
+		*digests = append(*digests, out.InputDigest)
+		batch.Duplicates += out.Duplicates
+		for _, q := range out.Quarantined {
+			var idx int
+			var qq struct {
+				Reason    string          `json:"reason"`
+				Field     *string         `json:"field"`
+				Detail    json.RawMessage `json:"detail"`
+				RawDigest string          `json:"raw_digest"`
+			}
+			_ = json.Unmarshal(q[0], &idx)
+			_ = json.Unmarshal(q[1], &qq)
+			rec := domain.QuarantineRecord{ID: domain.NewID("qr"), SourceID: src.ID, BatchID: batch.ID, Index: idx, Reason: qq.Reason, Detail: qq.Detail, RawDigest: qq.RawDigest, CreatedAt: now, ExpiresAt: now.Add(rawTTL)}
+			if qq.Field != nil {
+				rec.Field = *qq.Field
+			}
+			if err := s.Store.Create(ctx, storage.KQuarantine, project_, rec.ID, rec); err != nil {
+				return err
+			}
+			batch.Quarantined++
+			if qq.Reason == "offset_conflict" || qq.Reason == "event_id_conflict" {
+				batch.Conflicts++
+			}
+		}
+		evs := make([]domain.LedgerEvent, 0, len(out.Events))
+		for i, raw := range out.Events {
+			var h eventHead
+			if err := json.Unmarshal(raw, &h); err != nil {
+				return err
+			}
+			le := domain.LedgerEvent{Source: h.Source, Partition: h.Partition, EventID: h.EventID, ContentDigest: out.ContentDigests[i], Digest: h.Digest,
+				EntityType: h.EntityType, ObservedTime: h.ObservedTime, BatchID: batch.ID, Event: raw}
+			if h.Offset != nil {
+				le.Offset = *h.Offset
+			}
+			evs = append(evs, le)
+		}
+		lr, err := s.Store.AppendEvents(ctx, project, evs)
+		if err != nil {
+			return err
+		}
+		batch.Accepted += len(lr.Inserted)
+		batch.Duplicates += lr.Duplicates + lr.Redelivered
+		// Cross-batch conflict: same offset/event id with different content → quarantine + gap.
+		for _, c := range lr.Conflicts {
+			batch.Conflicts++
+			batch.Quarantined++
+			rec := domain.QuarantineRecord{ID: domain.NewID("qr"), SourceID: src.ID, BatchID: batch.ID, Reason: "ledger_conflict", Field: "event_id", RawDigest: c.Digest, CreatedAt: now, ExpiresAt: now.Add(rawTTL),
+				Detail: json.RawMessage(strconv.Quote(c.Partition + "@" + c.Offset + " " + c.EventID))}
+			_ = s.Store.Create(ctx, storage.KQuarantine, project_, rec.ID, rec)
+			g := domain.Gap{ID: domain.NewID("gap"), SourceID: src.ID, Source: src.Spec.SourceID, Partition: c.Partition, From: c.Offset, To: c.Offset, Reason: "conflicting content for an already ingested event", DetectedAt: now}
+			_ = s.Store.Create(ctx, storage.KGap, project_, g.ID, g)
+		}
+	}
+	return nil
+}
+
+func (s *Service) ListGaps(ctx context.Context, project, sourceID string) ([]domain.Gap, error) {
+	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+		return nil, err
+	}
+	out := []domain.Gap{}
+	q := storage.ListQuery{Limit: 10000}
+	if sourceID != "" {
+		q.Where = map[string]any{"source_id": sourceID}
+	}
+	_, err := s.Store.List(ctx, storage.KGap, project, q, &out)
+	return out, err
+}
+
+func (s *Service) ResolveGap(ctx context.Context, project, gapID, note string) (domain.Gap, error) {
+	p, err := s.authorize(ctx, project, auth.SourceApprove)
+	if err != nil {
+		return domain.Gap{}, err
+	}
+	var g domain.Gap
+	err = s.Store.Update(ctx, storage.KGap, project, gapID, &g, func() error { g.Resolved, g.ResolvedBy = true, p.Subject; return nil })
+	if err == nil {
+		s.audit(ctx, project, "gap.resolve", gapID, map[string]string{"note": note})
+	}
+	return g, err
+}
+
+func (s *Service) ListCheckpoints(ctx context.Context, project, sourceID string) ([]domain.Checkpoint, error) {
+	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+		return nil, err
+	}
+	out := []domain.Checkpoint{}
+	_, err := s.Store.List(ctx, storage.KCheckpoint, project, storage.ListQuery{Where: map[string]any{"source_id": sourceID}, Limit: 100000}, &out)
+	return out, err
+}
+
+func (s *Service) ListQuarantine(ctx context.Context, project, sourceID string) ([]domain.QuarantineRecord, error) {
+	if _, err := s.authorize(ctx, project, auth.EvidenceRead); err != nil {
+		return nil, err
+	}
+	out := []domain.QuarantineRecord{}
+	q := storage.ListQuery{Limit: 10000}
+	if sourceID != "" {
+		q.Where = map[string]any{"source_id": sourceID}
+	}
+	_, err := s.Store.List(ctx, storage.KQuarantine, project, q, &out)
+	return out, err
+}
+
+func (s *Service) ListBatches(ctx context.Context, project, sourceID string) ([]domain.IngestBatch, error) {
+	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+		return nil, err
+	}
+	out := []domain.IngestBatch{}
+	_, err := s.Store.List(ctx, storage.KBatch, project, storage.ListQuery{Where: map[string]any{"source_id": sourceID}, Limit: 10000}, &out)
+	return out, err
+}
+
+// ReceiveWebhook verifies and ingests a signed push. The webhook secret is resolved from the
+// source's secretRef; authentication is the signature, not a bearer token.
+func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, nonce string, body []byte) (int, error) {
+	var src domain.Source
+	if err := s.Store.Get(ctx, storage.KSource, project, sourceID, &src); err != nil {
+		return 0, NotFound()
+	}
+	if src.Spec.Adapter != "webhook-v1" || !src.Approved || src.Revoked || src.State == domain.SrcPaused || src.State == domain.SrcStopped {
+		return 0, NotFound()
+	}
+	secret, err := s.Env.Secrets.Resolve(src.Spec.SecretRef)
+	if err != nil || secret == "" {
+		return 0, Denied("webhook secret unavailable")
+	}
+	recs, err := sources.VerifyWebhook(src.Spec, []byte(secret), sig, nonce, body, s.Now(), s.Nonces)
+	if err != nil {
+		if errors.Is(err, sources.ErrWebhookReplay) {
+			return 0, Conflict("%v", err)
+		}
+		return 0, errf(CodeUnauthenticated, 401, "%v", err)
+	}
+	salt, err := s.projectSalt(ctx, project)
+	if err != nil {
+		return 0, err
+	}
+	batch := domain.IngestBatch{ID: domain.NewID("bat"), SourceID: src.ID, Method: "push", CreatedAt: s.Now(), Completeness: "unknown"}
+	digests := []string{}
+	if err := s.ingestPage(ctx, project, src, salt, &batch, sources.Page{Records: recs}, &digests); err != nil {
+		return 0, err
+	}
+	batch.InputDigest = hashJSON(digests)
+	_ = s.Store.Create(ctx, storage.KBatch, project, batch.ID, batch)
+	s.audit(ctx, project, "webhook.receive", src.ID, map[string]int{"accepted": batch.Accepted, "quarantined": batch.Quarantined})
+	return batch.Accepted, nil
+}

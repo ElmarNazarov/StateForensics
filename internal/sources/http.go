@@ -21,9 +21,9 @@ import (
 // httpConnector reads REST (JSON) and OData v3/v4 collections with scoped pagination,
 // bounded retries (GET only, idempotent), and explicit gaps for pages that cannot be read.
 type httpConnector struct {
-	spec   domain.SourceSpec
-	env    Env
-	token  string
+	spec     domain.SourceSpec
+	env      Env
+	token    string
 	tokenRef string
 }
 

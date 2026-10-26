@@ -36,9 +36,9 @@ func ValidRole(r Role) bool {
 }
 
 type Retention struct {
-	SanitizedDays int `json:"sanitized_days"`
-	RawDays       int `json:"raw_days"`
-	AuditDays     int `json:"audit_days"`
+	SanitizedDays int  `json:"sanitized_days"`
+	RawDays       int  `json:"raw_days"`
+	AuditDays     int  `json:"audit_days"`
 	LegalHold     bool `json:"legal_hold"`
 }
 
@@ -52,8 +52,8 @@ type Project struct {
 	CreatedBy string    `json:"created_by"`
 	Retention Retention `json:"retention"`
 	// Salt for key tokenization; never returned by the API.
-	Salt      string `json:"salt,omitempty"`
-	AIEnabled bool   `json:"ai_enabled"`
+	Salt       string `json:"salt,omitempty"`
+	AIEnabled  bool   `json:"ai_enabled"`
 	AIProvider string `json:"ai_provider"`
 }
 
@@ -67,16 +67,16 @@ type Membership struct {
 
 // Source lifecycle (§7).
 const (
-	SrcCreated     = "CREATED"
-	SrcValidating  = "VALIDATING"
+	SrcCreated      = "CREATED"
+	SrcValidating   = "VALIDATING"
 	SrcSnapshotting = "SNAPSHOTTING"
-	SrcStreaming   = "STREAMING"
-	SrcPaused      = "PAUSED"
-	SrcGapDetected = "GAP_DETECTED"
-	SrcQuarantined = "QUARANTINED"
-	SrcStopping    = "STOPPING"
-	SrcStopped     = "STOPPED"
-	SrcFailed      = "FAILED"
+	SrcStreaming    = "STREAMING"
+	SrcPaused       = "PAUSED"
+	SrcGapDetected  = "GAP_DETECTED"
+	SrcQuarantined  = "QUARANTINED"
+	SrcStopping     = "STOPPING"
+	SrcStopped      = "STOPPED"
+	SrcFailed       = "FAILED"
 )
 
 type FieldDef struct {
@@ -125,22 +125,22 @@ type Limits struct {
 
 // SourceSpec v1 (schemas/source/source-spec.v1.schema.json).
 type SourceSpec struct {
-	Project              string                `json:"project"`
-	SourceID             string                `json:"sourceId"`
-	Adapter              string                `json:"adapter"`
-	Location             string                `json:"location,omitempty"`
-	Scope                SourceScope           `json:"scope,omitempty"`
-	SchemaVersion        string                `json:"schemaVersion"`
-	CheckpointRef        string                `json:"checkpointRef,omitempty"`
-	SecretRef            string                `json:"secretRef,omitempty"`
-	PIIPolicy            string                `json:"piiPolicy,omitempty"`
-	FieldClassifications map[string]string     `json:"fieldClassifications,omitempty"`
-	Time                 TimeSpec              `json:"time"`
-	Keys                 map[string][]string   `json:"keys"`
-	Fields               map[string]FieldDef   `json:"fields,omitempty"`
-	EventID              EventIDSpec           `json:"eventId,omitempty"`
-	Completeness         string                `json:"completeness,omitempty"`
-	Limits               Limits                `json:"limits,omitempty"`
+	Project              string              `json:"project"`
+	SourceID             string              `json:"sourceId"`
+	Adapter              string              `json:"adapter"`
+	Location             string              `json:"location,omitempty"`
+	Scope                SourceScope         `json:"scope,omitempty"`
+	SchemaVersion        string              `json:"schemaVersion"`
+	CheckpointRef        string              `json:"checkpointRef,omitempty"`
+	SecretRef            string              `json:"secretRef,omitempty"`
+	PIIPolicy            string              `json:"piiPolicy,omitempty"`
+	FieldClassifications map[string]string   `json:"fieldClassifications,omitempty"`
+	Time                 TimeSpec            `json:"time"`
+	Keys                 map[string][]string `json:"keys"`
+	Fields               map[string]FieldDef `json:"fields,omitempty"`
+	EventID              EventIDSpec         `json:"eventId,omitempty"`
+	Completeness         string              `json:"completeness,omitempty"`
+	Limits               Limits              `json:"limits,omitempty"`
 }
 
 type Source struct {
@@ -186,33 +186,33 @@ type Gap struct {
 }
 
 type QuarantineRecord struct {
-	ID         string    `json:"id"`
-	SourceID   string    `json:"source_id"`
-	BatchID    string    `json:"batch_id"`
-	Index      int       `json:"index"`
-	Reason     string    `json:"reason"`
-	Field      string    `json:"field,omitempty"`
-	Detail     json.RawMessage `json:"detail,omitempty"`
-	RawDigest  string    `json:"raw_digest"`
-	RawRef     string    `json:"raw_ref,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	ExpiresAt  time.Time `json:"expires_at"`
+	ID        string          `json:"id"`
+	SourceID  string          `json:"source_id"`
+	BatchID   string          `json:"batch_id"`
+	Index     int             `json:"index"`
+	Reason    string          `json:"reason"`
+	Field     string          `json:"field,omitempty"`
+	Detail    json.RawMessage `json:"detail,omitempty"`
+	RawDigest string          `json:"raw_digest"`
+	RawRef    string          `json:"raw_ref,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+	ExpiresAt time.Time       `json:"expires_at"`
 }
 
 type IngestBatch struct {
-	ID          string    `json:"id"`
-	SourceID    string    `json:"source_id"`
-	Revision    int       `json:"revision"`
-	Method      string    `json:"method"`
-	Count       int       `json:"count"`
-	Accepted    int       `json:"accepted"`
-	Quarantined int       `json:"quarantined"`
-	Duplicates  int       `json:"duplicates"`
-	Conflicts   int       `json:"conflicts"`
-	InputDigest string    `json:"input_digest"`
-	Boundary    map[string]string `json:"boundary,omitempty"`
-	Completeness string   `json:"completeness"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID           string            `json:"id"`
+	SourceID     string            `json:"source_id"`
+	Revision     int               `json:"revision"`
+	Method       string            `json:"method"`
+	Count        int               `json:"count"`
+	Accepted     int               `json:"accepted"`
+	Quarantined  int               `json:"quarantined"`
+	Duplicates   int               `json:"duplicates"`
+	Conflicts    int               `json:"conflicts"`
+	InputDigest  string            `json:"input_digest"`
+	Boundary     map[string]string `json:"boundary,omitempty"`
+	Completeness string            `json:"completeness"`
+	CreatedAt    time.Time         `json:"created_at"`
 }
 
 // LedgerEvent is a stored canonical event (sanitized JSON) with its delivery coordinates.
@@ -345,16 +345,16 @@ type FindingRecord struct {
 }
 
 type Investigation struct {
-	ID          string          `json:"id"`
-	ProjectID   string          `json:"project_id"`
-	FindingID   string          `json:"finding_id"`
-	Graph       json.RawMessage `json:"graph"`
-	Timeline    json.RawMessage `json:"timeline"`
-	Hypotheses  json.RawMessage `json:"hypotheses"`
-	RejectedAI  json.RawMessage `json:"rejected_ai,omitempty"`
-	Impact      json.RawMessage `json:"impact"`
-	AIUsed      bool            `json:"ai_used"`
-	CreatedAt   time.Time       `json:"created_at"`
+	ID         string          `json:"id"`
+	ProjectID  string          `json:"project_id"`
+	FindingID  string          `json:"finding_id"`
+	Graph      json.RawMessage `json:"graph"`
+	Timeline   json.RawMessage `json:"timeline"`
+	Hypotheses json.RawMessage `json:"hypotheses"`
+	RejectedAI json.RawMessage `json:"rejected_ai,omitempty"`
+	Impact     json.RawMessage `json:"impact"`
+	AIUsed     bool            `json:"ai_used"`
+	CreatedAt  time.Time       `json:"created_at"`
 }
 
 // Plan verdicts (§7).
@@ -536,16 +536,16 @@ type APIToken struct {
 }
 
 type PluginManifest struct {
-	Name         string   `json:"name"`
-	Version      string   `json:"version"`
-	Kind         string   `json:"kind"`
-	Digest       string   `json:"digest"`
-	License      string   `json:"license"`
-	Capabilities []string `json:"capabilities"`
-	Entrypoint   string   `json:"entrypoint"`
-	Contract     string   `json:"contract"`
-	TimeoutMs    int      `json:"timeout_ms"`
-	Approved     bool     `json:"approved"`
-	ApprovedBy   string   `json:"approved_by,omitempty"`
-	ConformanceDigest string `json:"conformance_digest,omitempty"`
+	Name              string   `json:"name"`
+	Version           string   `json:"version"`
+	Kind              string   `json:"kind"`
+	Digest            string   `json:"digest"`
+	License           string   `json:"license"`
+	Capabilities      []string `json:"capabilities"`
+	Entrypoint        string   `json:"entrypoint"`
+	Contract          string   `json:"contract"`
+	TimeoutMs         int      `json:"timeout_ms"`
+	Approved          bool     `json:"approved"`
+	ApprovedBy        string   `json:"approved_by,omitempty"`
+	ConformanceDigest string   `json:"conformance_digest,omitempty"`
 }

@@ -17,16 +17,16 @@ import (
 // sqlConnector takes a consistent read-only snapshot of approved tables inside ONE
 // read-only transaction (REPEATABLE READ / CONSISTENT SNAPSHOT). It issues only SELECTs.
 type sqlConnector struct {
-	spec    domain.SourceSpec
-	env     Env
-	db      *sql.DB
-	driver  string
-	secret  string
-	loaded  bool
-	rows    []row
-	tables  []string
-	bound   map[string]string
-	warn    []string
+	spec   domain.SourceSpec
+	env    Env
+	db     *sql.DB
+	driver string
+	secret string
+	loaded bool
+	rows   []row
+	tables []string
+	bound  map[string]string
+	warn   []string
 }
 
 func newSQLConnector(spec domain.SourceSpec, env Env) (*sqlConnector, error) {
