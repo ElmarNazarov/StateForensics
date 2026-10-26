@@ -79,3 +79,7 @@ test: spec-check spec-contract-check rust-test go-test py-test web-test
 
 demo:
     docker compose -f deploy/compose/docker-compose.yml up --build -d
+
+# Service-level end-to-end tests (S1) against the containerized engine build.
+go-test-service: engine
+    docker run --rm -v "{{justfile_directory()}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v sf-target:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src golang:1.27 go test ./internal/service/ ./internal/lab/
