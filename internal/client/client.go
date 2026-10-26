@@ -1,0 +1,175 @@
+// Package client is a thin typed REST client for /v1, shared by the CLI (remote and local
+// backends) and the MCP server. Problems are decoded into *service.Error so exit codes and
+// tool errors use the stable error codes.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/stateforensics/stateforensics/internal/service"
+)
+
+type Client struct {
+	Base  string
+	Token string
+	HTTP  *http.Client
+}
+
+func New(base, token string) *Client {
+	return &Client{Base: strings.TrimRight(base, "/"), Token: token, HTTP: &http.Client{Timeout: 10 * time.Minute}}
+}
+
+// handlerTransport serves requests directly from an in-process handler (local backend).
+type handlerTransport struct{ h http.Handler }
+
+func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := &recorder{header: http.Header{}, code: 200}
+	t.h.ServeHTTP(rec, r)
+	return &http.Response{StatusCode: rec.code, Header: rec.header, Body: io.NopCloser(bytes.NewReader(rec.buf.Bytes())), Request: r, ContentLength: int64(rec.buf.Len())}, nil
+}
+
+type recorder struct {
+	header http.Header
+	buf    bytes.Buffer
+	code   int
+	wrote  bool
+}
+
+func (r *recorder) Header() http.Header { return r.header }
+func (r *recorder) Write(b []byte) (int, error) {
+	r.wrote = true
+	return r.buf.Write(b)
+}
+func (r *recorder) WriteHeader(c int) {
+	if !r.wrote {
+		r.code = c
+		r.wrote = true
+	}
+}
+func (r *recorder) Flush() {}
+
+// InProcess returns a client bound to a handler without opening a network listener.
+func InProcess(h http.Handler, token string) *Client {
+	return &Client{Base: "http://local", Token: token, HTTP: &http.Client{Transport: handlerTransport{h}}}
+}
+
+// Do sends JSON (or raw bytes) and decodes JSON into out. Non-2xx → *service.Error.
+func (c *Client) Do(ctx context.Context, method, path string, in, out any, hdr map[string]string) error {
+	var rd io.Reader
+	ct := "application/json"
+	switch v := in.(type) {
+	case nil:
+	case []byte:
+		rd, ct = bytes.NewReader(v), "application/octet-stream"
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.Base+path, rd)
+	if err != nil {
+		return err
+	}
+	if rd != nil {
+		req.Header.Set("Content-Type", ct)
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return &service.Error{Code: service.CodeInternal, Status: 503, Message: "server unreachable: " + err.Error()}
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		var p struct {
+			Code   string            `json:"code"`
+			Detail string            `json:"detail"`
+			Fields map[string]string `json:"fields"`
+		}
+		_ = json.Unmarshal(body, &p)
+		if p.Code == "" {
+			p.Code, p.Detail = service.CodeInternal, fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		return &service.Error{Code: p.Code, Status: resp.StatusCode, Message: p.Detail, Fields: p.Fields}
+	}
+	if out == nil {
+		return nil
+	}
+	if bp, ok := out.(*[]byte); ok {
+		*bp = body
+		return nil
+	}
+	return json.Unmarshal(body, out)
+}
+
+func (c *Client) Get(ctx context.Context, path string, out any) error {
+	return c.Do(ctx, http.MethodGet, path, nil, out, nil)
+}
+
+func (c *Client) Post(ctx context.Context, path string, in, out any) error {
+	return c.Do(ctx, http.MethodPost, path, in, out, nil)
+}
+
+// PostIdem posts a job-creating request with an idempotency key.
+func (c *Client) PostIdem(ctx context.Context, path string, in, out any, key string) error {
+	h := map[string]string{}
+	if key != "" {
+		h["Idempotency-Key"] = key
+	}
+	return c.Do(ctx, http.MethodPost, path, in, out, h)
+}
+
+func P(project string, parts ...string) string {
+	s := "/v1/projects/" + url.PathEscape(project)
+	for _, p := range parts {
+		s += "/" + strings.TrimPrefix(p, "/")
+	}
+	return s
+}
+
+type Job struct {
+	ID        string          `json:"id"`
+	ProjectID string          `json:"project_id"`
+	Kind      string          `json:"kind"`
+	State     string          `json:"state"`
+	Result    json.RawMessage `json:"result"`
+	Error     string          `json:"error"`
+	ErrorCode string          `json:"error_code"`
+}
+
+// Wait polls a job until it is terminal.
+func (c *Client) Wait(ctx context.Context, id string) (Job, error) {
+	for {
+		var j Job
+		if err := c.Get(ctx, "/v1/jobs/"+url.PathEscape(id), &j); err != nil {
+			return j, err
+		}
+		switch j.State {
+		case "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED":
+			return j, nil
+		}
+		select {
+		case <-ctx.Done():
+			return j, ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
