@@ -1,0 +1,114 @@
+// Package daemon holds the long-running loops shared by the API (embedded mode), worker and
+// connector binaries: job execution, lease reaping, signed schedules, retention and polling
+// of streaming sources.
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/stateforensics/stateforensics/internal/auth"
+	"github.com/stateforensics/stateforensics/internal/domain"
+	"github.com/stateforensics/stateforensics/internal/service"
+	"github.com/stateforensics/stateforensics/internal/storage"
+)
+
+func Env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func EnvInt(k string, def int) int {
+	if n, err := strconv.Atoi(os.Getenv(k)); err == nil && n > 0 {
+		return n
+	}
+	return def
+}
+
+// Worker runs jobs and maintenance until ctx is cancelled, then drains gracefully.
+func Worker(ctx context.Context, svc *service.Service, owner string, concurrency int) {
+	go every(ctx, 15*time.Second, func() {
+		if n := svc.Jobs.Reap(ctx); n > 0 {
+			slog.Info("reaped expired job leases", "count", n)
+		}
+	})
+	go every(ctx, 30*time.Second, func() {
+		if n := svc.TickSchedules(ctx); n > 0 {
+			slog.Info("scheduled reconciliations submitted", "count", n)
+		}
+	})
+	go every(ctx, time.Hour, func() { slog.Info("retention purge", "removed", svc.PurgeExpired(ctx)) })
+	svc.Jobs.Run(ctx, owner, concurrency)
+}
+
+// Connector submits an ingest job for every source in the STREAMING state each interval.
+// Idempotency keys are bucketed per interval so restarts do not double-submit.
+func Connector(ctx context.Context, svc *service.Service, interval time.Duration) {
+	every(ctx, interval, func() {
+		var all []domain.Source
+		if _, err := svc.Store.List(ctx, storage.KSource, "*", storage.ListQuery{Limit: 1000}, &all); err != nil {
+			slog.Error("list sources", "err", err)
+			return
+		}
+		bucket := time.Now().Unix() / int64(interval.Seconds())
+		for _, src := range all {
+			if src.State != domain.SrcStreaming || !src.Approved {
+				continue
+			}
+			actor := auth.With(ctx, &auth.Principal{Subject: orDefault(src.ApprovedBy, "svc:connector"), Kind: "service"})
+			key := fmt.Sprintf("stream-%s-%d", src.ID, bucket)
+			if _, err := svc.Jobs.Submit(actor, src.ProjectID, "ingest", map[string]any{"source_id": src.ID, "max_pages": 16}, key); err != nil {
+				slog.Warn("stream poll", "source", src.ID, "err", service.AsError(err).Message)
+			}
+		}
+	})
+}
+
+func orDefault(s, d string) string {
+	if s == "" {
+		return d
+	}
+	return s
+}
+
+func every(ctx context.Context, d time.Duration, f func()) {
+	t := time.NewTicker(d)
+	defer t.Stop()
+	f()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			f()
+		}
+	}
+}
+
+// BootstrapAdmin issues a one-time admin token into DataDir/bootstrap-admin.token (0600)
+// when the file does not exist yet. The token is never logged.
+func BootstrapAdmin(ctx context.Context, svc *service.Service, dataDir, subject string) error {
+	if subject == "" {
+		return nil
+	}
+	p := filepath.Join(dataDir, "bootstrap-admin.token")
+	if _, err := os.Stat(p); err == nil {
+		return nil
+	}
+	tok, _, err := auth.IssueToken(ctx, svc.Store, subject, []string{"admin"}, nil, 90*24*time.Hour)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(p, []byte(tok+"\n"), 0o600); err != nil {
+		return err
+	}
+	slog.Info("bootstrap admin token written", "subject", subject, "file", p)
+	return nil
+}
