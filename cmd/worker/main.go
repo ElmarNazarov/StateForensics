@@ -1,0 +1,39 @@
+// Command stateforensics-worker executes queued jobs (ingest, reconcile, rehearse) with
+// leases and heartbeats, reaps expired leases, fires approved schedules and applies retention.
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/stateforensics/stateforensics/internal/daemon"
+	sfrt "github.com/stateforensics/stateforensics/internal/runtime"
+)
+
+func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	rt, err := sfrt.Open(ctx, sfrt.Options{})
+	if err != nil {
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+	defer rt.Close()
+	if addr := os.Getenv("SF_HEALTH_LISTEN"); addr != "" {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"status":"ok"}`)) })
+		go func() {
+			_ = (&http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}).ListenAndServe()
+		}()
+	}
+	host, _ := os.Hostname()
+	slog.Info("worker started", "owner", host)
+	daemon.Worker(ctx, rt.Svc, "worker-"+host, daemon.EnvInt("SF_WORKER_CONCURRENCY", 4))
+	slog.Info("worker drained")
+}
