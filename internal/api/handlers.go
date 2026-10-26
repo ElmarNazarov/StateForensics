@@ -1,0 +1,654 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/stateforensics/stateforensics/internal/auth"
+	"github.com/stateforensics/stateforensics/internal/domain"
+	"github.com/stateforensics/stateforensics/internal/service"
+	"github.com/stateforensics/stateforensics/internal/storage"
+)
+
+func (s *Server) respond(w http.ResponseWriter, r *http.Request, status int, v any, err error) {
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, status, v)
+}
+
+type page[T any] struct {
+	Items []T    `json:"items"`
+	Next  string `json:"next,omitempty"`
+}
+
+// body decodes JSON into a fresh T, writing the error response itself on failure.
+func body[T any](s *Server, w http.ResponseWriter, r *http.Request) (T, bool) {
+	var v T
+	if err := s.decode(w, r, &v); err != nil {
+		s.fail(w, r, err)
+		return v, false
+	}
+	return v, true
+}
+
+func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.CreateProject](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.CreateProject(r.Context(), in)
+	s.respond(w, r, 201, v, err)
+}
+func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListProjects(r.Context())
+	s.respond(w, r, 200, page[domain.Project]{Items: v}, err)
+}
+func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.GetProject(r.Context(), pp(r, "project"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
+	err := s.Svc.DeleteProject(r.Context(), pp(r, "project"))
+	s.respond(w, r, 200, map[string]bool{"deleted": err == nil}, err)
+}
+
+type aiReq struct {
+	Enabled  bool   `json:"enabled"`
+	Provider string `json:"provider"`
+}
+
+func (s *Server) setAI(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[aiReq](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.SetAI(r.Context(), pp(r, "project"), in.Enabled, in.Provider)
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListMembers(r.Context(), pp(r, "project"))
+	s.respond(w, r, 200, page[domain.Membership]{Items: v}, err)
+}
+
+type memberReq struct {
+	Subject string      `json:"subject"`
+	Role    domain.Role `json:"role"`
+}
+
+func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[memberReq](s, w, r)
+	if !ok {
+		return
+	}
+	err := s.Svc.AddMember(r.Context(), pp(r, "project"), in.Subject, in.Role)
+	s.respond(w, r, 201, in, err)
+}
+func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
+	err := s.Svc.RemoveMember(r.Context(), pp(r, "project"), pp(r, "subject"))
+	s.respond(w, r, 200, map[string]bool{"removed": err == nil}, err)
+}
+func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	v, err := s.Svc.Audit(r.Context(), pp(r, "project"), after, 500)
+	next := ""
+	if len(v) == 500 {
+		next = strconv.FormatInt(v[len(v)-1].Seq, 10)
+	}
+	s.respond(w, r, 200, page[domain.AuditEvent]{Items: v, Next: next}, err)
+}
+func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListJobs(r.Context(), pp(r, "project"))
+	s.respond(w, r, 200, page[domain.Job]{Items: v}, err)
+}
+
+// ---------------------------------------------------------------- sources
+
+func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[domain.SourceSpec](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.CreateSource(r.Context(), pp(r, "project"), in)
+	s.respond(w, r, 201, v, err)
+}
+func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListSources(r.Context(), pp(r, "project"))
+	s.respond(w, r, 200, page[domain.Source]{Items: v}, err)
+}
+func (s *Server) getSource(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.GetSource(r.Context(), pp(r, "project"), pp(r, "source"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) validateSource(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ValidateSource(r.Context(), pp(r, "project"), pp(r, "source"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) approveSource(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ApproveSource(r.Context(), pp(r, "project"), pp(r, "source"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) revokeSource(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.RevokeSource(r.Context(), pp(r, "project"), pp(r, "source"))
+	s.respond(w, r, 200, v, err)
+}
+
+type snapshotReq struct {
+	MaxPages int `json:"max_pages"`
+}
+
+func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[snapshotReq](s, w, r)
+	if !ok {
+		return
+	}
+	project, src := pp(r, "project"), pp(r, "source")
+	if err := s.Svc.Authz.Authorize(r.Context(), auth.From(r.Context()), project, auth.SourceIngest); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if _, err := s.Svc.GetSource(r.Context(), project, src); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	v, err := s.Svc.Jobs.Submit(r.Context(), project, "ingest", map[string]any{"source_id": src, "max_pages": in.MaxPages}, r.Header.Get("Idempotency-Key"))
+	s.respond(w, r, 202, v, err)
+}
+func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
+	state := map[string]string{"start": domain.SrcStreaming, "pause": domain.SrcPaused, "stop": domain.SrcStopped}[pp(r, "action")]
+	if state == "" {
+		s.fail(w, r, service.NotFound())
+		return
+	}
+	v, err := s.Svc.SetSourceState(r.Context(), pp(r, "project"), pp(r, "source"), state)
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) checkpoints(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListCheckpoints(r.Context(), pp(r, "project"), pp(r, "source"))
+	s.respond(w, r, 200, page[domain.Checkpoint]{Items: v}, err)
+}
+func (s *Server) gaps(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListGaps(r.Context(), pp(r, "project"), pp(r, "source"))
+	s.respond(w, r, 200, page[domain.Gap]{Items: v}, err)
+}
+func (s *Server) quarantine(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListQuarantine(r.Context(), pp(r, "project"), pp(r, "source"))
+	s.respond(w, r, 200, page[domain.QuarantineRecord]{Items: v}, err)
+}
+func (s *Server) batches(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListBatches(r.Context(), pp(r, "project"), pp(r, "source"))
+	s.respond(w, r, 200, page[domain.IngestBatch]{Items: v}, err)
+}
+
+type noteReq struct {
+	Note string `json:"note"`
+}
+
+func (s *Server) resolveGap(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[noteReq](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.ResolveGap(r.Context(), pp(r, "project"), pp(r, "gap"), in.Note)
+	s.respond(w, r, 200, v, err)
+}
+
+func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+	if err != nil {
+		s.fail(w, r, &service.Error{Code: service.CodeResourceLimit, Status: 413, Message: "payload too large"})
+		return
+	}
+	n, err := s.Svc.ReceiveWebhook(r.Context(), pp(r, "project"), pp(r, "source"), r.Header.Get("X-SF-Signature"), r.Header.Get("X-SF-Nonce"), b)
+	s.respond(w, r, 202, map[string]int{"accepted": n}, err)
+}
+
+// ---------------------------------------------------------------- rules / identity
+
+func (s *Server) createRuleSet(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.RuleDoc](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.CreateRuleSet(r.Context(), pp(r, "project"), in)
+	s.respond(w, r, 201, v, err)
+}
+func (s *Server) listRuleSets(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListRuleSets(r.Context(), pp(r, "project"))
+	s.respond(w, r, 200, page[domain.RuleSet]{Items: v}, err)
+}
+func (s *Server) getRuleSet(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.GetRuleSet(r.Context(), pp(r, "project"), pp(r, "ruleset"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) approveRuleSet(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ApproveRuleSet(r.Context(), pp(r, "project"), pp(r, "ruleset"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) getCrosswalk(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.GetCrosswalk(r.Context(), pp(r, "project"))
+	s.respond(w, r, 200, v, err)
+}
+
+type crosswalkReq struct {
+	Entries []domain.CrosswalkEntry `json:"entries"`
+	Replace bool                    `json:"replace"`
+	Reason  string                  `json:"reason"`
+}
+
+func (s *Server) addCrosswalk(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[crosswalkReq](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.AddCrosswalk(r.Context(), pp(r, "project"), in.Entries, in.Replace, in.Reason)
+	s.respond(w, r, 201, v, err)
+}
+func (s *Server) listCandidates(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListCandidates(r.Context(), pp(r, "project"), r.URL.Query().Get("decision"))
+	s.respond(w, r, 200, page[domain.MatchCandidate]{Items: v}, err)
+}
+
+type decisionReq struct {
+	Decision string `json:"decision"`
+}
+
+func (s *Server) reviewCandidate(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[decisionReq](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.ReviewCandidate(r.Context(), pp(r, "project"), pp(r, "candidate"), in.Decision)
+	s.respond(w, r, 200, v, err)
+}
+
+// ---------------------------------------------------------------- reconciliation / findings
+
+func (s *Server) startReconciliation(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.ReconcileRequest](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.StartReconciliation(r.Context(), pp(r, "project"), in, r.Header.Get("Idempotency-Key"))
+	s.respond(w, r, 202, v, err)
+}
+func (s *Server) listReconciliations(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListReconciliations(r.Context(), pp(r, "project"))
+	s.respond(w, r, 200, page[domain.Reconciliation]{Items: v}, err)
+}
+func (s *Server) getReconciliation(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.GetReconciliation(r.Context(), pp(r, "project"), pp(r, "rec"))
+	s.respond(w, r, 200, v, err)
+}
+func findingFilter(r *http.Request) service.FindingFilter {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	return service.FindingFilter{ReconciliationID: q.Get("reconciliation_id"), Category: q.Get("category"), RuleID: q.Get("rule_id"),
+		IncludeSuperseded: q.Get("include_superseded") == "true", After: q.Get("cursor"), Limit: limit}
+}
+func (s *Server) recFindings(w http.ResponseWriter, r *http.Request) {
+	f := findingFilter(r)
+	f.ReconciliationID = pp(r, "rec")
+	v, next, err := s.Svc.ListFindings(r.Context(), pp(r, "project"), f)
+	s.respond(w, r, 200, page[domain.FindingRecord]{Items: v, Next: next}, err)
+}
+func (s *Server) listFindings(w http.ResponseWriter, r *http.Request) {
+	v, next, err := s.Svc.ListFindings(r.Context(), pp(r, "project"), findingFilter(r))
+	s.respond(w, r, 200, page[domain.FindingRecord]{Items: v, Next: next}, err)
+}
+func (s *Server) coverage(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.Coverage(r.Context(), pp(r, "project"), pp(r, "rec"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) recEvents(w http.ResponseWriter, r *http.Request) {
+	rec, err := s.Svc.GetReconciliation(r.Context(), pp(r, "project"), pp(r, "rec"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.sse(w, r, rec.JobID)
+}
+func (s *Server) cancelRec(w http.ResponseWriter, r *http.Request) {
+	rec, err := s.Svc.GetReconciliation(r.Context(), pp(r, "project"), pp(r, "rec"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	v, err := s.Svc.CancelJob(r.Context(), rec.JobID)
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.GetFinding(r.Context(), pp(r, "project"), pp(r, "finding"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) findingPart(part string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		inv, err := s.Svc.LatestInvestigation(r.Context(), pp(r, "project"), pp(r, "finding"))
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		var v json.RawMessage
+		switch part {
+		case "timeline":
+			v = inv.Timeline
+		case "graph":
+			v = inv.Graph
+		default:
+			v, _ = json.Marshal(map[string]json.RawMessage{"hypotheses": inv.Hypotheses, "rejected_ai": inv.RejectedAI, "impact": inv.Impact})
+		}
+		writeJSON(w, 200, v)
+	}
+}
+func (s *Server) investigate(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.InvestigateRequest](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.Investigate(r.Context(), pp(r, "project"), pp(r, "finding"), in)
+	s.respond(w, r, 201, v, err)
+}
+
+type dispositionReq struct {
+	Disposition string `json:"disposition"`
+}
+
+func (s *Server) reviewFinding(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[dispositionReq](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.ReviewFinding(r.Context(), pp(r, "project"), pp(r, "finding"), in.Disposition)
+	s.respond(w, r, 200, v, err)
+}
+
+// ---------------------------------------------------------------- recovery / bundles
+
+func (s *Server) createPlan(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.CreatePlan(r.Context(), pp(r, "project"), pp(r, "finding"))
+	s.respond(w, r, 201, v, err)
+}
+func (s *Server) exportFinding(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ExportBundle(r.Context(), pp(r, "project"), service.ExportRequest{FindingID: pp(r, "finding")})
+	s.respond(w, r, 201, v, err)
+}
+func (s *Server) listPlans(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListPlans(r.Context(), pp(r, "project"))
+	s.respond(w, r, 200, page[domain.RecoveryPlan]{Items: v}, err)
+}
+func (s *Server) getPlan(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.GetPlan(r.Context(), pp(r, "project"), pp(r, "plan"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) approvePlan(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.ApprovalRequest](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.ApprovePlan(r.Context(), pp(r, "project"), pp(r, "plan"), in)
+	s.respond(w, r, 201, v, err)
+}
+func (s *Server) rehearse(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.RehearseRequest](s, w, r)
+	if !ok {
+		return
+	}
+	in.PlanID = pp(r, "plan")
+	v, err := s.Svc.StartRehearsal(r.Context(), pp(r, "project"), in, r.Header.Get("Idempotency-Key"))
+	s.respond(w, r, 202, v, err)
+}
+func (s *Server) trials(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListTrials(r.Context(), pp(r, "project"), pp(r, "plan"))
+	s.respond(w, r, 200, page[domain.LabTrial]{Items: v}, err)
+}
+func (s *Server) effects(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListTrials(r.Context(), pp(r, "project"), pp(r, "plan"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := []map[string]any{}
+	for _, t := range v {
+		out = append(out, map[string]any{"trial_id": t.ID, "mode": t.Mode, "profile": t.Profile, "verdict": t.Verdict, "effects": t.Effects})
+	}
+	writeJSON(w, 200, page[map[string]any]{Items: out})
+}
+func (s *Server) exportPlan(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ExportBundle(r.Context(), pp(r, "project"), service.ExportRequest{PlanID: pp(r, "plan")})
+	s.respond(w, r, 201, v, err)
+}
+func (s *Server) verifyCurrent(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.VerifyCurrentState(r.Context(), pp(r, "project"), pp(r, "plan"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) getBundle(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.GetBundle(r.Context(), pp(r, "project"), pp(r, "bundle"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) downloadBundle(w http.ResponseWriter, r *http.Request) {
+	z, b, err := s.Svc.DownloadBundle(r.Context(), pp(r, "project"), pp(r, "bundle"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.zip"`, b.CaseID))
+	w.Header().Set("X-SF-Artifact-Digest", b.ArtifactRef)
+	_, _ = w.Write(z)
+}
+func (s *Server) replayStored(w http.ResponseWriter, r *http.Request) {
+	z, _, err := s.Svc.DownloadBundle(r.Context(), pp(r, "project"), pp(r, "bundle"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	v, err := s.Svc.Replay(r.Context(), z, nil)
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) replay(w http.ResponseWriter, r *http.Request) {
+	z, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<20))
+	if err != nil {
+		s.fail(w, r, &service.Error{Code: service.CodeResourceLimit, Status: 413, Message: "bundle too large"})
+		return
+	}
+	var trusted []string
+	if k := r.URL.Query().Get("trusted_key"); k != "" {
+		trusted = append(trusted, k)
+	}
+	v, err := s.Svc.Replay(r.Context(), z, trusted)
+	s.respond(w, r, 200, v, err)
+}
+
+// ---------------------------------------------------------------- schedules / jobs
+
+func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.ScheduleRequest](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.CreateSchedule(r.Context(), pp(r, "project"), in)
+	s.respond(w, r, 201, v, err)
+}
+func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListSchedules(r.Context(), pp(r, "project"))
+	s.respond(w, r, 200, page[domain.Schedule]{Items: v}, err)
+}
+func (s *Server) approveSchedule(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ApproveSchedule(r.Context(), pp(r, "project"), pp(r, "schedule"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) revokeSchedule(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.RevokeSchedule(r.Context(), pp(r, "project"), pp(r, "schedule"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.GetJob(r.Context(), pp(r, "job"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.CancelJob(r.Context(), pp(r, "job"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) jobEvents(w http.ResponseWriter, r *http.Request) { s.sse(w, r, pp(r, "job")) }
+
+// sse streams ordered job events; Last-Event-ID resumes after a reconnect. Event payloads
+// are typed state messages only (never raw source payloads).
+func (s *Server) sse(w http.ResponseWriter, r *http.Request, jobID string) {
+	job, err := s.Svc.GetJob(r.Context(), jobID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		s.fail(w, r, service.Invalid("streaming unsupported"))
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(200)
+	last, _ := strconv.Atoi(r.Header.Get("Last-Event-ID"))
+	if v := r.URL.Query().Get("after"); v != "" {
+		last, _ = strconv.Atoi(v)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+	defer cancel()
+	for {
+		for _, e := range job.Events {
+			if e.Seq <= last {
+				continue
+			}
+			b, _ := json.Marshal(map[string]any{"seq": e.Seq, "type": e.Type, "message": e.Message, "time": e.Time, "job_state": job.State})
+			fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.Seq, e.Type, b)
+			last = e.Seq
+		}
+		fl.Flush()
+		switch job.State {
+		case domain.JobSucceeded, domain.JobFailed, domain.JobCancelled, domain.JobBlocked:
+			fmt.Fprintf(w, "event: end\ndata: {\"job_state\":%q}\n\n", job.State)
+			fl.Flush()
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(500 * time.Millisecond):
+		}
+		if job, err = s.Svc.GetJob(ctx, jobID); err != nil {
+			return
+		}
+	}
+}
+
+// ---------------------------------------------------------------- tokens / plugins / ops
+
+type tokenReq struct {
+	Subject  string   `json:"subject"`
+	Scopes   []string `json:"scopes"`
+	Projects []string `json:"projects"`
+	TTLHours int      `json:"ttl_hours"`
+}
+
+func (s *Server) issueToken(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[tokenReq](s, w, r)
+	if !ok {
+		return
+	}
+	if in.Subject == "" {
+		in.Subject = auth.From(r.Context()).Subject
+	}
+	tok, t, err := s.Svc.IssueToken(r.Context(), in.Subject, in.Scopes, in.Projects, time.Duration(in.TTLHours)*time.Hour)
+	s.respond(w, r, 201, map[string]any{"token": tok, "id": t.ID, "expires_at": t.ExpiresAt, "scopes": t.Scopes}, err)
+}
+
+func (s *Server) listPlugins(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListPlugins(r.Context())
+	s.respond(w, r, 200, page[domain.PluginManifest]{Items: v}, err)
+}
+func (s *Server) registerPlugin(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[domain.PluginManifest](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.RegisterPlugin(r.Context(), in)
+	s.respond(w, r, 201, v, err)
+}
+
+type conformanceReq struct {
+	ConformanceDigest string `json:"conformance_digest"`
+}
+
+func (s *Server) approvePlugin(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[conformanceReq](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.ApprovePlugin(r.Context(), pp(r, "plugin"), in.ConformanceDigest)
+	s.respond(w, r, 200, v, err)
+}
+
+func (s *Server) admin(w http.ResponseWriter, r *http.Request) bool {
+	if p := auth.From(r.Context()); p == nil || !p.Admin {
+		s.fail(w, r, service.Denied("global admin required"))
+		return false
+	}
+	return true
+}
+
+func (s *Server) doctor(w http.ResponseWriter, r *http.Request) {
+	if !s.admin(w, r) {
+		return
+	}
+	writeJSON(w, 200, s.Svc.Doctor(r.Context()))
+}
+
+func (s *Server) connectorHealth(w http.ResponseWriter, r *http.Request) {
+	if !s.admin(w, r) {
+		return
+	}
+	var all []domain.Source
+	_, _ = s.Svc.Store.List(r.Context(), storage.KSource, "*", storage.ListQuery{Limit: 1000}, &all)
+	out := []map[string]any{}
+	for _, x := range all {
+		out = append(out, map[string]any{"project": x.ProjectID, "source": x.Spec.SourceID, "adapter": x.Spec.Adapter, "state": x.State, "completeness": x.Completeness,
+			"last_error": x.LastError, "updated_at": x.UpdatedAt})
+	}
+	writeJSON(w, 200, page[map[string]any]{Items: out})
+}
+func (s *Server) workerPools(w http.ResponseWriter, r *http.Request) {
+	if !s.admin(w, r) {
+		return
+	}
+	counts := map[string]int{}
+	for _, st := range []string{domain.JobQueued, domain.JobRunning, domain.JobBlocked, domain.JobFailed} {
+		var jobs []domain.Job
+		_, _ = s.Svc.Store.List(r.Context(), storage.KJob, storage.GlobalProject, storage.ListQuery{Where: map[string]any{"state": st}, Limit: 1000}, &jobs)
+		counts[st] = len(jobs)
+	}
+	writeJSON(w, 200, map[string]any{"pools": []map[string]any{{"name": "default", "queue": counts}}})
+}
+func (s *Server) purge(w http.ResponseWriter, r *http.Request) {
+	if !s.admin(w, r) {
+		return
+	}
+	writeJSON(w, 200, s.Svc.PurgeExpired(r.Context()))
+}
+func (s *Server) backup(w http.ResponseWriter, r *http.Request) {
+	if !s.admin(w, r) {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := s.Svc.Backup(r.Context(), w); err != nil {
+		s.Log.Error("backup failed", "err", err)
+	}
+}
+func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
+	err := s.Svc.Restore(r.Context(), http.MaxBytesReader(w, r.Body, 4<<30))
+	s.respond(w, r, 200, map[string]bool{"restored": err == nil}, err)
+}

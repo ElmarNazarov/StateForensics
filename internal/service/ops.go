@@ -1,0 +1,379 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/stateforensics/stateforensics/internal/auth"
+	"github.com/stateforensics/stateforensics/internal/domain"
+	"github.com/stateforensics/stateforensics/internal/sources"
+	"github.com/stateforensics/stateforensics/internal/storage"
+)
+
+// ---------------------------------------------------------------- schedules
+
+type ScheduleRequest struct {
+	RuleSetID       string `json:"ruleset_id"`
+	IntervalSeconds int    `json:"interval_seconds"`
+	BudgetRuns      int    `json:"budget_runs"`
+	AlertWebhook    string `json:"alert_webhook,omitempty"`
+}
+
+func (s *Service) CreateSchedule(ctx context.Context, project string, req ScheduleRequest) (domain.Schedule, error) {
+	p, err := s.authorize(ctx, project, auth.ScheduleWrite)
+	if err != nil {
+		return domain.Schedule{}, err
+	}
+	if req.IntervalSeconds < 60 || req.IntervalSeconds > 31*24*3600 {
+		return domain.Schedule{}, Invalid("interval_seconds must be between 60 and 2678400")
+	}
+	if req.BudgetRuns <= 0 || req.BudgetRuns > 100000 {
+		return domain.Schedule{}, Invalid("budget_runs must be 1..100000")
+	}
+	if req.AlertWebhook != "" && !strings.HasPrefix(req.AlertWebhook, "https://") {
+		return domain.Schedule{}, Invalid("alert_webhook must be https")
+	}
+	var rs domain.RuleSet
+	if err := s.Store.Get(ctx, storage.KRuleSet, project, req.RuleSetID, &rs); err != nil {
+		return domain.Schedule{}, err
+	}
+	sc := domain.Schedule{ID: domain.NewID("sch"), ProjectID: project, RuleSetID: rs.ID, IntervalSeconds: req.IntervalSeconds, BudgetRuns: req.BudgetRuns, AlertWebhook: req.AlertWebhook,
+		NextRun: s.Now().Add(time.Duration(req.IntervalSeconds) * time.Second), CreatedBy: p.Subject, CreatedAt: s.Now()}
+	if err := s.Store.Create(ctx, storage.KSchedule, project, sc.ID, sc); err != nil {
+		return sc, err
+	}
+	s.audit(ctx, project, "schedule.create", sc.ID, req)
+	return sc, nil
+}
+
+func scheduleSig(sc domain.Schedule) string {
+	return hashJSON([]any{sc.ID, sc.ProjectID, sc.RuleSetID, sc.IntervalSeconds, sc.BudgetRuns, sc.AlertWebhook, sc.ApprovedBy})
+}
+
+// ApproveSchedule signs the schedule; only approved, unrevoked schedules with budget run.
+func (s *Service) ApproveSchedule(ctx context.Context, project, id string) (domain.Schedule, error) {
+	p, err := s.authorize(ctx, project, auth.ScheduleApprove)
+	if err != nil {
+		return domain.Schedule{}, err
+	}
+	var sc domain.Schedule
+	err = s.Store.Update(ctx, storage.KSchedule, project, id, &sc, func() error {
+		if sc.CreatedBy == p.Subject && !s.Cfg.AllowSelfApproval {
+			return Denied("schedule approver must differ from its creator")
+		}
+		if sc.Revoked {
+			return Conflict("schedule revoked")
+		}
+		sc.Approved, sc.ApprovedBy = true, p.Subject
+		sc.Signature = scheduleSig(sc)
+		return nil
+	})
+	if err == nil {
+		s.audit(ctx, project, "schedule.approve", id, map[string]string{"signature": sc.Signature})
+	}
+	return sc, err
+}
+
+func (s *Service) RevokeSchedule(ctx context.Context, project, id string) (domain.Schedule, error) {
+	if _, err := s.authorize(ctx, project, auth.ScheduleWrite); err != nil {
+		return domain.Schedule{}, err
+	}
+	var sc domain.Schedule
+	err := s.Store.Update(ctx, storage.KSchedule, project, id, &sc, func() error { sc.Revoked = true; return nil })
+	if err == nil {
+		s.audit(ctx, project, "schedule.revoke", id, nil)
+	}
+	return sc, err
+}
+
+func (s *Service) ListSchedules(ctx context.Context, project string) ([]domain.Schedule, error) {
+	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+		return nil, err
+	}
+	out := []domain.Schedule{}
+	return out, listAll(ctx, s.Store, storage.KSchedule, project, nil, &out)
+}
+
+// TickSchedules submits due runs. A schedule never gains credentials: it runs reconciliation
+// over already-ingested ledger data under its approver's authority.
+func (s *Service) TickSchedules(ctx context.Context) int {
+	var all []domain.Schedule
+	_ = listAll(ctx, s.Store, storage.KSchedule, "*", map[string]any{"approved": true, "revoked": false}, &all)
+	n := 0
+	for _, sc := range all {
+		if sc.NextRun.After(s.Now()) || sc.RunsUsed >= sc.BudgetRuns || sc.Signature != scheduleSig(sc) {
+			continue
+		}
+		var cur domain.Schedule
+		claimed := false
+		_ = s.Store.Update(ctx, storage.KSchedule, sc.ProjectID, sc.ID, &cur, func() error {
+			if cur.NextRun.After(s.Now()) || cur.RunsUsed >= cur.BudgetRuns {
+				return nil
+			}
+			now := s.Now()
+			cur.RunsUsed++
+			cur.LastRun = &now
+			cur.NextRun = now.Add(time.Duration(cur.IntervalSeconds) * time.Second)
+			claimed = true
+			return nil
+		})
+		if !claimed {
+			continue
+		}
+		jctx := auth.With(ctx, &auth.Principal{Subject: sc.ApprovedBy, Kind: "user"})
+		key := sc.ID + ":" + cur.LastRun.Format(time.RFC3339)
+		if _, err := s.Jobs.Submit(jctx, sc.ProjectID, "reconcile", ReconcileRequest{RuleSetID: sc.RuleSetID, Cutoff: cur.LastRun.Format(time.RFC3339), ScheduleID: sc.ID}, key); err == nil {
+			n++
+		}
+	}
+	return n
+}
+
+// ---------------------------------------------------------------- retention
+
+// PurgeExpired applies retention: expired quarantine records and artifacts (CAS + metadata)
+// are deleted unless the project is under legal hold. Returns counts per kind.
+func (s *Service) PurgeExpired(ctx context.Context) map[string]int {
+	out := map[string]int{}
+	var projects []domain.Project
+	_ = listAll(ctx, s.Store, storage.KProject, "*", nil, &projects)
+	for _, pr := range projects {
+		if pr.Retention.LegalHold {
+			continue
+		}
+		var qs []domain.QuarantineRecord
+		_ = listAll(ctx, s.Store, storage.KQuarantine, pr.ID, nil, &qs)
+		for _, q := range qs {
+			if !q.ExpiresAt.IsZero() && q.ExpiresAt.Before(s.Now()) {
+				if s.Store.Delete(ctx, storage.KQuarantine, pr.ID, q.ID) == nil {
+					out["quarantine"]++
+				}
+			}
+		}
+		var arts []domain.Artifact
+		_ = listAll(ctx, s.Store, storage.KArtifact, pr.ID, nil, &arts)
+		live := map[string]bool{}
+		for _, a := range arts {
+			if !a.ExpiresAt.Before(s.Now()) {
+				live[a.Classification+a.Digest] = true
+			}
+		}
+		for _, a := range arts {
+			if a.ExpiresAt.Before(s.Now()) {
+				if !live[a.Classification+a.Digest] { // content-addressed: keep while referenced
+					_ = s.CAS.Delete(ctx, a.Classification, a.Digest)
+				}
+				if s.Store.Delete(ctx, storage.KArtifact, pr.ID, a.ID) == nil {
+					out["artifacts"]++
+				}
+			}
+		}
+		if pr.Retention.SanitizedDays > 0 {
+			var srcs []domain.Source
+			_ = listAll(ctx, s.Store, storage.KSource, pr.ID, nil, &srcs)
+			cut := s.Now().Add(-time.Duration(pr.Retention.SanitizedDays) * 24 * time.Hour)
+			for _, src := range srcs {
+				n, _ := s.Store.PurgeEvents(ctx, pr.ID, src.Spec.SourceID, cut)
+				out["events"] += n
+			}
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- ops / capabilities
+
+type Capabilities struct {
+	Version       string              `json:"version"`
+	EngineVersion string              `json:"engine_version"`
+	Adapters      map[string][]string `json:"adapters"`
+	LabProfiles   []string            `json:"lab_profiles"`
+	AIProviders   []string            `json:"ai_providers"`
+	Verdicts      []string            `json:"verdicts"`
+	Categories    []string            `json:"categories"`
+	LiveExecution bool                `json:"live_execution"`
+	ErrorCodes    []string            `json:"error_codes"`
+	BundleVersion string              `json:"bundle_version"`
+}
+
+var Version = "0.9.0"
+
+func (s *Service) Capabilities(ctx context.Context) Capabilities {
+	ev, _ := s.Engine.Version(ctx)
+	var labs []string
+	if s.Lab != nil {
+		labs = s.Lab.Profiles()
+	}
+	sort.Strings(labs)
+	return Capabilities{Version: Version, EngineVersion: ev, Adapters: sources.SupportedAdapters, LabProfiles: labs, AIProviders: []string{"off", "local", "openai", "anthropic"},
+		Verdicts:      []string{domain.VerdictModelOnly, domain.VerdictLabVerified, domain.VerdictFailed, domain.VerdictUnknown, domain.VerdictPolicyDenied, domain.VerdictNeedsReview},
+		Categories:    []string{"MATCHED", "PENDING_WINDOW", "CONFIRMED_MISMATCH", "POSSIBLE_MISMATCH", "AMBIGUOUS_IDENTITY", "SOURCE_GAP", "EXPECTED_DIFFERENCE", "UNKNOWN_RULE", "INFRA_ERROR"},
+		ErrorCodes:    []string{CodeInvalidInput, CodePolicyDenied, CodeApprovalRequired, CodeConflict, CodeResourceLimit, CodeUnsupported, CodeInconclusive, CodeInternal},
+		BundleVersion: BundleVersion}
+}
+
+type DoctorCheck struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+}
+
+// Doctor checks versions, store, CAS, engine, lab and runtime resources.
+func (s *Service) Doctor(ctx context.Context) []DoctorCheck {
+	var out []DoctorCheck
+	add := func(n string, ok bool, d string) { out = append(out, DoctorCheck{n, ok, d}) }
+	add("go-runtime", true, runtime.Version()+" "+runtime.GOOS+"/"+runtime.GOARCH)
+	if v, err := s.Engine.Version(ctx); err != nil {
+		add("engine", false, "sf-engine not callable: "+err.Error()+" (set SF_ENGINE_BIN)")
+	} else {
+		add("engine", true, "sf-engine "+v)
+	}
+	if err := s.Store.Ping(ctx); err != nil {
+		add("metadata-store", false, err.Error())
+	} else {
+		add("metadata-store", true, "reachable")
+	}
+	if d, err := s.CAS.Put(ctx, "sanitized", []byte("doctor")); err != nil {
+		add("cas", false, err.Error())
+	} else {
+		add("cas", true, "write/read ok "+d[:19])
+	}
+	if s.Lab == nil {
+		add("lab", false, "no lab runner configured (rehearsal unavailable)")
+	} else {
+		add("lab", true, strings.Join(s.Lab.Profiles(), ","))
+	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	add("memory", true, "heap "+itoa(int(ms.HeapAlloc>>20))+" MiB")
+	add("live-execution", true, "disabled by design (no production write path)")
+	return out
+}
+
+func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
+
+func (s *Service) requireAdmin(ctx context.Context) error {
+	p := auth.From(ctx)
+	if p == nil {
+		return auth.ErrUnauthenticated
+	}
+	if !p.Admin {
+		return Denied("global admin required")
+	}
+	return nil
+}
+
+func (s *Service) Backup(ctx context.Context, w io.Writer) error {
+	if err := s.requireAdmin(ctx); err != nil {
+		return err
+	}
+	return s.Store.Backup(ctx, w)
+}
+
+func (s *Service) Restore(ctx context.Context, r io.Reader) error {
+	if err := s.requireAdmin(ctx); err != nil {
+		return err
+	}
+	return s.Store.Restore(ctx, r)
+}
+
+// IssueToken lets a principal mint a scoped token for itself (or admin for a service).
+func (s *Service) IssueToken(ctx context.Context, subj string, scopes, projects []string, ttl time.Duration) (string, domain.APIToken, error) {
+	p := auth.From(ctx)
+	if p == nil {
+		return "", domain.APIToken{}, auth.ErrUnauthenticated
+	}
+	if subj != p.Subject && !p.Admin {
+		return "", domain.APIToken{}, Denied("only admins can issue tokens for other subjects")
+	}
+	for _, sc := range scopes {
+		switch sc {
+		case "read", "write", "ingest", "reconcile", "lab", "export":
+		case "admin":
+			if !p.Admin {
+				return "", domain.APIToken{}, Denied("cannot grant admin scope")
+			}
+		default:
+			return "", domain.APIToken{}, Invalid("unknown scope %q", sc)
+		}
+	}
+	if ttl <= 0 || ttl > 90*24*time.Hour {
+		ttl = 30 * 24 * time.Hour
+	}
+	tok, t, err := auth.IssueToken(ctx, s.Store, subj, scopes, projects, ttl)
+	if err == nil {
+		s.audit(ctx, storage.GlobalProject, "token.issue", t.ID, map[string]any{"subject": subj, "scopes": scopes})
+	}
+	return tok, t, err
+}
+
+// ---------------------------------------------------------------- plugins
+
+var spdxRe = regexp.MustCompile(`^[A-Za-z0-9.+-]+( (AND|OR|WITH) [A-Za-z0-9.+-]+)*$`)
+
+// RegisterPlugin records a pinned plugin manifest. Plugins run out of process with declared
+// capabilities; nothing is downloaded or executed by registration.
+func (s *Service) RegisterPlugin(ctx context.Context, m domain.PluginManifest) (domain.PluginManifest, error) {
+	if err := s.requireAdmin(ctx); err != nil {
+		return m, err
+	}
+	switch {
+	case !regexp.MustCompile(`^[a-z][a-z0-9-]{1,62}$`).MatchString(m.Name):
+		return m, Invalid("invalid plugin name")
+	case !strings.HasPrefix(m.Digest, "sha256:") || len(m.Digest) != 71:
+		return m, Invalid("digest must be a pinned sha256")
+	case !spdxRe.MatchString(m.License):
+		return m, Invalid("license must be an SPDX expression")
+	case m.Kind != "connector" && m.Kind != "transform" && m.Kind != "lab-adapter":
+		return m, Invalid("kind must be connector|transform|lab-adapter")
+	case m.Contract == "":
+		return m, Invalid("typed contract id required")
+	}
+	for _, c := range m.Capabilities {
+		if c == "network:any" || c == "fs:host" || c == "exec" || strings.HasPrefix(c, "secret:") {
+			return m, Denied("capability %q is not grantable", c)
+		}
+	}
+	if m.TimeoutMs <= 0 || m.TimeoutMs > 600000 {
+		m.TimeoutMs = 30000
+	}
+	m.Approved, m.ApprovedBy = false, ""
+	id := m.Name + "@" + m.Version
+	if err := s.Store.Put(ctx, storage.KPlugin, storage.GlobalProject, id, m); err != nil {
+		return m, err
+	}
+	s.audit(ctx, storage.GlobalProject, "plugin.register", id, map[string]string{"digest": m.Digest})
+	return m, nil
+}
+
+func (s *Service) ApprovePlugin(ctx context.Context, id, conformanceDigest string) (domain.PluginManifest, error) {
+	if err := s.requireAdmin(ctx); err != nil {
+		return domain.PluginManifest{}, err
+	}
+	if !strings.HasPrefix(conformanceDigest, "sha256:") {
+		return domain.PluginManifest{}, Invalid("a conformance suite result digest is required")
+	}
+	var m domain.PluginManifest
+	err := s.Store.Update(ctx, storage.KPlugin, storage.GlobalProject, id, &m, func() error {
+		m.Approved, m.ApprovedBy, m.ConformanceDigest = true, auth.From(ctx).Subject, conformanceDigest
+		return nil
+	})
+	if err == nil {
+		s.audit(ctx, storage.GlobalProject, "plugin.approve", id, nil)
+	}
+	return m, err
+}
+
+func (s *Service) ListPlugins(ctx context.Context) ([]domain.PluginManifest, error) {
+	if auth.From(ctx) == nil {
+		return nil, auth.ErrUnauthenticated
+	}
+	out := []domain.PluginManifest{}
+	return out, listAll(ctx, s.Store, storage.KPlugin, storage.GlobalProject, nil, &out)
+}
