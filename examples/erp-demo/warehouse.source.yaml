@@ -1,0 +1,19 @@
+# SourceSpec v1 — synthetic warehouse reservation events (JSONL, read-only).
+sourceId: warehouse
+adapter: jsonl-v1
+location: wms_reservations.jsonl
+schemaVersion: wms-v1
+scope:
+  entityType: reservation
+keys:
+  reservation: [external_order_id, line_no]
+fields:
+  external_order_id: {type: id}
+  line_no: {type: id}
+  reserved_qty: {type: integer}
+eventId:
+  field: event_id
+time:
+  observedZone: UTC
+  eventTimeField: ts
+completeness: declared-complete
