@@ -19,6 +19,10 @@ pub struct NormalizeReq {
 #[derive(Debug, Serialize)]
 pub struct NormalizeOut {
     pub events: Vec<CanonicalEvent>,
+    /// Delivery-independent content digest per event (same order as `events`), used by the ledger.
+    pub content_digests: Vec<String>,
+    /// Input record index per event (same order as `events`).
+    pub indexes: Vec<usize>,
     pub quarantined: Vec<(usize, Quarantine)>,
     pub duplicates: usize,
     pub input_digest: String,
@@ -28,6 +32,8 @@ pub struct NormalizeOut {
 /// partition offset or event id with different content is quarantined (T-09).
 pub fn normalize(r: &NormalizeReq) -> NormalizeOut {
     let mut events = Vec::new();
+    let mut content_digests = Vec::new();
+    let mut indexes = Vec::new();
     let mut quarantined = Vec::new();
     let mut by_offset: BTreeMap<(String, String, String), String> = BTreeMap::new();
     let mut by_id: BTreeMap<(String, String), String> = BTreeMap::new();
@@ -66,12 +72,14 @@ pub fn normalize(r: &NormalizeReq) -> NormalizeOut {
                         by_id.insert(k, cd);
                     }
                 }
+                content_digests.push(e.content_digest());
+                indexes.push(i);
                 events.push(e);
             }
             Err(q) => quarantined.push((i, q)),
         }
     }
-    NormalizeOut { input_digest: sha256_ref(&r.records), events, quarantined, duplicates }
+    NormalizeOut { input_digest: sha256_ref(&r.records), events, content_digests, indexes, quarantined, duplicates }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -120,6 +128,10 @@ pub struct PipelineReq {
     pub include_views: bool,
     #[serde(default)]
     pub include_events: bool,
+    /// When non-empty, returned events/views are limited to these logical ids plus events that
+    /// share a correlation, trace or transaction reference with them (investigation focus).
+    #[serde(default)]
+    pub focus: Vec<String>,
     #[serde(default)]
     pub output_path: Option<String>,
 }
@@ -274,16 +286,10 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         include_matched: r.include_matched,
     })?;
     let digest = sha256_ref(&(matching.iter().map(|m| &m.digest).collect::<Vec<_>>(), &rec.digest));
-    let mut out = PipelineOut {
-        matching,
-        parents,
-        entity_count: views.len(),
-        event_count: events.len(),
-        views: r.include_views.then_some(views),
-        events: r.include_events.then_some(mapped_events),
-        digest,
-        reconcile: rec,
-    };
+    let entity_count = views.len();
+    let (views, mapped_events) = if r.focus.is_empty() { (views, mapped_events) } else { focus_filter(&r.focus, views, mapped_events, &parents) };
+    let mut out =
+        PipelineOut { matching, parents, entity_count, event_count: events.len(), views: r.include_views.then_some(views), events: r.include_events.then_some(mapped_events), digest, reconcile: rec };
     if let Some(p) = &r.output_path {
         let f = std::fs::File::create(p).map_err(|e| format!("output_path: {e}"))?;
         let mut w = BufWriter::new(f);
@@ -294,4 +300,32 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         out.reconcile.findings.clear();
     }
     Ok(out)
+}
+
+/// Restrict views/events to the focus logical ids, their parents/children, and events linked by
+/// correlation/trace/transaction refs (bounded investigation input).
+fn focus_filter(focus: &[String], views: Vec<EntityView>, events: Vec<CanonicalEvent>, parents: &BTreeMap<String, String>) -> (Vec<EntityView>, Vec<CanonicalEvent>) {
+    let mut lids: BTreeSet<String> = focus.iter().cloned().collect();
+    for (child, parent) in parents {
+        if focus.contains(parent) {
+            lids.insert(child.clone());
+        }
+        if focus.contains(child) {
+            lids.insert(parent.clone());
+        }
+    }
+    let mut links: BTreeSet<String> = BTreeSet::new();
+    for e in &events {
+        if e.logical_entity_id.as_ref().is_some_and(|l| lids.contains(l)) {
+            for r in [&e.correlation_ref, &e.trace_ref, &e.transaction_ref].into_iter().flatten() {
+                links.insert(r.clone());
+            }
+        }
+    }
+    let events: Vec<CanonicalEvent> = events
+        .into_iter()
+        .filter(|e| e.logical_entity_id.as_ref().is_some_and(|l| lids.contains(l)) || [&e.correlation_ref, &e.trace_ref, &e.transaction_ref].into_iter().flatten().any(|r| links.contains(r)))
+        .collect();
+    let views = views.into_iter().filter(|v| lids.contains(&v.logical_id)).collect();
+    (views, events)
 }
