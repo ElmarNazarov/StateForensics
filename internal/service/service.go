@@ -1,0 +1,445 @@
+// Package service is the application layer shared by the REST API, CLI (local backend),
+// MCP server and workers. Every method authorizes the principal against the project first
+// (SF-FR-01), audits effectful actions, and delegates deterministic work to the engine.
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/stateforensics/stateforensics/internal/auth"
+	"github.com/stateforensics/stateforensics/internal/cas"
+	"github.com/stateforensics/stateforensics/internal/domain"
+	"github.com/stateforensics/stateforensics/internal/engine"
+	"github.com/stateforensics/stateforensics/internal/sources"
+	"github.com/stateforensics/stateforensics/internal/storage"
+)
+
+// Stable error codes (§17.1).
+const (
+	CodeInvalidInput     = "INVALID_INPUT"
+	CodePolicyDenied     = "POLICY_DENIED"
+	CodeApprovalRequired = "APPROVAL_REQUIRED"
+	CodeConflict         = "CONFLICT"
+	CodeResourceLimit    = "RESOURCE_LIMIT"
+	CodeUnsupported      = "UNSUPPORTED"
+	CodeInconclusive     = "INCONCLUSIVE"
+	CodeInternal         = "INTERNAL_ERROR"
+	CodeNotFound         = "NOT_FOUND"
+	CodeUnauthenticated  = "UNAUTHENTICATED"
+)
+
+// Error is a typed service error rendered as problem+json by the API and mapped to exit
+// codes by the CLI. Message is human text only; Code is the contract.
+type Error struct {
+	Code    string            `json:"code"`
+	Message string            `json:"message"`
+	Fields  map[string]string `json:"fields,omitempty"`
+	Status  int               `json:"-"`
+}
+
+func (e *Error) Error() string { return e.Code + ": " + e.Message }
+
+func errf(code string, status int, format string, a ...any) *Error {
+	return &Error{Code: code, Status: status, Message: fmt.Sprintf(format, a...)}
+}
+
+func Invalid(format string, a ...any) *Error { return errf(CodeInvalidInput, 400, format, a...) }
+func Denied(format string, a ...any) *Error  { return errf(CodePolicyDenied, 403, format, a...) }
+func NotFound() *Error                       { return errf(CodeNotFound, 404, "not found") }
+func Conflict(format string, a ...any) *Error {
+	return errf(CodeConflict, 409, format, a...)
+}
+
+// AsError normalizes any error into a typed *Error.
+func AsError(err error) *Error {
+	if err == nil {
+		return nil
+	}
+	var e *Error
+	if errors.As(err, &e) {
+		return e
+	}
+	var ee *engine.Error
+	if errors.As(err, &ee) {
+		switch ee.Code {
+		case "INVALID_INPUT":
+			return errf(CodeInvalidInput, 400, "%s", ee.Message)
+		case "POLICY_DENIED":
+			return errf(CodePolicyDenied, 403, "%s", ee.Message)
+		case "UNSUPPORTED":
+			return errf(CodeUnsupported, 400, "%s", ee.Message)
+		}
+		return errf(CodeInternal, 500, "engine: %s", ee.Message)
+	}
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		return NotFound()
+	case errors.Is(err, storage.ErrConflict):
+		return Conflict("conflicting state")
+	case errors.Is(err, auth.ErrUnauthenticated):
+		return errf(CodeUnauthenticated, 401, "authentication required")
+	case errors.Is(err, auth.ErrForbidden):
+		return errf(CodePolicyDenied, 403, "permission denied for this action")
+	case errors.Is(err, context.Canceled):
+		return errf(CodeInconclusive, 499, "cancelled")
+	case errors.Is(err, context.DeadlineExceeded):
+		return errf(CodeResourceLimit, 504, "time budget exceeded")
+	}
+	return errf(CodeInternal, 500, "%s", err.Error())
+}
+
+// ExitCode maps an error to the documented CLI exit codes (§17.1).
+func ExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	switch AsError(err).Code {
+	case CodeInvalidInput, CodePolicyDenied, CodeApprovalRequired, CodeConflict, CodeNotFound, CodeUnauthenticated:
+		return 2
+	case CodeInconclusive, CodeUnsupported:
+		return 4
+	case CodeResourceLimit, CodeInternal:
+		return 5
+	}
+	return 5
+}
+
+// AIProvider proposes typed hypotheses for a finding. Output is untrusted: the engine grounds
+// every proposal against the evidence graph and rejects anything unsupported.
+type AIProvider interface {
+	Name() string
+	Propose(ctx context.Context, req AIRequest) ([]json.RawMessage, error)
+}
+
+type AIRequest struct {
+	Finding  json.RawMessage `json:"finding"`
+	Graph    json.RawMessage `json:"graph"`
+	Redacted bool            `json:"redacted"`
+}
+
+// LabRunner executes typed recovery actions against an isolated lab profile.
+type LabRunner interface {
+	Profiles() []string
+	Rehearse(ctx context.Context, req LabRequest) (LabResult, error)
+}
+
+type Config struct {
+	DataDir     string
+	ImportRoot  string
+	AllowHosts  []string
+	EngineBin   string
+	SigningKey  string // ed25519 seed (base64) for bundles; generated in DataDir if empty
+	MaxEvents   int
+	MaxBytes    int64
+	ApprovalTTL time.Duration
+	BundleTTL   time.Duration
+	LabProfile  string
+	// AllowSelfApproval permits an author to approve their own rules/plans (local personal
+	// mode only; always audited). Team profiles keep four-eyes review.
+	AllowSelfApproval bool
+}
+
+type Service struct {
+	Store  storage.Store
+	CAS    cas.Store
+	Engine *engine.Client
+	Authz  auth.Authorizer
+	Env    sources.Env
+	Cfg    Config
+	AI     AIProvider
+	Lab    LabRunner
+	Nonces sources.NonceStore
+	Now    func() time.Time
+	Jobs   *Jobs
+
+	keyOnce    sync.Once
+	signingKey string
+	publicKey  string
+	keyErr     error
+}
+
+func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service {
+	if cfg.MaxEvents == 0 {
+		cfg.MaxEvents = 5_000_000
+	}
+	if cfg.ApprovalTTL == 0 {
+		cfg.ApprovalTTL = 24 * time.Hour
+	}
+	if cfg.BundleTTL == 0 {
+		cfg.BundleTTL = 30 * 24 * time.Hour
+	}
+	if cfg.LabProfile == "" {
+		cfg.LabProfile = "compose-demo@1"
+	}
+	s := &Service{Store: st, CAS: c, Engine: eng, Authz: auth.Authorizer{Store: st}, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }, Nonces: &sources.MemNonces{}}
+	s.Env = sources.Env{ImportRoot: cfg.ImportRoot, AllowHosts: cfg.AllowHosts, Now: func() time.Time { return s.Now() }, Secrets: sources.EnvSecrets{FileRoot: filepath.Join(cfg.DataDir, "secrets")}}
+	s.Jobs = NewJobs(s)
+	return s
+}
+
+// authorize checks the principal for an action on a project.
+func (s *Service) authorize(ctx context.Context, project string, a auth.Action) (*auth.Principal, error) {
+	p := auth.From(ctx)
+	if err := s.Authz.Authorize(ctx, p, project, a); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (s *Service) audit(ctx context.Context, project, action, object string, detail any) {
+	p := auth.From(ctx)
+	actor := "system"
+	if p != nil {
+		actor = p.Subject
+	}
+	var raw json.RawMessage
+	if detail != nil {
+		raw, _ = json.Marshal(detail)
+	}
+	_, _ = s.Store.AppendAudit(ctx, domain.AuditEvent{ProjectID: project, Actor: actor, Action: action, Object: object, Detail: raw, RequestID: RequestID(ctx), Time: s.Now()})
+}
+
+type reqIDKey struct{}
+
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, reqIDKey{}, id)
+}
+
+func RequestID(ctx context.Context) string {
+	v, _ := ctx.Value(reqIDKey{}).(string)
+	return v
+}
+
+func hashJSON(v any) string {
+	b, _ := json.Marshal(v)
+	h := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(h[:])
+}
+
+func subject(ctx context.Context) string {
+	if p := auth.From(ctx); p != nil {
+		return p.Subject
+	}
+	return "system"
+}
+
+// ---------------------------------------------------------------- projects
+
+type CreateProject struct {
+	Name      string            `json:"name"`
+	Retention *domain.Retention `json:"retention,omitempty"`
+}
+
+func (s *Service) CreateProject(ctx context.Context, in CreateProject) (domain.Project, error) {
+	p := auth.From(ctx)
+	if p == nil {
+		return domain.Project{}, auth.ErrUnauthenticated
+	}
+	if p.Kind == "service" {
+		return domain.Project{}, Denied("service principals cannot create projects")
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" || len(name) > 120 {
+		return domain.Project{}, Invalid("name must be 1..120 characters")
+	}
+	salt := make([]byte, 32)
+	if _, err := rand.Read(salt); err != nil {
+		return domain.Project{}, err
+	}
+	pr := domain.Project{ID: domain.NewID("prj"), Name: name, CreatedAt: s.Now(), CreatedBy: p.Subject, Retention: domain.DefaultRetention(), Salt: hex.EncodeToString(salt), AIProvider: "off"}
+	if in.Retention != nil {
+		pr.Retention = *in.Retention
+	}
+	if err := s.Store.Create(ctx, storage.KProject, pr.ID, pr.ID, pr); err != nil {
+		return domain.Project{}, err
+	}
+	if err := auth.AddMember(ctx, s.Store, pr.ID, p.Subject, domain.RoleOwner); err != nil {
+		return domain.Project{}, err
+	}
+	_ = s.indexMember(ctx, p.Subject, pr.ID, true)
+	s.audit(ctx, pr.ID, "project.create", pr.ID, map[string]string{"name": name})
+	pr.Salt = ""
+	return pr, nil
+}
+
+func (s *Service) GetProject(ctx context.Context, id string) (domain.Project, error) {
+	if _, err := s.authorize(ctx, id, auth.ProjectRead); err != nil {
+		return domain.Project{}, err
+	}
+	var pr domain.Project
+	if err := s.Store.Get(ctx, storage.KProject, id, id, &pr); err != nil {
+		return pr, err
+	}
+	pr.Salt = ""
+	return pr, nil
+}
+
+func (s *Service) projectSalt(ctx context.Context, id string) (string, error) {
+	var pr domain.Project
+	if err := s.Store.Get(ctx, storage.KProject, id, id, &pr); err != nil {
+		return "", err
+	}
+	return pr.Salt, nil
+}
+
+// ListProjects returns projects the principal is a member of.
+func (s *Service) ListProjects(ctx context.Context) ([]domain.Project, error) {
+	p := auth.From(ctx)
+	if p == nil {
+		return nil, auth.ErrUnauthenticated
+	}
+	ids, err := s.memberProjects(ctx, p.Subject)
+	if err != nil {
+		return nil, err
+	}
+	out := []domain.Project{}
+	for _, id := range ids {
+		if pr, err := s.GetProject(ctx, id); err == nil {
+			out = append(out, pr)
+		}
+	}
+	return out, nil
+}
+
+// memberProjects uses a per-subject index kept in the global namespace.
+func (s *Service) memberProjects(ctx context.Context, subj string) ([]string, error) {
+	var idx struct {
+		Projects []string `json:"projects"`
+	}
+	err := s.Store.Get(ctx, "subject_index", storage.GlobalProject, subj, &idx)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, nil
+	}
+	return idx.Projects, err
+}
+
+func (s *Service) indexMember(ctx context.Context, subj, project string, add bool) error {
+	type idxT struct {
+		ID       string   `json:"id"`
+		Projects []string `json:"projects"`
+	}
+	var idx idxT
+	err := s.Store.Update(ctx, "subject_index", storage.GlobalProject, subj, &idx, func() error {
+		out := []string{}
+		for _, p := range idx.Projects {
+			if p != project {
+				out = append(out, p)
+			}
+		}
+		if add {
+			out = append(out, project)
+		}
+		idx.Projects = out
+		return nil
+	})
+	if errors.Is(err, storage.ErrNotFound) && add {
+		return s.Store.Put(ctx, "subject_index", storage.GlobalProject, subj, idxT{ID: subj, Projects: []string{project}})
+	}
+	return err
+}
+
+func (s *Service) AddMember(ctx context.Context, project, subj string, role domain.Role) error {
+	if _, err := s.authorize(ctx, project, auth.ProjectAdmin); err != nil {
+		return err
+	}
+	if !domain.ValidRole(role) || subj == "" {
+		return Invalid("invalid role or subject")
+	}
+	if role == domain.RoleOwner {
+		if r, _ := s.Authz.Role(ctx, auth.From(ctx), project); r != domain.RoleOwner {
+			return Denied("only an owner can grant owner")
+		}
+	}
+	if err := auth.AddMember(ctx, s.Store, project, subj, role); err != nil {
+		return err
+	}
+	_ = s.indexMember(ctx, subj, project, true)
+	s.audit(ctx, project, "member.add", subj, map[string]string{"role": string(role)})
+	return nil
+}
+
+func (s *Service) RemoveMember(ctx context.Context, project, subj string) error {
+	if _, err := s.authorize(ctx, project, auth.ProjectAdmin); err != nil {
+		return err
+	}
+	if err := auth.RemoveMember(ctx, s.Store, project, subj); err != nil {
+		return err
+	}
+	_ = s.indexMember(ctx, subj, project, false)
+	s.audit(ctx, project, "member.remove", subj, nil)
+	return nil
+}
+
+func (s *Service) ListMembers(ctx context.Context, project string) ([]domain.Membership, error) {
+	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+		return nil, err
+	}
+	var ms []domain.Membership
+	_, err := s.Store.List(ctx, storage.KMembership, project, storage.ListQuery{Limit: 1000}, &ms)
+	return ms, err
+}
+
+// DeleteProject removes metadata, ledger, and CAS references (retention/revoke, §17.3).
+func (s *Service) DeleteProject(ctx context.Context, project string) error {
+	if _, err := s.authorize(ctx, project, auth.ProjectAdmin); err != nil {
+		return err
+	}
+	var pr domain.Project
+	if err := s.Store.Get(ctx, storage.KProject, project, project, &pr); err != nil {
+		return err
+	}
+	if pr.Retention.LegalHold {
+		return Denied("project is under legal hold")
+	}
+	var arts []domain.Artifact
+	_, _ = s.Store.List(ctx, storage.KArtifact, project, storage.ListQuery{Limit: 100000}, &arts)
+	for _, a := range arts {
+		_ = s.CAS.Delete(ctx, a.Classification, a.Digest)
+	}
+	var ms []domain.Membership
+	_, _ = s.Store.List(ctx, storage.KMembership, project, storage.ListQuery{Limit: 10000}, &ms)
+	s.audit(ctx, project, "project.delete", project, nil)
+	if err := s.Store.DeleteProject(ctx, project); err != nil {
+		return err
+	}
+	for _, m := range ms {
+		_ = s.indexMember(ctx, m.Subject, project, false)
+	}
+	return nil
+}
+
+func (s *Service) Audit(ctx context.Context, project string, after int64, limit int) ([]domain.AuditEvent, error) {
+	if _, err := s.authorize(ctx, project, auth.AuditRead); err != nil {
+		return nil, err
+	}
+	return s.Store.ListAudit(ctx, project, after, limit)
+}
+
+// putArtifact stores bytes in CAS and records metadata (reference, size, hash, classification).
+func (s *Service) putArtifact(ctx context.Context, project, kind, class string, b []byte, ttl time.Duration) (domain.Artifact, error) {
+	d, err := s.CAS.Put(ctx, class, b)
+	if err != nil {
+		return domain.Artifact{}, err
+	}
+	a := domain.Artifact{ID: domain.NewID("art"), ProjectID: project, Digest: d, Classification: class, Bytes: len(b), Kind: kind, CreatedAt: s.Now(), ExpiresAt: s.Now().Add(ttl)}
+	return a, s.Store.Create(ctx, storage.KArtifact, project, a.ID, a)
+}
+
+func (s *Service) tempDir() (string, error) {
+	base := filepath.Join(s.Cfg.DataDir, "tmp")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(base, "job-")
+}

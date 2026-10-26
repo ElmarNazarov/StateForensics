@@ -1,0 +1,323 @@
+package service
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/stateforensics/stateforensics/internal/auth"
+	"github.com/stateforensics/stateforensics/internal/domain"
+	"github.com/stateforensics/stateforensics/internal/storage"
+)
+
+const BundleVersion = "1"
+
+// keys loads or creates the ed25519 bundle signing key (kept under DataDir/keys, mode 0600).
+func (s *Service) keys(ctx context.Context) (string, string, error) {
+	s.keyOnce.Do(func() {
+		if s.Cfg.SigningKey != "" {
+			var k struct {
+				PublicKey string `json:"public_key"`
+			}
+			s.keyErr = s.Engine.Call(ctx, "keygen", nil, &k) // validate engine availability
+			s.signingKey = s.Cfg.SigningKey
+			s.publicKey = os.Getenv("SF_BUNDLE_PUBLIC_KEY")
+			if s.publicKey == "" {
+				s.keyErr = errors.New("SF_BUNDLE_PUBLIC_KEY must accompany a configured signing key")
+			}
+			return
+		}
+		p := filepath.Join(s.Cfg.DataDir, "keys", "bundle-signing.json")
+		var k struct {
+			SigningKey string `json:"signing_key"`
+			PublicKey  string `json:"public_key"`
+		}
+		if b, err := os.ReadFile(p); err == nil {
+			if s.keyErr = json.Unmarshal(b, &k); s.keyErr == nil {
+				s.signingKey, s.publicKey = k.SigningKey, k.PublicKey
+			}
+			return
+		}
+		if s.keyErr = s.Engine.Call(ctx, "keygen", nil, &k); s.keyErr != nil {
+			return
+		}
+		_ = os.MkdirAll(filepath.Dir(p), 0o700)
+		b, _ := json.Marshal(k)
+		if s.keyErr = os.WriteFile(p, b, 0o600); s.keyErr == nil {
+			s.signingKey, s.publicKey = k.SigningKey, k.PublicKey
+		}
+	})
+	return s.signingKey, s.publicKey, s.keyErr
+}
+
+// PublicKey returns the bundle verification key (base64 ed25519).
+func (s *Service) PublicKey(ctx context.Context) (string, error) {
+	_, pk, err := s.keys(ctx)
+	return pk, err
+}
+
+func jsonl(items []json.RawMessage) string {
+	var b strings.Builder
+	for _, it := range items {
+		b.Write(it)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// stripRaw removes raw source keys from exported events (tokenized refs stay).
+func stripRaw(evs []json.RawMessage) []json.RawMessage {
+	out := make([]json.RawMessage, 0, len(evs))
+	for _, e := range evs {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(e, &m) != nil {
+			continue
+		}
+		delete(m, "source_key")
+		b, _ := json.Marshal(m)
+		out = append(out, b)
+	}
+	return out
+}
+
+type ExportRequest struct {
+	FindingID string `json:"finding_id,omitempty"`
+	PlanID    string `json:"plan_id,omitempty"`
+}
+
+// ExportBundle builds a signed Forensic Case Bundle (§8.6) with sanitized evidence only.
+func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRequest) (domain.Bundle, error) {
+	p, err := s.authorize(ctx, project, auth.BundleExport)
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	var plan *domain.RecoveryPlan
+	findingID := req.FindingID
+	if req.PlanID != "" {
+		var pl domain.RecoveryPlan
+		if err := s.Store.Get(ctx, storage.KPlan, project, req.PlanID, &pl); err != nil {
+			return domain.Bundle{}, err
+		}
+		plan, findingID = &pl, pl.FindingIDs[0]
+	}
+	if findingID == "" {
+		return domain.Bundle{}, Invalid("finding_id or plan_id required")
+	}
+	c, err := s.loadCase(ctx, project, findingID, "")
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	inv, err := s.LatestInvestigation(ctx, project, findingID)
+	if err != nil {
+		if inv, err = s.Investigate(ctx, project, findingID, InvestigateRequest{}); err != nil {
+			return domain.Bundle{}, err
+		}
+	}
+	events := stripRaw(c.Events)
+	replay := map[string]any{"rules": c.Doc.engineRules(), "cutoff": c.Rec.Cutoff, "completeness": c.Completeness, "parents": c.Parents, "gaps": c.Gaps,
+		"logical_id": c.Finding.LogicalID, "rule_id": c.Finding.RuleID, "signature": c.Finding.Signature}
+	files := []map[string]string{
+		{"path": "finding.json", "content": string(c.Finding.Finding), "classification": "sanitized"},
+		{"path": "events.jsonl", "content": jsonl(events), "classification": "sanitized"},
+		{"path": "views.jsonl", "content": jsonl(c.Views), "classification": "sanitized"},
+		{"path": "graph.json", "content": string(inv.Graph), "classification": "sanitized"},
+		{"path": "timeline.json", "content": string(inv.Timeline), "classification": "sanitized"},
+		{"path": "hypotheses.json", "content": string(inv.Hypotheses), "classification": "sanitized"},
+		{"path": "impact.json", "content": string(inv.Impact), "classification": "sanitized"},
+		{"path": "replay.json", "content": mustJSON(replay), "classification": "sanitized"},
+		{"path": "coverage.json", "content": mustJSON(map[string]any{"completeness": c.Completeness, "summary": c.Rec.Summary, "reconciliation": c.Rec.ID, "rule_hash": c.Rec.RuleHash, "crosswalk_revision": c.Rec.CrosswalkRevision}), "classification": "sanitized"},
+	}
+	if len(inv.RejectedAI) > 0 && string(inv.RejectedAI) != "null" {
+		files = append(files, map[string]string{"path": "ai-rejected.json", "content": string(inv.RejectedAI), "classification": "sanitized"})
+	}
+	scope := map[string]any{"project": project, "finding": findingID, "logical_id": c.Finding.LogicalID, "sources": c.Rec.Sources}
+	if plan != nil {
+		if !s.validApproval(ctx, project, *plan, "export") && !s.validApproval(ctx, project, *plan, "lab_rehearsal") {
+			return domain.Bundle{}, &Error{Code: CodeApprovalRequired, Status: 403, Message: "exporting a recovery plan requires an approval"}
+		}
+		trials, _ := s.ListTrials(ctx, project, plan.ID)
+		var vers []domain.VerificationResult
+		_ = listAll(ctx, s.Store, storage.KVerification, project, map[string]any{"plan_id": plan.ID}, &vers)
+		files = append(files,
+			map[string]string{"path": "plan.json", "content": mustJSON(plan), "classification": "sanitized"},
+			map[string]string{"path": "trials.json", "content": mustJSON(trials), "classification": "sanitized"},
+			map[string]string{"path": "verifications.json", "content": mustJSON(vers), "classification": "sanitized"},
+			map[string]string{"path": "LIMITATIONS.md", "content": "# Limitations\n\n" + liveWarning + "\n\nVerdict: " + plan.Verdict + "\n", "classification": "sanitized"})
+		scope["plan"] = plan.ID
+	}
+	sk, pk, err := s.keys(ctx)
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	var ver struct {
+		Version string `json:"version"`
+	}
+	_ = s.Engine.Call(ctx, "version", nil, &ver)
+	caseID := "case-" + hashJSON(scope)[7:23]
+	manifest := map[string]any{"bundle_version": BundleVersion, "case_id": caseID, "created_at": s.Now().Format(time.RFC3339), "scope": scope, "source_completeness": c.Completeness,
+		"versions": map[string]any{"engine": ver.Version, "rules_hash": c.Rec.RuleHash, "bundle_format": BundleVersion}, "files": []any{}, "inputs_digest": hashJSON(events),
+		"replay": map[string]any{"mode": "offline", "requires": "sf-engine (no network, no model)"}, "policy": map[string]any{"classification": "sanitized", "raw_keys": "excluded", "production_writes": "none"},
+		"signature": nil}
+	var z struct {
+		ZipB64 string `json:"zip_b64"`
+	}
+	if err := s.Engine.Call(ctx, "bundle_create", map[string]any{"manifest": manifest, "files": files, "signing_key": sk}, &z); err != nil {
+		return domain.Bundle{}, err
+	}
+	zb, err := base64.StdEncoding.DecodeString(z.ZipB64)
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	art, err := s.putArtifact(ctx, project, "bundle.zip", "bundles", zb, s.Cfg.BundleTTL)
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	b := domain.Bundle{ID: domain.NewID("bdl"), ProjectID: project, CaseID: caseID, ArtifactRef: art.Digest, Bytes: len(zb), Signer: pk, ReplayMode: "offline", CreatedBy: p.Subject,
+		CreatedAt: s.Now(), ExpiresAt: s.Now().Add(s.Cfg.BundleTTL)}
+	if plan != nil {
+		b.PlanID = plan.ID
+	}
+	if err := s.Store.Create(ctx, storage.KBundle, project, b.ID, b); err != nil {
+		return b, err
+	}
+	s.audit(ctx, project, "bundle.export", b.ID, map[string]any{"case": caseID, "digest": art.Digest, "bytes": len(zb)})
+	return b, nil
+}
+
+func mustJSON(v any) string {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	return string(b)
+}
+
+func (s *Service) GetBundle(ctx context.Context, project, id string) (domain.Bundle, error) {
+	if _, err := s.authorize(ctx, project, auth.EvidenceRead); err != nil {
+		return domain.Bundle{}, err
+	}
+	var b domain.Bundle
+	return b, s.Store.Get(ctx, storage.KBundle, project, id, &b)
+}
+
+func (s *Service) DownloadBundle(ctx context.Context, project, id string) ([]byte, domain.Bundle, error) {
+	if _, err := s.authorize(ctx, project, auth.BundleExport); err != nil {
+		return nil, domain.Bundle{}, err
+	}
+	var b domain.Bundle
+	if err := s.Store.Get(ctx, storage.KBundle, project, id, &b); err != nil {
+		return nil, b, err
+	}
+	if s.Now().After(b.ExpiresAt) {
+		return nil, b, NotFound()
+	}
+	z, err := s.CAS.Get(ctx, "bundles", b.ArtifactRef)
+	s.audit(ctx, project, "bundle.download", id, nil)
+	return z, b, err
+}
+
+type ReplayResult struct {
+	Valid              bool     `json:"valid"`
+	Signer             string   `json:"signer"`
+	Trusted            bool     `json:"trusted"`
+	CaseID             string   `json:"case_id"`
+	FindingReproduced  bool     `json:"finding_reproduced"`
+	ReproducedCategory string   `json:"reproduced_category"`
+	GraphDigestMatch   bool     `json:"graph_digest_match"`
+	Files              []string `json:"files"`
+	Notes              []string `json:"notes"`
+}
+
+// ReplayBundle verifies signature/hashes with bounded extraction and re-derives the finding
+// and the evidence graph offline from the bundle contents only (no network, no model).
+func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string, req, out any) error, zip []byte, trusted []string) (ReplayResult, error) {
+	var v struct {
+		Manifest struct {
+			CaseID string `json:"case_id"`
+		} `json:"manifest"`
+		Files  map[string]string `json:"files"`
+		Signer string            `json:"signer"`
+	}
+	res := ReplayResult{}
+	if err := call(ctx, "bundle_verify", map[string]any{"zip_b64": base64.StdEncoding.EncodeToString(zip), "trusted_keys": nonNilStr(trusted)}, &v); err != nil {
+		return res, Invalid("bundle rejected: %v", AsError(err).Message)
+	}
+	res.Valid, res.Signer, res.CaseID = true, v.Signer, v.Manifest.CaseID
+	res.Trusted = len(trusted) > 0
+	if !res.Trusted {
+		res.Notes = append(res.Notes, "signature is internally consistent but no trusted key was supplied")
+	}
+	for k := range v.Files {
+		res.Files = append(res.Files, k)
+	}
+	var rp struct {
+		Rules        json.RawMessage   `json:"rules"`
+		Cutoff       string            `json:"cutoff"`
+		Completeness json.RawMessage   `json:"completeness"`
+		Parents      map[string]string `json:"parents"`
+		Gaps         json.RawMessage   `json:"gaps"`
+		LogicalID    string            `json:"logical_id"`
+		RuleID       string            `json:"rule_id"`
+		Signature    string            `json:"signature"`
+	}
+	if err := json.Unmarshal([]byte(v.Files["replay.json"]), &rp); err != nil {
+		return res, Invalid("replay.json missing or invalid")
+	}
+	views := parseJSONL(v.Files["views.jsonl"])
+	var out struct {
+		Findings []finding `json:"findings"`
+	}
+	if err := call(ctx, "reconcile", map[string]any{"rules": rp.Rules, "cutoff": rp.Cutoff, "entities": views, "completeness": rp.Completeness, "include_matched": true}, &out); err != nil {
+		return res, err
+	}
+	for _, f := range out.Findings {
+		if f.LogicalID == rp.LogicalID && f.RuleID == rp.RuleID {
+			res.ReproducedCategory = f.Category
+			res.FindingReproduced = f.Signature == rp.Signature
+		}
+	}
+	var orig finding
+	_ = json.Unmarshal([]byte(v.Files["finding.json"]), &orig)
+	var g struct {
+		Graph struct {
+			Digest string `json:"digest"`
+		} `json:"graph"`
+	}
+	events := parseJSONL(v.Files["events.jsonl"])
+	if err := call(ctx, "graph", map[string]any{"events": events, "findings": []json.RawMessage{json.RawMessage(v.Files["finding.json"])}, "gaps": rp.Gaps, "parents": rp.Parents, "focus": []string{rp.LogicalID}}, &g); err != nil {
+		return res, err
+	}
+	var og struct {
+		Digest string `json:"digest"`
+	}
+	_ = json.Unmarshal([]byte(v.Files["graph.json"]), &og)
+	res.GraphDigestMatch = og.Digest != "" && og.Digest == g.Graph.Digest
+	if !res.FindingReproduced {
+		res.Notes = append(res.Notes, "finding signature not reproduced from bundle views")
+	}
+	return res, nil
+}
+
+func parseJSONL(s string) []json.RawMessage {
+	out := []json.RawMessage{}
+	for _, l := range strings.Split(s, "\n") {
+		if strings.TrimSpace(l) != "" {
+			out = append(out, json.RawMessage(l))
+		}
+	}
+	return out
+}
+
+// Replay is the authorized service wrapper; it trusts this deployment's key by default.
+func (s *Service) Replay(ctx context.Context, zip []byte, extraTrusted []string) (ReplayResult, error) {
+	if auth.From(ctx) == nil {
+		return ReplayResult{}, auth.ErrUnauthenticated
+	}
+	pk, err := s.PublicKey(ctx)
+	if err != nil {
+		return ReplayResult{}, err
+	}
+	return ReplayBundle(ctx, s.Engine.Call, zip, append([]string{pk}, extraTrusted...))
+}

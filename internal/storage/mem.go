@@ -639,7 +639,7 @@ func (s *FileStore) Restore(_ context.Context, r io.Reader) error {
 }
 
 func (s *FileStore) Ping(context.Context) error { return nil }
-func (s *FileStore) Close() error              { return nil }
+func (s *FileStore) Close() error               { return nil }
 
 // ensure slice pointer for List
 var _ = reflect.TypeOf

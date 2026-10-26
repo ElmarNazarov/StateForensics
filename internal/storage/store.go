@@ -53,17 +53,17 @@ const GlobalProject = "_global"
 
 type ListQuery struct {
 	// Equality filters on top-level JSON fields.
-	Where  map[string]any
-	After  string
-	Limit  int
-	Desc   bool
+	Where map[string]any
+	After string
+	Limit int
+	Desc  bool
 }
 
 type LedgerResult struct {
-	Inserted   []domain.LedgerEvent `json:"-"`
-	Duplicates int                  `json:"duplicates"`
-	Redelivered int                 `json:"redelivered"`
-	Conflicts  []domain.LedgerEvent `json:"conflicts"`
+	Inserted    []domain.LedgerEvent `json:"-"`
+	Duplicates  int                  `json:"duplicates"`
+	Redelivered int                  `json:"redelivered"`
+	Conflicts   []domain.LedgerEvent `json:"conflicts"`
 }
 
 type EventFilter struct {
