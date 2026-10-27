@@ -63,7 +63,7 @@ func TestSafeJoinRejectsTraversal(t *testing.T) {
 func TestCSVQuarantinesMalformedRows(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "a.csv", "id,amount\n1,10.00\n2,20.00,extra\n3,\"bad\"quote\n4,40.5\n")
-	c, err := Open(domain.SourceSpec{SourceID: "erp", Adapter: "csv-v1", Location: "a.csv", SchemaVersion: "1", Scope: domain.SourceScope{EntityType: "order"}}, Env{ImportRoot: dir, Now: fixedNow})
+	c, err := Open(domain.SourceSpec{SourceID: "erp", Adapter: "csv-v1", Location: "a.csv", SchemaVersion: "1", Scope: domain.SourceScope{EntityType: "order"}, Completeness: "declared-complete"}, Env{ImportRoot: dir, Now: fixedNow})
 	if err != nil {
 		t.Fatal(err)
 	}
