@@ -210,7 +210,10 @@ pub fn explain(finding: &Finding, g: &Graph, experiments: &[Experiment]) -> Vec<
             h.supporting_refs.push(format!("trial:{}", x.trial_id));
         }
     }
-    out.sort_by(|a, b| (a.evidence_class, a.missing_evidence.len(), &a.id).cmp(&(b.evidence_class, b.missing_evidence.len(), &b.id)));
+    // Within one evidence class, specific mechanisms outrank the generic fallbacks
+    // (timing-only, unknown cause, lateness, redelivery), which say what is *not* known.
+    let generic = |k: &str| matches!(k, "timing_only" | "unknown_cause" | "late_or_pending" | "redelivery");
+    out.sort_by(|a, b| (a.evidence_class, generic(&a.kind), a.missing_evidence.len(), &a.id).cmp(&(b.evidence_class, generic(&b.kind), b.missing_evidence.len(), &b.id)));
     out
 }
 

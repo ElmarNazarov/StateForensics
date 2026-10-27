@@ -89,7 +89,13 @@ func (c *fileConnector) ReadPage(_ context.Context, cursor map[string]string, li
 		limit = 5000
 	}
 	end := min(start+limit, len(c.rows))
-	pg := Page{Next: map[string]string{c.partition(): strconv.Itoa(end)}, Done: end >= len(c.rows), Completeness: "declared-complete", Method: "file-import",
+	// A file is a complete snapshot only when the source owner declares it so; otherwise its
+	// completeness is unknown and absence of a record never becomes a confirmed mismatch.
+	completeness := "unknown"
+	if c.spec.Completeness == "declared-complete" || c.spec.Completeness == "partial" {
+		completeness = c.spec.Completeness
+	}
+	pg := Page{Next: map[string]string{c.partition(): strconv.Itoa(end)}, Done: end >= len(c.rows), Completeness: completeness, Method: "file-import",
 		Boundary: map[string]string{"input_digest": c.digest, "rows": strconv.Itoa(len(c.rows))}}
 	now := c.env.Now()
 	for i := start; i < end; i++ {
