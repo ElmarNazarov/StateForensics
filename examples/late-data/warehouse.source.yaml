@@ -1,0 +1,10 @@
+sourceId: warehouse
+adapter: jsonl-v1
+location: wms.jsonl
+schemaVersion: wms-v1
+scope: {entityType: reservation}
+keys: {reservation: [external_order_id, line_no]}
+fields: {external_order_id: {type: id}, line_no: {type: id}, reserved_qty: {type: integer}}
+eventId: {field: event_id, causationField: causation_id}
+time: {observedZone: UTC, eventTimeField: ts, allowedLateSeconds: 120}
+completeness: declared-complete

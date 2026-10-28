@@ -1,0 +1,10 @@
+sourceId: erp
+adapter: jsonl-v1
+location: erp.jsonl
+schemaVersion: erp-v1
+scope: {entityType: order_line}
+keys: {order_line: [order_no, line]}
+fields: {order_no: {type: id}, line: {type: id}, qty: {type: integer}, status: {type: string}}
+eventId: {field: event_id}
+time: {observedZone: UTC, eventTimeField: ts}
+completeness: declared-complete

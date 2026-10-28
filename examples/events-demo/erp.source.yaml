@@ -1,0 +1,13 @@
+# ERP order lines captured by Debezium (PostgreSQL CDC). Fixture file stands in for Kafka;
+# for a live broker use location: kafka://broker:9092 and scope.topics. No consumer group
+# is used and no offsets are committed on the source.
+sourceId: erp
+adapter: debezium-postgres-v1
+location: erp-cdc.jsonl
+schemaVersion: erp-cdc-v1
+scope: {entityType: order_line, topics: [erp.public.order_lines]}
+keys: {order_line: [order_no, line]}
+fields: {order_no: {type: id}, line: {type: id}, qty: {type: integer}, status: {type: string}, change_id: {type: id}, updated_at: {type: string}}
+eventId: {field: change_id}
+time: {observedZone: UTC, eventTimeField: updated_at}
+completeness: snapshot-boundary

@@ -1,0 +1,20 @@
+{
+  "name": "onec-warehouse",
+  "entityTypes": {
+    "order_line": {
+      "key": ["order_no", "line"],
+      "sources": {
+        "onec": {"entityType": "order_line", "fieldMap": {"order_no": "Number", "line": "LineNumber", "quantity": "Количество", "posted": "Posted"}},
+        "warehouse": {"entityType": "reservation", "fieldMap": {"order_no": "external_order_id", "line": "line_no", "reserved": "reserved_qty"}}
+      }
+    }
+  },
+  "authorities": [
+    {"entityType": "order_line", "field": "quantity", "source": "onec", "version": 1, "lifecycle": {"field": "posted", "in": ["true"]}}
+  ],
+  "invariants": [
+    {"id": "warehouse-reserved-eq-posted-1c-qty", "version": 1, "entityType": "order_line", "status": "approved",
+     "statement": {"op": "eq", "args": [{"field": "reserved", "source": "warehouse"}, {"authority": "quantity"}]},
+     "lagSeconds": 300, "requires": ["onec", "warehouse"], "severity": "high"}
+  ]
+}

@@ -1,0 +1,3 @@
+{"topic":"wms.reservations","partition":0,"offset":0,"value":{"event_id":"res-1","external_order_id":"40001","line_no":"1","reserved_qty":"6","status":"RESERVED","causation_id":"chg-100","ts":"2026-12-19T08:00:05Z"}}
+{"topic":"wms.reservations","partition":0,"offset":1,"value":{"event_id":"res-2","external_order_id":"40002","line_no":"1","reserved_qty":"2","status":"RESERVED","causation_id":"chg-101","ts":"2026-12-19T08:00:06Z"}}
+{"topic":"wms.reservations","partition":0,"offset":2,"value":{"event_id":"res-3","external_order_id":"40002","line_no":"1","reserved_qty":"2","status":"FAILED","causation_id":"chg-102","ts":"2026-12-19T09:30:02Z"}}

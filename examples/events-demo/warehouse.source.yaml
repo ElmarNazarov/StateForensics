@@ -1,0 +1,11 @@
+# Warehouse reservation events (Kafka topic, fixture-backed). causation_id carries the ERP
+# change id the handler consumed, which gives explicit causation evidence.
+sourceId: warehouse
+adapter: kafka-v1
+location: wms-events.jsonl
+schemaVersion: wms-events-v1
+scope: {entityType: reservation, topics: [wms.reservations]}
+keys: {reservation: [external_order_id, line_no]}
+fields: {event_id: {type: id}, external_order_id: {type: id}, line_no: {type: id}, reserved_qty: {type: integer}, status: {type: string}, causation_id: {type: id}, ts: {type: string}}
+eventId: {field: event_id, causationField: causation_id}
+time: {observedZone: UTC, eventTimeField: ts}
