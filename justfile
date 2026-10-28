@@ -71,8 +71,9 @@ spec-release-check: spec-check spec-trace spec-contract-check
     python scripts/spec/release_check.py
 
 # --- Benchmark -------------------------------------------------------------------
-bench: engine
-    {{go_run}} go run ./benchmarks/cmd/sfbench -out benchmarks/results
+# Labelled suite: 80 public + 24 locked holdout cases (writes measured artifacts).
+bench split="all": engine
+    {{go_run}} go run ./benchmarks/sfbench -split {{split}} -out benchmarks/results
 
 # --- Everything --------------------------------------------------------------------
 test: spec-check spec-contract-check rust-test go-test py-test web-test
@@ -83,7 +84,3 @@ demo:
 # Service-level end-to-end tests (S1) against the containerized engine build.
 go-test-service: engine
     docker run --rm -v "{{justfile_directory()}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v sf-target:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src golang:1.27 go test ./internal/service/ ./internal/lab/
-
-# Labelled benchmark suite (writes benchmarks/results)
-bench split="all":
-    sh scripts/dev/go.sh 'go run ./benchmarks/sfbench -split {{split}}'
