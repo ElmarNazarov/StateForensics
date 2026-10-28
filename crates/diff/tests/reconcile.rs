@@ -157,6 +157,20 @@ fn authority_follows_lifecycle() {
     assert_eq!(posted.findings[0].authority_version, Some(2));
 }
 
+/// A record missing downstream is not a confirmed mismatch when no authority applies
+/// (e.g. the upstream document is still a draft): the expectation itself is undefined.
+#[test]
+fn missing_record_without_applicable_authority_is_unknown_rule() {
+    let mut rules = s1_rules();
+    rules.invariants[0].precondition = None;
+    let mut input = s1_input("2026-12-20T00:05:00Z", "8");
+    input.rules = rules;
+    input.entities[0].sources.get_mut("erp").unwrap().fields.insert("status".into(), Value::str("DRAFT"));
+    input.entities[0].sources.remove("warehouse");
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::UnknownRule, "{}", f.reason);
+}
+
 /// T-13: currency mismatch without approved rate → UNKNOWN_RULE, never a guessed conversion.
 #[test]
 fn unit_mismatch_without_rate_is_unknown() {
