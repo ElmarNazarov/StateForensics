@@ -217,6 +217,23 @@ fn present_val(ev: Ev) -> Result<Value, Unknown> {
     Ok(v)
 }
 
+/// Rule-level unknowns (no applicable authority, unit or type problems) mean the comparison
+/// itself is undefined; they take precedence over a missing observed record.
+fn rule_level(u: &Unknown) -> bool {
+    matches!(u, Unknown::NoAuthority { .. } | Unknown::UnitMismatch { .. } | Unknown::TypeError { .. })
+}
+
+/// Evaluate both operands of a binary comparison before reporting any unknown.
+fn operands(args: &[Expr], ctx: &Ctx) -> Result<(Value, Value), Unknown> {
+    let a = present_val(eval(arg(args, 0)?, ctx));
+    let b = present_val(eval(arg(args, 1)?, ctx));
+    match (a, b) {
+        (Ok(a), Ok(b)) => Ok((a, b)),
+        (Err(x), Err(y)) => Err(if rule_level(&y) && !rule_level(&x) { y } else { x }),
+        (Err(x), Ok(_)) | (Ok(_), Err(x)) => Err(x),
+    }
+}
+
 fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(String, String)]>, ctx: &Ctx) -> Ev {
     let res: Result<Ev, Unknown> = (|| match op {
         "and" | "or" => {
@@ -247,8 +264,7 @@ fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(St
             Ok(Ev::Bool(if op == "present" { p } else { !p }))
         }
         "eq" | "ne" | "lt" | "le" | "gt" | "ge" => {
-            let a = present_val(eval(arg(args, 0)?, ctx))?;
-            let b = present_val(eval(arg(args, 1)?, ctx))?;
+            let (a, b) = operands(args, ctx)?;
             let r = match op {
                 "eq" => eq_tol(&a, &b, ctx)?,
                 "ne" => !eq_tol(&a, &b, ctx)?,
@@ -265,8 +281,7 @@ fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(St
             Ok(Ev::Bool(r))
         }
         "within" => {
-            let a = present_val(eval(arg(args, 0)?, ctx))?;
-            let b = present_val(eval(arg(args, 1)?, ctx))?;
+            let (a, b) = operands(args, ctx)?;
             let t = present_val(eval(arg(args, 2)?, ctx))?;
             let (Some(x), Some(y), Some((tol, _))) = (a.as_decimal(), b.as_decimal(), t.as_decimal()) else {
                 return Err(Unknown::TypeError { detail: "within expects decimals".into() });
