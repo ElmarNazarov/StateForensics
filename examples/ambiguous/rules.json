@@ -1,0 +1,70 @@
+{
+  "name": "ambiguous",
+  "entityTypes": {
+    "order_line": {
+      "key": [
+        "order_no",
+        "line"
+      ],
+      "sources": {
+        "erp": {
+          "entityType": "order_line",
+          "fieldMap": {
+            "quantity": "qty"
+          }
+        },
+        "warehouse": {
+          "entityType": "reservation",
+          "fieldMap": {
+            "order_no": "external_order_id",
+            "line": "line_no",
+            "reserved": "reserved_qty"
+          },
+          "normalize": {
+            "order_no": "upper"
+          }
+        }
+      }
+    }
+  },
+  "authorities": [
+    {
+      "entityType": "order_line",
+      "field": "quantity",
+      "source": "erp",
+      "version": 1,
+      "lifecycle": {
+        "field": "status",
+        "in": [
+          "APPROVED"
+        ]
+      }
+    }
+  ],
+  "invariants": [
+    {
+      "id": "warehouse-reserved-eq-erp-qty",
+      "version": 1,
+      "entityType": "order_line",
+      "status": "approved",
+      "statement": {
+        "op": "eq",
+        "args": [
+          {
+            "field": "reserved",
+            "source": "warehouse"
+          },
+          {
+            "authority": "quantity"
+          }
+        ]
+      },
+      "lagSeconds": 120,
+      "requires": [
+        "erp",
+        "warehouse"
+      ],
+      "severity": "high"
+    }
+  ]
+}

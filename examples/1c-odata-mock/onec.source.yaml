@@ -1,0 +1,11 @@
+# 1C:Enterprise customer-order lines over the published OData v3 interface (read-only GET).
+# Keys are the document number + line; the 1C field "Количество" maps to the quantity.
+sourceId: onec
+adapter: odata-v3
+location: http://127.0.0.1:8098/odata/standard.odata
+schemaVersion: onec-orders-v1
+scope: {entityType: order_line, entitySets: ["Document_ЗаказКлиента_Товары"]}
+keys: {order_line: [Number, LineNumber]}
+fields: {Ref_Key: {type: id}, Number: {type: id}, LineNumber: {type: id}, "Количество": {type: integer}, Posted: {type: string}, Date: {type: string}}
+time: {observedZone: Europe/Moscow, eventTimeField: Date}
+completeness: declared-complete
