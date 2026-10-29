@@ -1,0 +1,234 @@
+"""Generate api/openapi.yaml from the route table below.
+
+The route table is the reviewed contract; `internal/api/routes_test.go` fails when the
+router and this document drift. Run: python scripts/spec/gen_openapi.py
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import re
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+# method, path, tag, summary, request schema (or None), success status, response schema,
+# flags: J = creates a job and honours Idempotency-Key, A = global admin, S = SSE, Z = zip,
+# W = webhook (HMAC signature, no bearer)
+ROUTES = [
+    ("get", "/v1/capabilities", "meta", "Adapters, lab profiles, AI providers and limits of this deployment", None, 200, "Object", ""),
+    ("get", "/v1/whoami", "meta", "The authenticated principal", None, 200, "Principal", ""),
+    ("post", "/v1/tokens", "auth", "Issue an API token (shown once; scopes cannot exceed the caller's)", "TokenRequest", 201, "TokenIssued", ""),
+    ("get", "/v1/jobs/{job}", "jobs", "Job state, attempts, result and error code", None, 200, "Job", ""),
+    ("post", "/v1/jobs/{job}/cancel", "jobs", "Cancel a queued or running job (idempotent)", None, 200, "Job", ""),
+    ("get", "/v1/jobs/{job}/events", "jobs", "Ordered job events as Server-Sent Events; resumes after Last-Event-ID", None, 200, None, "S"),
+    ("post", "/v1/bundles/replay", "bundles", "Verify and replay an uploaded case bundle (zip body); optional trusted_key query", "Zip", 200, "ReplayResult", ""),
+    ("get", "/v1/plugins", "plugins", "List registered plugin manifests", None, 200, "Page", ""),
+    ("post", "/v1/plugins", "plugins", "Register a signed plugin manifest (digest, SPDX licence, capabilities)", "Object", 201, "Object", "A"),
+    ("post", "/v1/plugins/{plugin}/approve", "plugins", "Approve a plugin after conformance tests", "Object", 200, "Object", "A"),
+    ("get", "/v1/ops/connector-health", "ops", "Source state, completeness and last error across projects", None, 200, "Page", "A"),
+    ("get", "/v1/ops/worker-pools", "ops", "Queue depth by job state", None, 200, "Object", "A"),
+    ("post", "/v1/ops/purge", "ops", "Apply retention (quarantine, artifacts, events) now", None, 200, "Object", "A"),
+    ("get", "/v1/ops/backup", "ops", "Stream a metadata backup", None, 200, "Object", "A"),
+    ("post", "/v1/ops/restore", "ops", "Restore metadata from a backup", "Object", 200, "Object", "A"),
+    ("get", "/v1/ops/doctor", "ops", "Engine, storage, CAS, lab and runtime checks", None, 200, "Object", "A"),
+    ("post", "/v1/projects", "projects", "Create a project (caller becomes owner)", "ProjectCreate", 201, "Project", ""),
+    ("get", "/v1/projects", "projects", "Projects the caller is a member of", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}", "projects", "Get a project", None, 200, "Project", ""),
+    ("delete", "/v1/projects/{project}", "projects", "Delete a project and its artifacts (refused under legal hold)", None, 200, "Object", ""),
+    ("put", "/v1/projects/{project}/ai", "projects", "Enable or disable AI assistance (off by default)", "AISetting", 200, "Project", ""),
+    ("get", "/v1/projects/{project}/members", "projects", "List members and roles", None, 200, "Page", ""),
+    ("post", "/v1/projects/{project}/members", "projects", "Add a member with a role", "Member", 201, "Member", ""),
+    ("delete", "/v1/projects/{project}/members/{subject}", "projects", "Remove a member", None, 200, "Object", ""),
+    ("get", "/v1/projects/{project}/audit", "projects", "Hash-chained audit trail (paged by ?after=seq)", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/jobs", "jobs", "Jobs of the project", None, 200, "Page", ""),
+    ("post", "/v1/projects/{project}/sources", "sources", "Register a source from SourceSpec v1 (read-only scopes only)", "SourceSpec", 201, "Source", ""),
+    ("get", "/v1/projects/{project}/sources", "sources", "List sources", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/sources/{source}", "sources", "Get a source", None, 200, "Source", ""),
+    ("post", "/v1/projects/{project}/sources/{source}/validate", "sources", "Discover schema, sample and PII preview read-only", None, 200, "Object", ""),
+    ("post", "/v1/projects/{project}/sources/{source}/approve", "sources", "Record source-owner approval of the declared read scopes", None, 200, "Source", ""),
+    ("post", "/v1/projects/{project}/sources/{source}/revoke", "sources", "Revoke a source (stops ingestion)", None, 200, "Source", ""),
+    ("post", "/v1/projects/{project}/sources/{source}/snapshot", "sources", "Pull a snapshot / next stream pages", "SnapshotRequest", 202, "Job", "J"),
+    ("post", "/v1/projects/{project}/sources/{source}/stream/{action}", "sources", "Start, pause or stop streaming (action: start|pause|stop)", None, 200, "Source", ""),
+    ("get", "/v1/projects/{project}/sources/{source}/checkpoints", "sources", "Committed checkpoints", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/sources/{source}/gaps", "sources", "Gaps of one source", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/sources/{source}/quarantine", "sources", "Quarantined records (sanitized)", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/sources/{source}/batches", "sources", "Ingest batches", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/gaps", "sources", "Gaps across sources", None, 200, "Page", ""),
+    ("post", "/v1/projects/{project}/gaps/{gap}/resolve", "sources", "Resolve a gap with a note (after re-read)", "Note", 200, "Object", ""),
+    ("post", "/v1/projects/{project}/rulesets", "rules", "Create a rule set version (draft; validated by the engine)", "RuleDoc", 201, "RuleSet", ""),
+    ("get", "/v1/projects/{project}/rulesets", "rules", "List rule set versions", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/rulesets/{ruleset}", "rules", "Get a rule set version", None, 200, "RuleSet", ""),
+    ("post", "/v1/projects/{project}/rulesets/{ruleset}/approve", "rules", "Approve a rule set (reviewer must differ from author)", None, 200, "RuleSet", ""),
+    ("get", "/v1/projects/{project}/crosswalk", "identity", "Latest identity crosswalk revision", None, 200, "Object", ""),
+    ("post", "/v1/projects/{project}/crosswalk", "identity", "Add a crosswalk revision", "Crosswalk", 201, "Object", ""),
+    ("get", "/v1/projects/{project}/match-candidates", "identity", "Match candidates awaiting review (?decision=)", None, 200, "Page", ""),
+    ("post", "/v1/projects/{project}/match-candidates/{candidate}/review", "identity", "Accept or reject a match candidate", "Decision", 200, "Object", ""),
+    ("post", "/v1/projects/{project}/reconciliations", "reconciliation", "Start a read-only reconciliation", "ReconcileRequest", 202, "Job", "J"),
+    ("get", "/v1/projects/{project}/reconciliations", "reconciliation", "List reconciliations", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/reconciliations/{rec}", "reconciliation", "Reconciliation state and summary", None, 200, "Object", ""),
+    ("get", "/v1/projects/{project}/reconciliations/{rec}/findings", "reconciliation", "Findings of a reconciliation (filters: category, rule_id, cursor, limit)", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/reconciliations/{rec}/coverage", "reconciliation", "Coverage and source completeness", None, 200, "Object", ""),
+    ("get", "/v1/projects/{project}/reconciliations/{rec}/events", "reconciliation", "Progress events (SSE)", None, 200, None, "S"),
+    ("post", "/v1/projects/{project}/reconciliations/{rec}/cancel", "reconciliation", "Cancel the reconciliation job", None, 200, "Job", ""),
+    ("get", "/v1/projects/{project}/findings", "findings", "Findings (filters: category, rule_id, reconciliation_id, include_superseded, cursor, limit)", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/findings/{finding}", "findings", "A finding with evidence references", None, 200, "Finding", ""),
+    ("get", "/v1/projects/{project}/findings/{finding}/timeline", "findings", "Partial-order timeline of the latest investigation", None, 200, "Object", ""),
+    ("get", "/v1/projects/{project}/findings/{finding}/graph", "findings", "Evidence graph of the latest investigation", None, 200, "Object", ""),
+    ("get", "/v1/projects/{project}/findings/{finding}/hypotheses", "findings", "Evidence-classed hypotheses, rejected AI proposals and impact", None, 200, "Object", ""),
+    ("post", "/v1/projects/{project}/findings/{finding}/investigate", "findings", "Build graph, timeline and hypotheses (AI only if enabled)", "InvestigateRequest", 201, "Object", ""),
+    ("post", "/v1/projects/{project}/findings/{finding}/review", "findings", "Record a disposition", "Disposition", 200, "Finding", ""),
+    ("post", "/v1/projects/{project}/findings/{finding}/recovery-plans", "recovery", "Synthesize typed recovery candidates and run the model (at most MODEL_ONLY)", None, 201, "RecoveryPlan", ""),
+    ("post", "/v1/projects/{project}/findings/{finding}/export", "bundles", "Export a signed case bundle for a finding", None, 201, "Bundle", ""),
+    ("get", "/v1/projects/{project}/recovery-plans", "recovery", "List recovery plans", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/recovery-plans/{plan}", "recovery", "Get a recovery plan", None, 200, "RecoveryPlan", ""),
+    ("post", "/v1/projects/{project}/recovery-plans/{plan}/approvals", "recovery", "Reviewer decision for lab rehearsal or export (scoped, expiring, bound to input hash)", "Approval", 201, "Object", ""),
+    ("post", "/v1/projects/{project}/recovery-plans/{plan}/lab-rehearse", "recovery", "Rehearse the approved plan in the isolated lab", "RehearseRequest", 202, "Job", "J"),
+    ("get", "/v1/projects/{project}/recovery-plans/{plan}/trials", "recovery", "Model and lab trials with checks", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/recovery-plans/{plan}/effects", "recovery", "Mocked/lab effects recorded per trial", None, 200, "Page", ""),
+    ("post", "/v1/projects/{project}/recovery-plans/{plan}/export", "bundles", "Export a signed case bundle including plan, trials and limitations", None, 201, "Bundle", ""),
+    ("post", "/v1/projects/{project}/recovery-plans/{plan}/verify-current-state", "recovery", "Read-only re-reconciliation: RESOLVED, STILL_MISMATCHED or INCONCLUSIVE", None, 200, "Object", ""),
+    ("get", "/v1/projects/{project}/bundles/{bundle}", "bundles", "Bundle metadata", None, 200, "Bundle", ""),
+    ("get", "/v1/projects/{project}/bundles/{bundle}/download", "bundles", "Download the bundle zip", None, 200, None, "Z"),
+    ("post", "/v1/projects/{project}/bundles/{bundle}/replay", "bundles", "Replay a stored bundle", None, 200, "ReplayResult", ""),
+    ("post", "/v1/projects/{project}/schedules", "schedules", "Create a budgeted schedule (inactive until approved)", "ScheduleRequest", 201, "Object", ""),
+    ("get", "/v1/projects/{project}/schedules", "schedules", "List schedules", None, 200, "Page", ""),
+    ("post", "/v1/projects/{project}/schedules/{schedule}/approve", "schedules", "Approve and sign a schedule", None, 200, "Object", ""),
+    ("post", "/v1/projects/{project}/schedules/{schedule}/revoke", "schedules", "Revoke a schedule", None, 200, "Object", ""),
+    ("post", "/v1/webhooks/{project}/{source}", "sources", "Signed push receiver (X-SF-Signature: t=<unix>,v1=<hmac>; replay-protected)", "Object", 202, "Object", "W"),
+]
+
+OBJ = {"type": "object", "additionalProperties": True}
+SCHEMAS = {
+    "Object": OBJ,
+    "Problem": {"type": "object", "required": ["type", "title", "status", "code", "request_id"], "properties": {
+        "type": {"type": "string", "format": "uri"}, "title": {"type": "string"}, "status": {"type": "integer"},
+        "code": {"type": "string", "enum": ["INVALID_INPUT", "POLICY_DENIED", "APPROVAL_REQUIRED", "CONFLICT", "RESOURCE_LIMIT", "UNSUPPORTED",
+                                              "INCONCLUSIVE", "INTERNAL_ERROR", "NOT_FOUND", "UNAUTHENTICATED"]},
+        "detail": {"type": "string"}, "request_id": {"type": "string"}, "fields": {"type": "object", "additionalProperties": {"type": "string"}}}},
+    "Page": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": OBJ}, "next": {"type": "string"}}},
+    "Principal": {"type": "object", "properties": {"subject": {"type": "string"}, "kind": {"type": "string"}, "admin": {"type": "boolean"}, "scopes": {"type": "array", "items": {"type": "string"}}}},
+    "TokenRequest": {"type": "object", "properties": {"subject": {"type": "string"}, "scopes": {"type": "array", "items": {"type": "string",
+        "enum": ["read", "write", "ingest", "reconcile", "lab", "export", "admin"]}}, "projects": {"type": "array", "items": {"type": "string"}},
+        "ttl_hours": {"type": "integer", "maximum": 2160}}},
+    "TokenIssued": {"type": "object", "properties": {"token": {"type": "string"}, "id": {"type": "string"}, "expires_at": {"type": "string", "format": "date-time"}}},
+    "Job": {"type": "object", "properties": {"id": {"type": "string"}, "project_id": {"type": "string"}, "kind": {"type": "string", "enum": ["ingest", "reconcile", "rehearse"]},
+        "state": {"type": "string", "enum": ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED"]}, "attempts": {"type": "integer"},
+        "result": OBJ, "error": {"type": "string"}, "error_code": {"type": "string"}}},
+    "ProjectCreate": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "maxLength": 120}, "retention": OBJ}},
+    "Project": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "ai_enabled": {"type": "boolean"}, "created_at": {"type": "string", "format": "date-time"}}},
+    "AISetting": {"type": "object", "required": ["enabled"], "properties": {"enabled": {"type": "boolean"}, "provider": {"type": "string", "enum": ["off", "local", "openai", "anthropic"]}}},
+    "Member": {"type": "object", "required": ["subject", "role"], "properties": {"subject": {"type": "string"}, "role": {"type": "string",
+        "enum": ["owner", "admin", "reviewer", "developer", "operator", "auditor", "service"]}}},
+    "SourceSpec": {"$ref": "../schemas/source/source-spec.v1.schema.json"},
+    "Source": OBJ,
+    "SnapshotRequest": {"type": "object", "properties": {"max_pages": {"type": "integer", "minimum": 0}}},
+    "Note": {"type": "object", "properties": {"note": {"type": "string"}}},
+    "RuleDoc": {"$ref": "../schemas/rule/rule-spec.v1.schema.json"},
+    "RuleSet": OBJ,
+    "Crosswalk": {"type": "object", "required": ["entries"], "properties": {"entries": {"type": "array", "items": {"$ref": "../schemas/crosswalk/crosswalk.v1.schema.json"}},
+        "replace": {"type": "boolean"}, "reason": {"type": "string"}}},
+    "Decision": {"type": "object", "required": ["decision"], "properties": {"decision": {"type": "string", "enum": ["accept", "reject"]}}},
+    "ReconcileRequest": {"type": "object", "required": ["ruleset_id"], "properties": {"ruleset_id": {"type": "string"}, "cutoff": {"type": "string", "format": "date-time"},
+        "schedule_id": {"type": "string"}, "parameters": OBJ}},
+    "Finding": {"$ref": "../schemas/finding/finding.v1.schema.json"},
+    "InvestigateRequest": {"type": "object", "properties": {"use_ai": {"type": "boolean", "default": False}}},
+    "Disposition": {"type": "object", "required": ["disposition"], "properties": {"disposition": {"type": "string"}}},
+    "RecoveryPlan": {"$ref": "../schemas/plan/recovery-plan.v1.schema.json"},
+    "Approval": {"type": "object", "required": ["decision"], "properties": {"decision": {"type": "string", "enum": ["approve", "reject"]},
+        "scope": {"type": "string", "enum": ["lab_rehearsal", "export"], "default": "lab_rehearsal"}, "comment": {"type": "string"}}},
+    "RehearseRequest": {"type": "object", "properties": {"profile": {"type": "string", "default": "compose-demo@1"}, "seed": {"type": "integer"}}},
+    "Bundle": OBJ,
+    "ReplayResult": {"type": "object", "properties": {"case_id": {"type": "string"}, "valid": {"type": "boolean"}, "trusted": {"type": "boolean"},
+        "finding_reproduced": {"type": "boolean"}, "graph_digest_match": {"type": "boolean"}, "notes": {"type": "array", "items": {"type": "string"}}}},
+    "ScheduleRequest": {"type": "object", "required": ["ruleset_id"], "properties": {"ruleset_id": {"type": "string"}, "interval_seconds": {"type": "integer", "minimum": 300},
+        "budget_runs": {"type": "integer", "minimum": 1}}},
+    "Zip": {"type": "string", "format": "binary"},
+}
+
+
+def ref(name: str) -> dict:
+    return {"$ref": f"#/components/schemas/{name}"}
+
+
+def problem(desc: str) -> dict:
+    return {"description": desc, "content": {"application/problem+json": {"schema": ref("Problem")}}}
+
+
+def build() -> dict:
+    paths: dict[str, dict] = {}
+    for method, path, tag, summary, req, status, resp, flags in ROUTES:
+        op: dict = {"tags": [tag], "summary": summary, "operationId": re.sub(r"[^a-zA-Z0-9]+", "_", f"{method}{path}").strip("_")}
+        params = [{"name": p, "in": "path", "required": True, "schema": {"type": "string"}} for p in re.findall(r"{(\w+)}", path)]
+        if "J" in flags:
+            params.append({"name": "Idempotency-Key", "in": "header", "required": False, "schema": {"type": "string", "maxLength": 200},
+                           "description": "Same key + same input returns the same job; same key + different input is 409 CONFLICT"})
+        if "S" in flags:
+            params.append({"name": "Last-Event-ID", "in": "header", "required": False, "schema": {"type": "string"}})
+        if "W" in flags:
+            params += [{"name": "X-SF-Signature", "in": "header", "required": True, "schema": {"type": "string"}},
+                       {"name": "X-SF-Nonce", "in": "header", "required": False, "schema": {"type": "string"}}]
+            op["security"] = []
+        if params:
+            op["parameters"] = params
+        if req:
+            ct = "application/zip" if req == "Zip" else "application/json"
+            op["requestBody"] = {"required": req not in ("Object",), "content": {ct: {"schema": ref(req)}}}
+        if "S" in flags:
+            ok = {"description": "event stream", "content": {"text/event-stream": {"schema": {"type": "string"}}}}
+        elif "Z" in flags:
+            ok = {"description": "signed bundle", "content": {"application/zip": {"schema": ref("Zip")}}}
+        else:
+            ok = {"description": "OK", "content": {"application/json": {"schema": ref(resp)}}}
+        op["responses"] = {str(status): ok, "400": problem("invalid input"), "401": problem("unauthenticated"),
+                           "403": problem("policy denied" + (" (global admin required)" if "A" in flags else "")),
+                           "404": problem("not found or not visible to the caller"), "409": problem("conflict / approval required / stale")}
+        paths.setdefault(path, {})[method] = op
+    return {
+        "openapi": "3.1.0",
+        "info": {"title": "StateForensics API", "version": "1.0.0",
+                 "description": "Read-only cross-system state forensics. There is intentionally no endpoint that executes "
+                                "a recovery against a live system: plans are rehearsed only in an isolated lab.",
+                 "license": {"name": "Apache-2.0", "identifier": "Apache-2.0"}},
+        "servers": [{"url": "http://127.0.0.1:8080"}],
+        "security": [{"bearer": []}],
+        "tags": [{"name": t} for t in dict.fromkeys(r[2] for r in ROUTES)],
+        "paths": paths,
+        "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer", "description": "sf_ API token or OIDC access token"}},
+                       "schemas": SCHEMAS},
+    }
+
+
+def to_yaml(v, indent: int = 0) -> str:
+    """Minimal deterministic YAML emitter (JSON-compatible scalars)."""
+    pad = "  " * indent
+    if isinstance(v, dict):
+        if not v:
+            return "{}"
+        lines = []
+        for k, x in v.items():
+            key = json.dumps(k) if re.search(r"[^A-Za-z0-9_$.-]", k) or k[:1].isdigit() else k
+            if isinstance(x, (dict, list)) and x:
+                lines.append(f"{pad}{key}:\n{to_yaml(x, indent + 1)}")
+            else:
+                lines.append(f"{pad}{key}: {to_yaml(x, 0)}")
+        return "\n".join(lines)
+    if isinstance(v, list):
+        if not v:
+            return "[]"
+        out = []
+        for x in v:
+            if isinstance(x, (dict, list)) and x:
+                inner = to_yaml(x, indent + 1).lstrip()
+                out.append(f"{pad}- {inner}")
+            else:
+                out.append(f"{pad}- {to_yaml(x, 0)}")
+        return "\n".join(out)
+    return json.dumps(v, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    doc = build()
+    (ROOT / "api" / "openapi.yaml").write_text("# Generated by scripts/spec/gen_openapi.py — edit the route table there.\n" + to_yaml(doc) + "\n",
+                                               encoding="utf-8", newline="\n")
+    print(f"api/openapi.yaml: {sum(len(v) for v in doc['paths'].values())} operations")
