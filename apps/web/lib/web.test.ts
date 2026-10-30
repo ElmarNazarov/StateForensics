@@ -1,0 +1,62 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { en, ru } from "./dict.ts";
+import { CATEGORIES, meta, typedValue, short } from "./status.ts";
+import { layout, edgeStrength } from "./timeline.ts";
+
+test("Russian dictionary has exactly the English keys, none empty", () => {
+  assert.deepEqual(Object.keys(ru).sort(), Object.keys(en).sort());
+  for (const [k, v] of Object.entries(ru)) assert.ok(v.trim().length > 0, k);
+});
+
+test("only CONFIRMED_MISMATCH and MATCHED are verdicts; every status has a non-colour glyph", () => {
+  const verdicts = Object.entries(CATEGORIES).filter(([, m]) => m.verdict).map(([k]) => k).sort();
+  assert.deepEqual(verdicts, ["CONFIRMED_MISMATCH", "MATCHED"]);
+  const glyphs = Object.values(CATEGORIES).map((m) => m.glyph);
+  assert.equal(new Set(glyphs).size, glyphs.length, "glyphs distinguish categories without colour");
+  assert.equal(meta("category", "SOMETHING_NEW").verdict, false, "unknown values are never verdicts");
+});
+
+test("typed values", () => {
+  assert.equal(typedValue({ t: "dec", v: "9" }), "9");
+  assert.equal(typedValue({ t: "dec", v: "19.5", u: "EUR" }), "19.5 EUR");
+  assert.equal(typedValue({ t: "absent" }), "absent");
+  assert.equal(short("sha256:0123456789abcdef0123"), "0123456789ab…");
+});
+
+// Shapes captured from the events-demo example through the real API.
+const timeline = [
+  { node: "ev:erp:chg-101", source: "erp", layer: 1, kind: "event" },
+  { node: "ev:erp:chg-102", source: "erp", layer: 2, kind: "event" },
+  { node: "ev:warehouse:res-2", source: "warehouse", layer: 2, kind: "event" },
+  { node: "ev:warehouse:res-3", source: "warehouse", layer: 3, kind: "event" },
+];
+const graph = {
+  nodes: [{ id: "miss:warehouse:1", kind: "missing_event", source: "warehouse", label: "expected reservation" }],
+  edges: [
+    { src: "ev:erp:chg-101", dst: "ev:erp:chg-102", edge_kind: "offset_contiguous", confidence: "observed" },
+    { src: "ev:erp:chg-101", dst: "ev:warehouse:res-2", edge_kind: "explicit_causation", confidence: "observed" },
+    { src: "ev:erp:chg-101", dst: "ev:warehouse:res-2", edge_kind: "observed_precedes", confidence: "inferred" },
+    { src: "ev:erp:chg-102", dst: "ev:warehouse:res-3", edge_kind: "observed_precedes", confidence: "inferred" },
+    { src: "ent:x", dst: "ev:erp:chg-101", edge_kind: "identity", confidence: "observed" },
+  ],
+};
+
+test("layout keeps the strongest edge per pair and never downgrades causation to 'before'", () => {
+  const l = layout(timeline, graph);
+  assert.deepEqual(l.lanes.map((x) => x.source), ["erp", "warehouse"]);
+  const pair = l.edges.filter((e) => e.src === "ev:erp:chg-101" && e.dst === "ev:warehouse:res-2");
+  assert.equal(pair.length, 1);
+  assert.equal(pair[0].strength, "causal");
+  assert.equal(l.edges.find((e) => e.dst === "ev:warehouse:res-3")?.strength, "temporal");
+  assert.ok(!l.edges.some((e) => e.kind === "identity"), "edges to non-timeline nodes are dropped");
+});
+
+test("missing events become hollow nodes after the last observed layer", () => {
+  const l = layout(timeline, graph);
+  const m = l.nodes.find((n) => n.node === "miss:warehouse:1");
+  assert.ok(m?.missing);
+  const maxObserved = Math.max(...l.nodes.filter((n) => !n.missing).map((n) => n.x));
+  assert.ok(m!.x > maxObserved);
+  assert.equal(edgeStrength("identity"), null);
+});

@@ -1,0 +1,26 @@
+{
+  "name": "@stateforensics/web",
+  "version": "0.9.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "lint": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test lib/*.test.ts"
+  },
+  "dependencies": {
+    "@fontsource/golos-text": "5.3.1",
+    "@fontsource/jetbrains-mono": "5.3.1",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3"
+  }
+}
