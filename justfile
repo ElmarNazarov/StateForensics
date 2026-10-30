@@ -3,16 +3,17 @@ set shell := ["bash", "-cu"]
 set export
 
 MSYS_NO_PATHCONV := "1"
-root := justfile_directory()
+# Forward slashes so the bind mount survives bash on Windows as well as Linux/macOS.
+root := replace(justfile_directory(), "\\", "/")
 go_image := "golang:1.27"
 rust_image := "rust:1.100-trixie"
 py_image := "python:3.12-slim"
 node_image := "node:22-bookworm"
 
-go_run := "docker run --rm -v " + root + ":/src -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v sf-target:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src " + go_image
-rust_run := "docker run --rm -v " + root + ":/src -v sf-cargo:/usr/local/cargo/registry -v sf-target:/target -e CARGO_TARGET_DIR=/target -w /src " + rust_image
-py_run := "docker run --rm -v " + root + ":/src -v sf-pip:/root/.cache/pip -w /src " + py_image
-node_run := "docker run --rm -v " + root + ":/src -v sf-npm:/root/.npm -w /src " + node_image
+go_run := "docker run --rm -v '" + root + ":/src' -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v sf-target:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src " + go_image
+rust_run := "docker run --rm -v '" + root + ":/src' -v sf-cargo:/usr/local/cargo/registry -v sf-target:/target -e CARGO_TARGET_DIR=/target -w /src " + rust_image
+py_run := "docker run --rm -v '" + root + ":/src' -v sf-pip:/root/.cache/pip -w /src " + py_image
+node_run := "docker run --rm -v '" + root + ":/src' -v sf-npm:/root/.npm -w /src " + node_image
 
 default:
     @just --list
@@ -40,7 +41,7 @@ go-test-pg:
     docker rm -f sf-test-pg >/dev/null 2>&1 || true
     docker run -d --name sf-test-pg --network sf-test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=sf postgres:17-alpine >/dev/null
     sleep 6
-    docker run --rm --network sf-test -v {{root}}:/src -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -e SF_TEST_PG_DSN=postgres://postgres:test@sf-test-pg:5432/sf?sslmode=disable -w /src {{go_image}} go test -run PG ./internal/...
+    docker run --rm --network sf-test -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -e SF_TEST_PG_DSN=postgres://postgres:test@sf-test-pg:5432/sf?sslmode=disable -w /src {{go_image}} go test -run PG ./internal/...
     docker rm -f sf-test-pg >/dev/null
 
 go-vet:
@@ -58,17 +59,20 @@ web-test:
     {{node_run}} sh -c "cd sdk/typescript && npm ci --no-audit --no-fund && npm test && cd ../../apps/web && npm ci --no-audit --no-fund && npm run lint && npm test && npm run build"
 
 # --- Spec-driven development gates (§16.4) ---------------------------------------
+spec_run := "docker run --rm -v '" + root + ":/src' -v sf-pip:/root/.cache/pip -w /src " + py_image + " sh scripts/spec/run.sh"
+
 spec-check:
-    python scripts/spec/check.py
+    {{spec_run}} check.py
 
 spec-trace:
-    python scripts/spec/trace.py
+    {{spec_run}} trace.py
 
 spec-contract-check:
-    python scripts/spec/contracts.py
+    {{spec_run}} contracts.py
 
+# Expected to fail until every requirement is independently accepted (SD-09).
 spec-release-check: spec-check spec-trace spec-contract-check
-    python scripts/spec/release_check.py
+    {{spec_run}} release_check.py
 
 # --- Benchmark -------------------------------------------------------------------
 # Labelled suite: 80 public + 24 locked holdout cases (writes measured artifacts).
@@ -83,4 +87,4 @@ demo:
 
 # Service-level end-to-end tests (S1) against the containerized engine build.
 go-test-service: engine
-    docker run --rm -v "{{justfile_directory()}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v sf-target:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src golang:1.27 go test ./internal/service/ ./internal/lab/
+    docker run --rm -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v sf-target:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src golang:1.27 go test ./internal/service/ ./internal/lab/
