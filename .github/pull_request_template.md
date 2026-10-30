@@ -1,0 +1,27 @@
+## Requirement IDs
+
+<!-- SF-FR/NFR/T and SD IDs this change implements or affects; link specs/NNN-*/ -->
+
+## Spec and tasks
+
+- Feature folder:
+- Tasks closed:
+
+## Tests
+
+- [ ] Failing test added before the fix / behaviour change (SD-05)
+- [ ] `just test` passes
+- [ ] `just spec-check` and `just spec-contract-check` pass
+
+## Contract diff
+
+<!-- schemas/, api/openapi.yaml, engine protocol, CLI exit codes, MCP tools -->
+
+## Security impact
+
+- [ ] No path writes to a production source, publishes to a live topic or runs free-form SQL/commands
+- [ ] No secrets, credentials or real customer data in fixtures, logs or prompts
+
+## Measured evidence
+
+<!-- Mark measured vs planned. Link artifacts in benchmarks/ or tests/. -->
