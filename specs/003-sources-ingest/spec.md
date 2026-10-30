@@ -1,0 +1,40 @@
+# 003 Read-only sources and ingestion ledger
+
+Status: see `docs/specifications/traceability.yaml`.
+
+## Scope
+
+SourceSpec v1, read-only adapters (files, SQL, REST/OData, Debezium, Kafka, RabbitMQ mirror, webhooks, OTLP), checkpoints, gaps and quarantine.
+
+## Requirements
+
+- **SF-FR-02** — Source registry  
+  Acceptance: source_id, capability, schema version, scope, cursor, field classifications, test adapter version
+- **SF-FR-03** — Batch import  
+  Acceptance: CSV/XLSX/JSON rows safely parsed, invalid quarantined, hash+counts, source unchanged
+- **SF-FR-04** — SQL snapshot  
+  Acceptance: approved read-only transaction/snapshot boundaries, schema/profile preserved
+- **SF-FR-05** — REST/OData import  
+  Acceptance: scoped pagination, retry/idempotence, version mapping, incremental tokens and failures
+- **SF-FR-06** — CDC ingestion  
+  Acceptance: Debezium events offsets/tx metadata stored; snapshot and streaming boundary explicit
+- **SF-FR-07** — Kafka/RabbitMQ/webhook evidence  
+  Acceptance: approved independent reader/fixture, event keys and partial order, signed webhook/malformed deny
+- **SF-FR-09** — Dedup and replay offsets  
+  Acceptance: logical exact event ID and source partition offset, retain conflicts, stale/gap detection
+- **SF-FR-10** — Schema history  
+  Acceptance: version store/compat rules, unknown payload quarantined, no silent reinterpretation
+- **SF-NFR-09** — Source lag/gap detects and quarantine; no false missing based on incomplete feed
+- **SF-NFR-10** — At-least-once with idempotent per-source event handling; same offset/fingerprint conflict quarantined
+- **SF-T-02** — unsupported connector source scope rejected, credential never in evidence (FR02)
+- **SF-T-03** — malformed CSV/JSON/XLSX/zip and formula export safe, quarantine verified (FR03)
+- **SF-T-04** — approved SQL snapshot consistent boundary, original never changed (FR04)
+- **SF-T-05** — OData pagination/token retry, missing page explicit gap, read only (FR05)
+- **SF-T-06** — Debezium snapshot→stream boundary, restart duplicate event dedup (FR06/09)
+- **SF-T-07** — Kafka/Rabbit approved reader and signed webhook no business ack/mutation (FR07)
+- **SF-T-09** — same offset different digest conflicting input quarantines (FR09)
+- **SF-T-10** — unknown schema version blocks comparison (FR10)
+
+## Out of scope
+
+- Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
