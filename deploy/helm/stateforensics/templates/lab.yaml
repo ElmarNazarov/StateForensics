@@ -1,0 +1,52 @@
+{{- if .Values.lab.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sf.name" . }}-lab
+  labels: {{- include "sf.labels" . | nindent 4 }}
+    app.kubernetes.io/component: lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: lab }
+  template:
+    metadata:
+      labels: {{- include "sf.labels" . | nindent 8 }}
+        app.kubernetes.io/component: lab
+    spec:
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      automountServiceAccountToken: false
+      containers:
+        - name: lab
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          command: ["/usr/local/bin/stateforensics-labsvc"]
+          env: [{ name: SF_LAB_LISTEN, value: "0.0.0.0:8099" }]
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          ports: [{ name: http, containerPort: 8099 }]
+          resources: {{- toYaml .Values.lab.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sf.name" . }}-lab
+spec:
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: lab }
+  ports: [{ name: http, port: 8099, targetPort: 8099 }]
+---
+# The lab fixture may receive traffic only from the API and worker, and may send none.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "sf.name" . }}-lab-isolation
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: lab }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/component, operator: In, values: [api, worker] }
+      ports: [{ port: 8099 }]
+  egress: []
+{{- end }}

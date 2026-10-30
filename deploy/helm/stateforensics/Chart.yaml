@@ -1,0 +1,6 @@
+apiVersion: v2
+name: stateforensics
+description: Read-only cross-system state forensics with lab-only recovery rehearsal
+type: application
+version: 0.9.0
+appVersion: "0.9.0"

@@ -1,0 +1,52 @@
+{{- define "sf.name" -}}{{ .Release.Name }}-stateforensics{{- end -}}
+{{- define "sf.labels" -}}
+app.kubernetes.io/name: stateforensics
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+{{- end -}}
+{{- define "sf.env" -}}
+- name: SF_DATA_DIR
+  value: /data
+{{- if .Values.lab.enabled }}
+- name: SF_LAB_PROFILES
+  value: "compose-demo@1=http://{{ include "sf.name" . }}-lab:8099"
+{{- end }}
+{{- if .Values.s3.enabled }}
+- name: SF_S3_ENDPOINT
+  value: {{ .Values.s3.endpoint | quote }}
+- name: SF_S3_BUCKET
+  value: {{ .Values.s3.bucket | quote }}
+{{- end }}
+{{- end -}}
+{{- define "sf.pod" -}}
+securityContext: {{- toYaml .root.Values.podSecurityContext | nindent 2 }}
+automountServiceAccountToken: false
+containers:
+  - name: {{ .name }}
+    image: "{{ .root.Values.image.repository }}:{{ .root.Values.image.tag }}"
+    imagePullPolicy: {{ .root.Values.image.pullPolicy }}
+    command: ["/usr/local/bin/stateforensics-{{ .name }}"]
+    securityContext: {{- toYaml .root.Values.securityContext | nindent 6 }}
+    envFrom:
+      - secretRef:
+          name: {{ .root.Values.existingSecret }}
+    env: {{- include "sf.env" .root | nindent 6 }}
+      {{- with .extraEnv }}{{ toYaml . | nindent 6 }}{{ end }}
+    {{- with .ports }}
+    ports: {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with .probes }}{{ toYaml . | nindent 4 }}{{ end }}
+    resources: {{- toYaml (.resources | default dict) | nindent 6 }}
+    volumeMounts:
+      - { name: data, mountPath: /data }
+      - { name: tmp, mountPath: /tmp }
+volumes:
+  - name: data
+    {{- if .root.Values.persistence.existingClaim }}
+    persistentVolumeClaim: { claimName: {{ .root.Values.persistence.existingClaim }} }
+    {{- else }}
+    emptyDir: {}
+    {{- end }}
+  - name: tmp
+    emptyDir: {}
+{{- end -}}

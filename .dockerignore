@@ -1,0 +1,11 @@
+.git
+.stateforensics
+.bench-tmp
+target
+bin
+**/node_modules
+**/.next
+apps/web/out
+sdk/typescript/dist
+**/__pycache__
+*.log
