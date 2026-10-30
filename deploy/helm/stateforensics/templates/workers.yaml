@@ -1,0 +1,22 @@
+{{- range $c := list "worker" "connector" }}
+{{- $v := index $.Values $c }}
+{{- if or (eq $c "worker") $v.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sf.name" $ }}-{{ $c }}
+  labels: {{- include "sf.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $c }}
+spec:
+  replicas: {{ $v.replicas }}
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/component: {{ $c }} }
+  template:
+    metadata:
+      labels: {{- include "sf.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: {{ $c }}
+    spec:
+      {{- include "sf.pod" (dict "root" $ "name" $c "resources" $v.resources) | nindent 6 }}
+{{- end }}
+{{- end }}
