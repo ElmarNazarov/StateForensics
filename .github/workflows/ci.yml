@@ -1,0 +1,91 @@
+# CI mirrors the `just` recipes. Toolchain versions match ADR-0001. No job publishes,
+# pushes images or talks to any system outside the runner.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spec:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - run: pip install pyyaml jsonschema
+      - run: python scripts/spec/check.py
+      - run: python scripts/spec/contracts.py
+      - run: python scripts/spec/trace.py
+
+  rust:
+    runs-on: ubuntu-24.04
+    container: rust:1.100-trixie
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p sf-engine
+      - uses: actions/upload-artifact@v5
+        with: { name: sf-engine, path: target/release/sf-engine, retention-days: 3 }
+
+  go:
+    needs: rust
+    runs-on: ubuntu-24.04
+    container: golang:1.27
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_PASSWORD: test, POSTGRES_DB: sf }
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 20
+    env:
+      SF_ENGINE_BIN: ${{ github.workspace }}/sf-engine
+      SF_TEST_PG_DSN: postgres://postgres:test@postgres:5432/sf?sslmode=disable
+      GOFLAGS: -buildvcs=false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: sf-engine }
+      - run: chmod +x sf-engine
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: examples
+        run: |
+          go build -o /usr/local/bin/stateforensics ./cmd/cli
+          for e in erp-demo late-data ambiguous events-demo 1c-odata-mock; do sh examples/$e/run.sh; done
+      - name: benchmark (public split, measured)
+        run: go run ./benchmarks/sfbench -split public -out /tmp/bench
+
+  python:
+    runs-on: ubuntu-24.04
+    container: python:3.12-slim
+    steps:
+      - uses: actions/checkout@v5
+      - run: pip install "pydantic>=2.7,<3" pytest
+      - run: cd ai && python -m pytest -q
+      - run: cd sdk/python && python -m pytest -q
+
+  web:
+    runs-on: ubuntu-24.04
+    container: node:22-bookworm
+    steps:
+      - uses: actions/checkout@v5
+      - run: cd sdk/typescript && npm ci --no-audit --no-fund && npm test
+      - run: cd apps/web && npm ci --no-audit --no-fund && npm run lint && npm test && npm run build
+        env: { NEXT_TELEMETRY_DISABLED: "1" }
+
+  image:
+    runs-on: ubuntu-24.04
+    needs: [rust, go, web]
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -f deploy/docker/Dockerfile -t stateforensics:ci .
+      - name: helm lint
+        run: docker run --rm -v "$PWD/deploy/helm:/charts" -w /charts alpine/helm:3.19.0 lint stateforensics
