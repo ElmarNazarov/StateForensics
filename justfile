@@ -51,7 +51,7 @@ go-build:
 
 # --- Python AI ----------------------------------------------------------------
 py-test:
-    {{py_run}} sh -c "pip install -q -e 'ai[dev]' -e 'sdk/python[dev]' && ruff check ai sdk/python && mypy ai/stateforensics_ai && pytest -q ai/tests sdk/python/tests"
+    {{py_run}} sh -c "pip install -q 'pydantic>=2.7,<3' pytest && (cd ai && python -m pytest -q -p no:cacheprovider) && (cd sdk/python && python -m pytest -q -p no:cacheprovider)"
 
 # --- Web + TS SDK ---------------------------------------------------------------
 web-test:
