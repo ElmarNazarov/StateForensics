@@ -1,0 +1,29 @@
+# 012 Operations, scale and release
+
+Status: see `docs/specifications/traceability.yaml`.
+
+## Scope
+
+Durable state, backup/restore, worker leases, deployment (Compose, Helm), performance targets, release.
+
+## Requirements
+
+- **SF-FR-38** — Persistence and recovery  
+  Acceptance: durable cursors/checkpoints, duplicate prevention, backup/restore/reaper/retention
+- **SF-FR-39** — Team/cluster  
+  Acceptance: OIDC/RBAC/quotas, ClickHouse/Kafka production-grade test profile and Helm, independent lab workers
+- **SF-FR-40** — Final OSS release  
+  Acceptance: independent docs/benchmark/install/verification/demo, signed artifacts and all gates
+- **SF-NFR-01** — Local batch 1M synthetic rows per side on 8vCPU/32GiB, parse+exact match+compare ≤10 min cached local SSD; page 1000, stream chunks; measure
+- **SF-NFR-03** — Team stream target 5k synthetic events/s sustained 15min reference 3 nodes, payload 1KiB and 10 logical fields; measure accepted throughput/backlog, no unbounded queue
+- **SF-NFR-04** — At reference load event-to-classification p95 ≤10s for already eligible exact matches after watermark (excluding defined business lag); explicit late window
+- **SF-NFR-17** — Lost worker lease recovery ≤5min and replay checkpoint without duplicated accepted effects
+- **SF-NFR-18** — Backup reference RPO≤15min, RTO≤2h, restore checkpoint and compare result
+- **SF-NFR-19** — Coverage ≥85% target critical policy/match/rule/graph/ledger engine, property/negative tests required
+- **SF-NFR-22** — Independent clean local/team install and tested certified profiles, exact prerequisites and known limits
+- **SF-T-33** — worker loss/checkpoint retry not duplicated accepted record, backup/reaper, cross-project lab attacks denied (FR38/39)
+- **SF-T-34** — clean install Compose/Helm and all certified profiles, signed release and docs (FR40)
+
+## Out of scope
+
+- Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).

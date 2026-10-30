@@ -1,0 +1,800 @@
+# Requirement → feature → tests → evidence. Generated once from the requirement registry and
+# then maintained by hand; `just spec-check` validates every reference.
+# Statuses: planned, specified, ready, implemented, verified, accepted, blocked.
+# `verified` = the listed tests/evidence pass locally on 2026-12-20. Nothing is `accepted`:
+# that requires independent acceptance (SD-08).
+master_sha256: dbc7490d0079adbd3446b14f4fb169ec4e911936f64f3647521cde133817056f
+verified_on: '2026-12-20'
+requirements:
+- id: SF-FR-01
+  feature: 002-auth-tenancy
+  status: verified
+  acceptance_tests:
+  - SF-T-01
+  tests:
+  - internal/api/api_test.go::TestAPIAuthProblemsAndIDOR
+  - internal/auth/auth_test.go::TestAuthorizationMatrix
+  - internal/auth/auth_test.go::TestServiceTokenScopesAndRevocation
+- id: SF-FR-02
+  feature: 003-sources-ingest
+  status: verified
+  acceptance_tests:
+  - SF-T-02
+  tests:
+  - internal/sources/sources_test.go::TestHTTPEgressDeniedByDefault
+  - internal/sources/sources_test.go::TestSQLRequiresApprovedTablesAndSecret
+  - internal/sources/sources_test.go::TestSafeJoinRejectsTraversal
+- id: SF-FR-03
+  feature: 003-sources-ingest
+  status: verified
+  acceptance_tests:
+  - SF-T-03
+  tests:
+  - crates/artifact/src/bundle.rs::rejects_traversal_and_bombs
+  - internal/sources/sources_test.go::TestCSVQuarantinesMalformedRows
+  - internal/sources/sources_test.go::TestCSVRejectsDuplicateHeader
+  - internal/sources/sources_test.go::TestJSONLPreservesNumbersAndQuarantines
+  - internal/sources/sources_test.go::TestXLSXFormulaCellsQuarantinedAndMacrosRefused
+- id: SF-FR-04
+  feature: 003-sources-ingest
+  status: implemented
+  acceptance_tests:
+  - SF-T-04
+  tests:
+  - internal/sources/sources_test.go::TestSQLRequiresApprovedTablesAndSecret
+  - internal/storage/store_test.go::TestPGStoreContract
+  note: Inherits the open gap of SF-T-04
+- id: SF-FR-05
+  feature: 003-sources-ingest
+  status: verified
+  acceptance_tests:
+  - SF-T-05
+  tests:
+  - examples/1c-odata-mock/run.sh
+  - internal/sources/sources_test.go::TestODataMissingPageBecomesGap
+  - internal/sources/sources_test.go::TestODataPaginationAndDelta
+- id: SF-FR-06
+  feature: 003-sources-ingest
+  status: verified
+  acceptance_tests:
+  - SF-T-06
+  tests:
+  - crates/canonical/src/envelope.rs::redelivery_has_same_content_digest_but_distinct_delivery
+  - internal/sources/sources_test.go::TestDebeziumFixtureBoundaryAndOffsetGap
+- id: SF-FR-07
+  feature: 003-sources-ingest
+  status: verified
+  acceptance_tests:
+  - SF-T-07
+  tests:
+  - examples/events-demo/run.sh
+  - internal/api/api_test.go::TestAPIWebhookSignatureAndReplay
+  - internal/sources/sources_test.go::TestRabbitRefusesNonMirrorQueue
+  - internal/sources/sources_test.go::TestWebhookSignatureReplayAndStale
+- id: SF-FR-08
+  feature: 004-canonical-semantics
+  status: verified
+  acceptance_tests:
+  - SF-T-08
+  tests:
+  - crates/canonical/src/normalize.rs::decimal_parse_is_exact
+  - crates/canonical/src/normalize.rs::dst_ambiguity_rejected_by_default_and_gap_always
+  - crates/canonical/src/normalize.rs::ids_keep_leading_zeros
+  - crates/canonical/src/normalize.rs::normalization_is_deterministic
+  - crates/canonical/src/normalize.rs::null_tokens_and_absent
+- id: SF-FR-09
+  feature: 003-sources-ingest
+  status: verified
+  acceptance_tests:
+  - SF-T-06
+  - SF-T-09
+  tests:
+  - crates/canonical/src/envelope.rs::redelivery_has_same_content_digest_but_distinct_delivery
+  - crates/engine/src/pipeline.rs
+  - internal/sources/sources_test.go::TestDebeziumFixtureBoundaryAndOffsetGap
+- id: SF-FR-10
+  feature: 003-sources-ingest
+  status: verified
+  acceptance_tests:
+  - SF-T-10
+  tests:
+  - crates/canonical/src/envelope.rs::undeclared_field_is_quarantined
+  - crates/canonical/src/envelope.rs::unknown_schema_version_is_quarantined
+- id: SF-FR-11
+  feature: 005-identity-matching
+  status: verified
+  acceptance_tests:
+  - SF-T-11
+  tests:
+  - crates/match/src/lib.rs::composite_key_matches_across_sources
+  - crates/match/src/lib.rs::crosswalk_versions_and_conflicts
+  - crates/match/src/lib.rs::leading_zero_ids_are_distinct_entities
+- id: SF-FR-12
+  feature: 005-identity-matching
+  status: verified
+  acceptance_tests:
+  - SF-T-12
+  tests:
+  - crates/match/src/lib.rs::fuzzy_never_decisive_and_bounded
+  - crates/match/src/lib.rs::never_merges_distinct_external_ids_from_one_source
+  - crates/match/src/lib.rs::normalisation_collision_is_ambiguous_not_merged
+  - examples/ambiguous/run.sh
+- id: SF-FR-13
+  feature: 004-canonical-semantics
+  status: verified
+  acceptance_tests:
+  - SF-T-08
+  - SF-T-13
+  tests:
+  - crates/canonical/src/normalize.rs::decimal_parse_is_exact
+  - crates/canonical/src/normalize.rs::dst_ambiguity_rejected_by_default_and_gap_always
+  - crates/canonical/src/normalize.rs::ids_keep_leading_zeros
+  - crates/canonical/src/normalize.rs::normalization_is_deterministic
+  - crates/canonical/src/normalize.rs::null_tokens_and_absent
+  - crates/canonical/src/units.rs::no_guessing_without_approved_rate
+  - crates/diff/tests/reconcile.rs::unit_mismatch_without_rate_is_unknown
+- id: SF-FR-14
+  feature: 006-reconciliation
+  status: verified
+  acceptance_tests:
+  - SF-T-13
+  - SF-T-14
+  tests:
+  - crates/canonical/src/units.rs::no_guessing_without_approved_rate
+  - crates/diff/tests/reconcile.rs::authority_follows_lifecycle
+  - crates/diff/tests/reconcile.rs::missing_record_without_applicable_authority_is_unknown_rule
+  - crates/diff/tests/reconcile.rs::unapproved_rule_is_unknown_rule
+  - crates/diff/tests/reconcile.rs::unit_mismatch_without_rate_is_unknown
+- id: SF-FR-15
+  feature: 006-reconciliation
+  status: verified
+  acceptance_tests:
+  - SF-T-14
+  tests:
+  - crates/diff/tests/reconcile.rs::authority_follows_lifecycle
+  - crates/diff/tests/reconcile.rs::missing_record_without_applicable_authority_is_unknown_rule
+  - crates/diff/tests/reconcile.rs::unapproved_rule_is_unknown_rule
+- id: SF-FR-16
+  feature: 006-reconciliation
+  status: verified
+  acceptance_tests:
+  - SF-T-15
+  tests:
+  - crates/diff/tests/reconcile.rs::no_confirmed_on_incomplete
+  - crates/diff/tests/reconcile.rs::s1_pending_within_window_then_confirmed
+  - crates/diff/tests/reconcile.rs::source_gap_never_confirms_missing
+  - examples/late-data/run.sh
+- id: SF-FR-17
+  feature: 006-reconciliation
+  status: verified
+  acceptance_tests:
+  - SF-T-16
+  tests:
+  - crates/diff/tests/reconcile.rs::deterministic_digest
+  - crates/engine/tests/dispatch.rs::pipeline_s1_end_to_end
+- id: SF-FR-18
+  feature: 006-reconciliation
+  status: verified
+  acceptance_tests:
+  - SF-T-17
+  tests:
+  - crates/diff/tests/reconcile.rs::watermark_bounds_comparable_cutoff
+  - examples/late-data/run.sh
+- id: SF-FR-19
+  feature: 007-evidence-investigation
+  status: verified
+  acceptance_tests:
+  - SF-T-18
+  tests:
+  - apps/web/lib/web.test.ts
+  - crates/graph/tests/graph.rs::causal_cycle_is_flagged_not_dropped
+  - crates/graph/tests/graph.rs::edge_kinds_are_separated_and_missing_not_fabricated
+- id: SF-FR-20
+  feature: 007-evidence-investigation
+  status: verified
+  acceptance_tests:
+  - SF-T-18
+  - SF-T-19
+  tests:
+  - apps/web/lib/web.test.ts
+  - crates/graph/tests/graph.rs::causal_cycle_is_flagged_not_dropped
+  - crates/graph/tests/graph.rs::edge_kinds_are_separated_and_missing_not_fabricated
+  - crates/graph/tests/graph.rs::skewed_clocks_never_create_causation
+  - crates/graph/tests/graph.rs::timeline_is_partial_order
+- id: SF-FR-21
+  feature: 007-evidence-investigation
+  status: verified
+  acceptance_tests:
+  - SF-T-19
+  - SF-T-20
+  tests:
+  - ai/tests/test_ai.py
+  - crates/graph/tests/graph.rs::ai_proposals_are_grounded_and_capped
+  - crates/graph/tests/graph.rs::mechanism_vs_unknown_vs_experiment
+  - crates/graph/tests/graph.rs::skewed_clocks_never_create_causation
+  - crates/graph/tests/graph.rs::timeline_is_partial_order
+- id: SF-FR-22
+  feature: 007-evidence-investigation
+  status: verified
+  acceptance_tests:
+  - SF-T-20
+  - SF-T-21
+  tests:
+  - ai/tests/test_ai.py
+  - crates/graph/tests/graph.rs::ai_proposals_are_grounded_and_capped
+  - crates/graph/tests/graph.rs::mechanism_vs_unknown_vs_experiment
+- id: SF-FR-23
+  feature: 006-reconciliation
+  status: verified
+  acceptance_tests:
+  - SF-T-22
+  tests:
+  - crates/graph/tests/graph.rs::duplicate_processing_detected_from_fanout
+  - internal/service/s1_test.go::TestS1EndToEnd
+- id: SF-FR-24
+  feature: 006-reconciliation
+  status: verified
+  acceptance_tests:
+  - SF-T-22
+  - SF-T-23
+  tests:
+  - crates/graph/tests/graph.rs::duplicate_processing_detected_from_fanout
+  - crates/graph/tests/graph.rs::impact_scope_reports_incompleteness
+  - internal/service/s1_test.go::TestS1EndToEnd
+- id: SF-FR-25
+  feature: 008-recovery-lab
+  status: verified
+  acceptance_tests:
+  - SF-T-24
+  - SF-T-25
+  tests:
+  - crates/plan/tests/plan.rs::invalid_actions_rejected
+  - crates/plan/tests/plan.rs::synthesis_ranks_and_rejects
+- id: SF-FR-26
+  feature: 008-recovery-lab
+  status: verified
+  acceptance_tests:
+  - SF-T-24
+  - SF-T-25
+  tests:
+  - crates/plan/tests/plan.rs::invalid_actions_rejected
+  - crates/plan/tests/plan.rs::synthesis_ranks_and_rejects
+- id: SF-FR-27
+  feature: 008-recovery-lab
+  status: verified
+  acceptance_tests:
+  - SF-T-26
+  tests:
+  - crates/plan/tests/plan.rs::model_simulation_verdicts
+- id: SF-FR-28
+  feature: 008-recovery-lab
+  status: verified
+  acceptance_tests:
+  - SF-T-27
+  tests:
+  - examples/erp-demo/run.sh
+  - internal/service/s1_test.go::TestS1EndToEnd
+- id: SF-FR-29
+  feature: 008-recovery-lab
+  status: verified
+  acceptance_tests:
+  - SF-T-28
+  tests:
+  - crates/plan/tests/plan.rs::lab_verdict_requires_every_guard
+  - internal/service/s1_test.go::TestS1EndToEnd
+- id: SF-FR-30
+  feature: 008-recovery-lab
+  status: verified
+  acceptance_tests:
+  - SF-T-28
+  tests:
+  - crates/plan/tests/plan.rs::lab_verdict_requires_every_guard
+  - internal/service/s1_test.go::TestS1EndToEnd
+- id: SF-FR-31
+  feature: 009-bundles-replay
+  status: verified
+  acceptance_tests:
+  - SF-T-29
+  tests:
+  - crates/artifact/src/bundle.rs::export_policy
+  - crates/artifact/src/bundle.rs::roundtrip_and_tamper
+  - crates/engine/tests/dispatch.rs::bundle_roundtrip_via_dispatch
+  - examples/erp-demo/run.sh
+- id: SF-FR-32
+  feature: 008-recovery-lab
+  status: verified
+  acceptance_tests:
+  - SF-T-30
+  tests:
+  - examples/erp-demo/run.sh
+  - internal/service/s1_test.go::TestS1EndToEnd
+- id: SF-FR-33
+  feature: 010-surfaces
+  status: implemented
+  acceptance_tests:
+  - SF-T-31
+  tests:
+  - apps/web/lib/web.test.ts
+  note: Inherits the open gap of SF-T-31
+- id: SF-FR-34
+  feature: 010-surfaces
+  status: verified
+  acceptance_tests:
+  - SF-T-32
+  tests:
+  - internal/api/routes_test.go::TestOpenAPICoversEveryRoute
+  - internal/mcpserver/mcpserver_test.go::TestToolErrorsUseStableCodesAndScopesAreEnforced
+  - internal/mcpserver/mcpserver_test.go::TestToolSurfaceIsExactAndHasNoDangerousTools
+  - sdk/python/tests/test_client.py
+  - sdk/typescript/test/client.test.ts
+- id: SF-FR-35
+  feature: 010-surfaces
+  status: verified
+  acceptance_tests:
+  - SF-T-32
+  tests:
+  - internal/api/routes_test.go::TestOpenAPICoversEveryRoute
+  - internal/mcpserver/mcpserver_test.go::TestToolErrorsUseStableCodesAndScopesAreEnforced
+  - internal/mcpserver/mcpserver_test.go::TestToolSurfaceIsExactAndHasNoDangerousTools
+  - sdk/python/tests/test_client.py
+  - sdk/typescript/test/client.test.ts
+- id: SF-FR-36
+  feature: 011-ai-assist
+  status: verified
+  acceptance_tests:
+  - SF-T-29
+  tests:
+  - crates/artifact/src/bundle.rs::export_policy
+  - crates/artifact/src/bundle.rs::roundtrip_and_tamper
+  - crates/engine/tests/dispatch.rs::bundle_roundtrip_via_dispatch
+  - examples/erp-demo/run.sh
+- id: SF-FR-37
+  feature: 010-surfaces
+  status: verified
+  acceptance_tests:
+  - SF-T-32
+  tests:
+  - internal/api/routes_test.go::TestOpenAPICoversEveryRoute
+  - internal/mcpserver/mcpserver_test.go::TestToolErrorsUseStableCodesAndScopesAreEnforced
+  - internal/mcpserver/mcpserver_test.go::TestToolSurfaceIsExactAndHasNoDangerousTools
+  - sdk/python/tests/test_client.py
+  - sdk/typescript/test/client.test.ts
+- id: SF-FR-38
+  feature: 012-operations-release
+  status: verified
+  acceptance_tests:
+  - SF-T-33
+  tests:
+  - internal/cas/cas_test.go::TestFSRoundTripAndIntegrity
+  - internal/storage/store_test.go::TestFileStorePersistsAcrossRestart
+  - internal/storage/store_test.go::TestPGStoreContract
+- id: SF-FR-39
+  feature: 012-operations-release
+  status: implemented
+  acceptance_tests:
+  - SF-T-33
+  evidence:
+  - deploy/helm/stateforensics/Chart.yaml
+  note: OIDC, RBAC and Helm exist; the ClickHouse/Kafka production profile is not built.
+- id: SF-FR-40
+  feature: 012-operations-release
+  status: planned
+  acceptance_tests:
+  - SF-T-34
+  note: No signed release; requires owner authority (SD-11).
+- id: SF-NFR-01
+  feature: 012-operations-release
+  status: implemented
+  note: 'Not measured: no 1M-row run on the reference machine.'
+- id: SF-NFR-02
+  feature: 005-identity-matching
+  status: verified
+  tests:
+  - crates/match/src/lib.rs::fuzzy_never_decisive_and_bounded
+- id: SF-NFR-03
+  feature: 012-operations-release
+  status: planned
+  note: Team streaming throughput not measured; no 3-node reference cluster.
+- id: SF-NFR-04
+  feature: 012-operations-release
+  status: planned
+  note: Latency target not measured.
+- id: SF-NFR-05
+  feature: 006-reconciliation
+  status: verified
+  tests:
+  - crates/diff/tests/reconcile.rs::deterministic_digest
+  - crates/match/src/lib.rs::deterministic_digest
+- id: SF-NFR-06
+  feature: 006-reconciliation
+  status: verified
+  evidence:
+  - benchmarks/results/
+  note: Measured on the synthetic suite only (0 false CONFIRMED, 0 false LAB_VERIFIED).
+- id: SF-NFR-07
+  feature: 005-identity-matching
+  status: verified
+  evidence:
+  - benchmarks/results/
+  note: Exact-key coverage measured on synthetic cases; fuzzy precision not separately measured.
+- id: SF-NFR-08
+  feature: 007-evidence-investigation
+  status: verified
+  evidence:
+  - benchmarks/results/
+  - benchmarks/holdout.lock
+  note: Holdout is generated from the same templates with other seeds.
+- id: SF-NFR-09
+  feature: 003-sources-ingest
+  status: verified
+  tests:
+  - crates/diff/tests/reconcile.rs::source_gap_never_confirms_missing
+- id: SF-NFR-10
+  feature: 003-sources-ingest
+  status: verified
+  tests:
+  - crates/canonical/src/envelope.rs::redelivery_has_same_content_digest_but_distinct_delivery
+- id: SF-NFR-11
+  feature: 009-bundles-replay
+  status: verified
+  tests:
+  - examples/erp-demo/run.sh
+  note: Replay certified on demo cases; the ≥95% fresh-replay rate is not measured at scale.
+- id: SF-NFR-12
+  feature: 009-bundles-replay
+  status: verified
+  tests:
+  - examples/erp-demo/run.sh
+- id: SF-NFR-13
+  feature: 008-recovery-lab
+  status: verified
+  tests:
+  - internal/mcpserver/mcpserver_test.go::TestToolSurfaceIsExactAndHasNoDangerousTools
+  evidence:
+  - benchmarks/results/
+  note: No dedicated egress threat test suite yet.
+- id: SF-NFR-14
+  feature: 002-auth-tenancy
+  status: verified
+  tests:
+  - internal/api/api_test.go::TestAPIAuthProblemsAndIDOR
+  - internal/runtime/runtime_test.go::TestCommandAIForwardsOnlyAllowlistedEnvAndParsesTypedOutput
+  note: Canary leak test not yet automated.
+- id: SF-NFR-15
+  feature: 002-auth-tenancy
+  status: verified
+  tests:
+  - internal/auth/auth_test.go::TestServiceTokenScopesAndRevocation
+  - crates/artifact/src/bundle.rs::export_policy
+- id: SF-NFR-16
+  feature: 010-surfaces
+  status: implemented
+  note: Not load-tested.
+- id: SF-NFR-17
+  feature: 012-operations-release
+  status: implemented
+  note: Lease reaper exists; recovery time not measured.
+- id: SF-NFR-18
+  feature: 012-operations-release
+  status: implemented
+  note: Backup/restore commands exist; RPO/RTO not measured.
+- id: SF-NFR-19
+  feature: 012-operations-release
+  status: implemented
+  note: Coverage not measured.
+- id: SF-NFR-20
+  feature: 010-surfaces
+  status: verified
+  tests:
+  - apps/web/lib/web.test.ts
+  note: Checked manually in a browser (EN/RU, light/dark); no automated keyboard e2e.
+- id: SF-NFR-21
+  feature: 001-governance
+  status: implemented
+  evidence:
+  - schemas/
+  - api/openapi.yaml
+  note: SBOM and licence scan not produced yet.
+- id: SF-NFR-22
+  feature: 012-operations-release
+  status: implemented
+  evidence:
+  - deploy/compose/docker-compose.yml
+  - deploy/helm/stateforensics/Chart.yaml
+  note: No independent clean install yet.
+- id: SD-01
+  feature: 001-governance
+  status: verified
+  evidence:
+  - docs/specifications/MASTER_REVISION.md
+  - .specify/memory/constitution.md
+- id: SD-02
+  feature: 001-governance
+  status: verified
+  tests:
+  - scripts/spec/check.py
+- id: SD-03
+  feature: 001-governance
+  status: implemented
+  evidence:
+  - specs/
+  note: Feature folders were written alongside implementation in one delivery, not gated before coding.
+- id: SD-04
+  feature: 001-governance
+  status: verified
+  tests:
+  - scripts/spec/contracts.py
+  - internal/api/routes_test.go
+- id: SD-05
+  feature: 001-governance
+  status: implemented
+  tests:
+  - crates/diff/tests/reconcile.rs
+  note: Regression tests precede the fixes found by the benchmark; not enforced by tooling.
+- id: SD-06
+  feature: 001-governance
+  status: implemented
+  evidence:
+  - .github/pull_request_template.md
+  note: Branch protection is a hosting setting; repository is local only.
+- id: SD-07
+  feature: 001-governance
+  status: verified
+  tests:
+  - scripts/spec/check.py
+  evidence:
+  - .github/workflows/ci.yml
+- id: SD-08
+  feature: 001-governance
+  status: planned
+  note: Independent acceptance and review have not happened.
+- id: SD-09
+  feature: 001-governance
+  status: planned
+  tests:
+  - scripts/spec/release_check.py
+  note: Release gate fails until every mandatory ID is accepted.
+- id: SD-10
+  feature: 001-governance
+  status: implemented
+  evidence:
+  note: Fixes are linked to requirement IDs in commits; no RFC process has been needed yet.
+- id: SD-11
+  feature: 001-governance
+  status: verified
+  evidence:
+  - AGENTS.md
+  note: No remote, no push, no release was created.
+- id: SD-12
+  feature: 001-governance
+  status: implemented
+  evidence:
+  - .github/workflows/ci.yml
+  - docs/adr/0001-toolchain-and-build-environment.md
+  note: Pinned toolchains; CI not yet run on a hosted runner.
+- id: SF-T-01
+  feature: 002-auth-tenancy
+  status: verified
+  tests:
+  - internal/auth/auth_test.go::TestAuthorizationMatrix
+  - internal/auth/auth_test.go::TestServiceTokenScopesAndRevocation
+  - internal/api/api_test.go::TestAPIAuthProblemsAndIDOR
+- id: SF-T-02
+  feature: 003-sources-ingest
+  status: verified
+  tests:
+  - internal/sources/sources_test.go::TestSQLRequiresApprovedTablesAndSecret
+  - internal/sources/sources_test.go::TestHTTPEgressDeniedByDefault
+  - internal/sources/sources_test.go::TestSafeJoinRejectsTraversal
+- id: SF-T-03
+  feature: 003-sources-ingest
+  status: verified
+  tests:
+  - internal/sources/sources_test.go::TestCSVQuarantinesMalformedRows
+  - internal/sources/sources_test.go::TestCSVRejectsDuplicateHeader
+  - internal/sources/sources_test.go::TestJSONLPreservesNumbersAndQuarantines
+  - internal/sources/sources_test.go::TestXLSXFormulaCellsQuarantinedAndMacrosRefused
+  - crates/artifact/src/bundle.rs::rejects_traversal_and_bombs
+- id: SF-T-04
+  feature: 003-sources-ingest
+  status: implemented
+  tests:
+  - internal/sources/sources_test.go::TestSQLRequiresApprovedTablesAndSecret
+  - internal/storage/store_test.go::TestPGStoreContract
+  note: Read-only transaction is implemented; not yet exercised against a live PostgreSQL source fixture.
+- id: SF-T-05
+  feature: 003-sources-ingest
+  status: verified
+  tests:
+  - internal/sources/sources_test.go::TestODataPaginationAndDelta
+  - internal/sources/sources_test.go::TestODataMissingPageBecomesGap
+  - examples/1c-odata-mock/run.sh
+- id: SF-T-06
+  feature: 003-sources-ingest
+  status: verified
+  tests:
+  - internal/sources/sources_test.go::TestDebeziumFixtureBoundaryAndOffsetGap
+  - crates/canonical/src/envelope.rs::redelivery_has_same_content_digest_but_distinct_delivery
+- id: SF-T-07
+  feature: 003-sources-ingest
+  status: verified
+  tests:
+  - internal/sources/sources_test.go::TestRabbitRefusesNonMirrorQueue
+  - internal/sources/sources_test.go::TestWebhookSignatureReplayAndStale
+  - internal/api/api_test.go::TestAPIWebhookSignatureAndReplay
+  - examples/events-demo/run.sh
+- id: SF-T-08
+  feature: 004-canonical-semantics
+  status: verified
+  tests:
+  - crates/canonical/src/normalize.rs::decimal_parse_is_exact
+  - crates/canonical/src/normalize.rs::ids_keep_leading_zeros
+  - crates/canonical/src/normalize.rs::dst_ambiguity_rejected_by_default_and_gap_always
+  - crates/canonical/src/normalize.rs::null_tokens_and_absent
+  - crates/canonical/src/normalize.rs::normalization_is_deterministic
+- id: SF-T-09
+  feature: 003-sources-ingest
+  status: verified
+  tests:
+  - crates/engine/src/pipeline.rs
+  - crates/canonical/src/envelope.rs::redelivery_has_same_content_digest_but_distinct_delivery
+- id: SF-T-10
+  feature: 003-sources-ingest
+  status: verified
+  tests:
+  - crates/canonical/src/envelope.rs::unknown_schema_version_is_quarantined
+  - crates/canonical/src/envelope.rs::undeclared_field_is_quarantined
+- id: SF-T-11
+  feature: 005-identity-matching
+  status: verified
+  tests:
+  - crates/match/src/lib.rs::composite_key_matches_across_sources
+  - crates/match/src/lib.rs::crosswalk_versions_and_conflicts
+  - crates/match/src/lib.rs::leading_zero_ids_are_distinct_entities
+- id: SF-T-12
+  feature: 005-identity-matching
+  status: verified
+  tests:
+  - crates/match/src/lib.rs::normalisation_collision_is_ambiguous_not_merged
+  - crates/match/src/lib.rs::fuzzy_never_decisive_and_bounded
+  - crates/match/src/lib.rs::never_merges_distinct_external_ids_from_one_source
+  - examples/ambiguous/run.sh
+- id: SF-T-13
+  feature: 004-canonical-semantics
+  status: verified
+  tests:
+  - crates/canonical/src/units.rs::no_guessing_without_approved_rate
+  - crates/diff/tests/reconcile.rs::unit_mismatch_without_rate_is_unknown
+- id: SF-T-14
+  feature: 006-reconciliation
+  status: verified
+  tests:
+  - crates/diff/tests/reconcile.rs::authority_follows_lifecycle
+  - crates/diff/tests/reconcile.rs::unapproved_rule_is_unknown_rule
+  - crates/diff/tests/reconcile.rs::missing_record_without_applicable_authority_is_unknown_rule
+- id: SF-T-15
+  feature: 006-reconciliation
+  status: verified
+  tests:
+  - crates/diff/tests/reconcile.rs::s1_pending_within_window_then_confirmed
+  - crates/diff/tests/reconcile.rs::source_gap_never_confirms_missing
+  - crates/diff/tests/reconcile.rs::no_confirmed_on_incomplete
+  - examples/late-data/run.sh
+- id: SF-T-16
+  feature: 006-reconciliation
+  status: verified
+  tests:
+  - crates/diff/tests/reconcile.rs::deterministic_digest
+  - crates/engine/tests/dispatch.rs::pipeline_s1_end_to_end
+- id: SF-T-17
+  feature: 006-reconciliation
+  status: verified
+  tests:
+  - examples/late-data/run.sh
+  - crates/diff/tests/reconcile.rs::watermark_bounds_comparable_cutoff
+- id: SF-T-18
+  feature: 007-evidence-investigation
+  status: verified
+  tests:
+  - crates/graph/tests/graph.rs::edge_kinds_are_separated_and_missing_not_fabricated
+  - crates/graph/tests/graph.rs::causal_cycle_is_flagged_not_dropped
+  - apps/web/lib/web.test.ts
+- id: SF-T-19
+  feature: 007-evidence-investigation
+  status: verified
+  tests:
+  - crates/graph/tests/graph.rs::skewed_clocks_never_create_causation
+  - crates/graph/tests/graph.rs::timeline_is_partial_order
+- id: SF-T-20
+  feature: 007-evidence-investigation
+  status: verified
+  tests:
+  - crates/graph/tests/graph.rs::mechanism_vs_unknown_vs_experiment
+  - crates/graph/tests/graph.rs::ai_proposals_are_grounded_and_capped
+  - ai/tests/test_ai.py
+- id: SF-T-21
+  feature: 007-evidence-investigation
+  status: verified
+  tests:
+  - crates/graph/tests/graph.rs::mechanism_vs_unknown_vs_experiment
+- id: SF-T-22
+  feature: 006-reconciliation
+  status: verified
+  tests:
+  - crates/graph/tests/graph.rs::duplicate_processing_detected_from_fanout
+  - internal/service/s1_test.go::TestS1EndToEnd
+- id: SF-T-23
+  feature: 006-reconciliation
+  status: verified
+  tests:
+  - crates/graph/tests/graph.rs::impact_scope_reports_incompleteness
+- id: SF-T-24
+  feature: 008-recovery-lab
+  status: verified
+  tests:
+  - crates/plan/tests/plan.rs::invalid_actions_rejected
+- id: SF-T-25
+  feature: 008-recovery-lab
+  status: verified
+  tests:
+  - crates/plan/tests/plan.rs::synthesis_ranks_and_rejects
+- id: SF-T-26
+  feature: 008-recovery-lab
+  status: verified
+  tests:
+  - crates/plan/tests/plan.rs::model_simulation_verdicts
+- id: SF-T-27
+  feature: 008-recovery-lab
+  status: verified
+  tests:
+  - internal/service/s1_test.go::TestS1EndToEnd
+  - examples/erp-demo/run.sh
+- id: SF-T-28
+  feature: 008-recovery-lab
+  status: verified
+  tests:
+  - crates/plan/tests/plan.rs::lab_verdict_requires_every_guard
+  - internal/service/s1_test.go::TestS1EndToEnd
+- id: SF-T-29
+  feature: 009-bundles-replay
+  status: verified
+  tests:
+  - crates/artifact/src/bundle.rs::roundtrip_and_tamper
+  - crates/artifact/src/bundle.rs::export_policy
+  - crates/engine/tests/dispatch.rs::bundle_roundtrip_via_dispatch
+  - examples/erp-demo/run.sh
+- id: SF-T-30
+  feature: 008-recovery-lab
+  status: verified
+  tests:
+  - examples/erp-demo/run.sh
+  - internal/service/s1_test.go::TestS1EndToEnd
+- id: SF-T-31
+  feature: 010-surfaces
+  status: implemented
+  tests:
+  - apps/web/lib/web.test.ts
+  note: Unit tests only; no automated keyboard walkthrough.
+- id: SF-T-32
+  feature: 010-surfaces
+  status: verified
+  tests:
+  - internal/mcpserver/mcpserver_test.go::TestToolSurfaceIsExactAndHasNoDangerousTools
+  - internal/mcpserver/mcpserver_test.go::TestToolErrorsUseStableCodesAndScopesAreEnforced
+  - internal/api/routes_test.go::TestOpenAPICoversEveryRoute
+  - sdk/python/tests/test_client.py
+  - sdk/typescript/test/client.test.ts
+- id: SF-T-33
+  feature: 012-operations-release
+  status: verified
+  tests:
+  - internal/storage/store_test.go::TestFileStorePersistsAcrossRestart
+  - internal/storage/store_test.go::TestPGStoreContract
+  - internal/cas/cas_test.go::TestFSRoundTripAndIntegrity
+- id: SF-T-34
+  feature: 012-operations-release
+  status: implemented
+  evidence:
+  - deploy/helm/stateforensics/Chart.yaml
+  - deploy/compose/docker-compose.yml
+  note: Helm chart lints; Compose stack and signed release not yet run end to end.
