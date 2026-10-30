@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Iterator
+
+TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED"}
+
+
+class APIError(Exception):
+    """A problem+json error with the stable StateForensics error code."""
+
+    def __init__(self, status: int, code: str, detail: str, request_id: str = "", fields: dict[str, str] | None = None):
+        super().__init__(f"{code}: {detail}")
+        self.status, self.code, self.detail, self.request_id, self.fields = status, code, detail, request_id, fields or {}
+
+
+@dataclass
+class Job:
+    id: str
+    state: str
+    kind: str = ""
+    result: dict[str, Any] = field(default_factory=dict)
+    error: str = ""
+    error_code: str = ""
+
+    @classmethod
+    def from_json(cls, d: dict[str, Any]) -> "Job":
+        return cls(id=d["id"], state=d.get("state", ""), kind=d.get("kind", ""), result=d.get("result") or {}, error=d.get("error", ""),
+                   error_code=d.get("error_code", ""))
+
+    @property
+    def done(self) -> bool:
+        return self.state in TERMINAL
+
+
+def _q(s: str) -> str:
+    return urllib.parse.quote(s, safe="")
+
+
+class Client:
+    def __init__(self, base_url: str, token: str, timeout: float = 60.0, opener: urllib.request.OpenerDirector | None = None):
+        self.base = base_url.rstrip("/")
+        self.token = token
+        self.timeout = timeout
+        self._open = (opener or urllib.request.build_opener()).open
+
+    # -- transport ---------------------------------------------------------------
+    def request(self, method: str, path: str, body: Any = None, headers: dict[str, str] | None = None, raw: bool = False) -> Any:
+        data = None
+        h = {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
+        if isinstance(body, (bytes, bytearray)):
+            data, h["Content-Type"] = bytes(body), "application/octet-stream"
+        elif body is not None:
+            data, h["Content-Type"] = json.dumps(body).encode(), "application/json"
+        h.update(headers or {})
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
+        try:
+            with self._open(req, timeout=self.timeout) as resp:
+                payload = resp.read()
+        except urllib.error.HTTPError as e:
+            try:
+                p = json.loads(e.read() or b"{}")
+            except ValueError:
+                p = {}
+            raise APIError(e.code, p.get("code", "INTERNAL_ERROR"), p.get("detail", str(e)), p.get("request_id", ""), p.get("fields")) from None
+        if raw:
+            return payload
+        return json.loads(payload) if payload else None
+
+    def _p(self, project: str, *parts: str) -> str:
+        return "/v1/projects/" + _q(project) + "".join("/" + _q(p) if not p.startswith("?") else p for p in parts)
+
+    def paginate(self, path: str, page_key: str = "cursor") -> Iterator[dict[str, Any]]:
+        nxt = ""
+        while True:
+            sep = "&" if "?" in path else "?"
+            page = self.request("GET", path + (f"{sep}{page_key}={_q(nxt)}" if nxt else ""))
+            yield from page.get("items", [])
+            nxt = page.get("next") or ""
+            if not nxt:
+                return
+
+    # -- jobs ----------------------------------------------------------------------
+    def job(self, job_id: str) -> Job:
+        return Job.from_json(self.request("GET", "/v1/jobs/" + _q(job_id)))
+
+    def wait(self, job: Job | str, timeout: float = 600, poll: float = 0.5) -> Job:
+        jid = job.id if isinstance(job, Job) else job
+        deadline = time.monotonic() + timeout
+        while True:
+            j = self.job(jid)
+            if j.done:
+                return j
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"job {jid} still {j.state}")
+            time.sleep(poll)
+
+    def cancel(self, job_id: str) -> Job:
+        return Job.from_json(self.request("POST", f"/v1/jobs/{_q(job_id)}/cancel"))
+
+    # -- projects & sources ------------------------------------------------------------
+    def create_project(self, name: str) -> dict[str, Any]:
+        return self.request("POST", "/v1/projects", {"name": name})
+
+    def projects(self) -> list[dict[str, Any]]:
+        return self.request("GET", "/v1/projects")["items"]
+
+    def create_source(self, project: str, spec: dict[str, Any]) -> dict[str, Any]:
+        return self.request("POST", self._p(project, "sources"), spec)
+
+    def validate_source(self, project: str, source: str) -> dict[str, Any]:
+        return self.request("POST", self._p(project, "sources", source, "validate"))
+
+    def approve_source(self, project: str, source: str) -> dict[str, Any]:
+        return self.request("POST", self._p(project, "sources", source, "approve"))
+
+    def snapshot(self, project: str, source: str, idempotency_key: str = "", max_pages: int = 0) -> Job:
+        h = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
+        return Job.from_json(self.request("POST", self._p(project, "sources", source, "snapshot"), {"max_pages": max_pages}, h))
+
+    # -- rules & reconciliation --------------------------------------------------------
+    def create_ruleset(self, project: str, doc: dict[str, Any]) -> dict[str, Any]:
+        return self.request("POST", self._p(project, "rulesets"), doc)
+
+    def approve_ruleset(self, project: str, ruleset: str) -> dict[str, Any]:
+        return self.request("POST", self._p(project, "rulesets", ruleset, "approve"))
+
+    def reconcile(self, project: str, ruleset_id: str, cutoff: str = "", idempotency_key: str = "") -> Job:
+        h = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
+        return Job.from_json(self.request("POST", self._p(project, "reconciliations"), {"ruleset_id": ruleset_id, "cutoff": cutoff}, h))
+
+    def reconciliation(self, project: str, rec: str) -> dict[str, Any]:
+        return self.request("GET", self._p(project, "reconciliations", rec))
+
+    def findings(self, project: str, category: str = "", reconciliation_id: str = "") -> Iterator[dict[str, Any]]:
+        q = urllib.parse.urlencode({k: v for k, v in {"category": category, "reconciliation_id": reconciliation_id}.items() if v})
+        return self.paginate(self._p(project, "findings") + (f"?{q}" if q else ""))
+
+    def finding(self, project: str, finding: str) -> dict[str, Any]:
+        return self.request("GET", self._p(project, "findings", finding))
+
+    def investigate(self, project: str, finding: str, use_ai: bool = False) -> dict[str, Any]:
+        return self.request("POST", self._p(project, "findings", finding, "investigate"), {"use_ai": use_ai})
+
+    # -- recovery (lab only) -------------------------------------------------------------
+    def propose_plan(self, project: str, finding: str) -> dict[str, Any]:
+        return self.request("POST", self._p(project, "findings", finding, "recovery-plans"))
+
+    def approve_plan(self, project: str, plan: str, scope: str = "lab_rehearsal", comment: str = "", reject: bool = False) -> dict[str, Any]:
+        return self.request("POST", self._p(project, "recovery-plans", plan, "approvals"),
+                            {"decision": "reject" if reject else "approve", "scope": scope, "comment": comment})
+
+    def rehearse(self, project: str, plan: str, profile: str = "", idempotency_key: str = "") -> Job:
+        h = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
+        return Job.from_json(self.request("POST", self._p(project, "recovery-plans", plan, "lab-rehearse"), {"profile": profile} if profile else {}, h))
+
+    def trials(self, project: str, plan: str) -> list[dict[str, Any]]:
+        return self.request("GET", self._p(project, "recovery-plans", plan, "trials"))["items"]
+
+    def verify_current_state(self, project: str, plan: str) -> dict[str, Any]:
+        return self.request("POST", self._p(project, "recovery-plans", plan, "verify-current-state"))
+
+    # -- bundles -----------------------------------------------------------------------
+    def export(self, project: str, plan: str = "", finding: str = "") -> dict[str, Any]:
+        if plan:
+            return self.request("POST", self._p(project, "recovery-plans", plan, "export"))
+        return self.request("POST", self._p(project, "findings", finding, "export"))
+
+    def download_bundle(self, project: str, bundle: str) -> bytes:
+        return self.request("GET", self._p(project, "bundles", bundle, "download"), raw=True)
+
+    def replay(self, zip_bytes: bytes, trusted_key: str = "") -> dict[str, Any]:
+        q = f"?trusted_key={_q(trusted_key)}" if trusted_key else ""
+        return self.request("POST", "/v1/bundles/replay" + q, zip_bytes)
