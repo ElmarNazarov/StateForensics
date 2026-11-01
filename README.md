@@ -85,7 +85,7 @@ that denies the lab all egress. See [operations](docs/guides/operations.md).
 
 ## Measured, not claimed
 
-Benchmark: the labelled synthetic suite `benchmarks/sfbench`, results committed on 2026-10-28. It has
+Benchmark: the labelled synthetic suite `benchmarks/sfbench`, results committed on 2026-11-01. It has
 80 public cases and 24 holdout cases, and the holdout is locked by digest. Artifacts are
 in [benchmarks/results](benchmarks/results).
 
