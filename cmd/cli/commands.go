@@ -730,7 +730,7 @@ var statusAlias = map[string]string{"confirmed": "CONFIRMED_MISMATCH", "possible
 
 func cmdFindings(a *app) *cobra.Command {
 	var status string
-	c := &cobra.Command{Use: "findings [RECONCILIATION_ID]", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "findings [RECONCILIATION_ID]", Short: "List findings (non-matched results) of the project or one reconciliation", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 		cl, err := a.conn(ctx)
 		if err != nil {
