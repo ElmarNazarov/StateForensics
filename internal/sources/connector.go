@@ -124,19 +124,30 @@ func (e EnvSecrets) Resolve(ref string) (string, error) {
 
 var ErrUnsafePath = errors.New("unsafe path")
 
-// SafeJoin resolves rel under root, rejecting absolute paths, traversal and symlinks.
+// SafeJoin resolves rel under root, rejecting absolute paths, traversal and a symlink in
+// any path component below root (a symlinked directory would otherwise lead outside it).
 func SafeJoin(root, rel string) (string, error) {
 	if root == "" || rel == "" || filepath.IsAbs(rel) || strings.Contains(rel, "..") || strings.ContainsAny(rel, ":\\") && !strings.HasPrefix(rel, "./") {
 		return "", ErrUnsafePath
 	}
-	p := filepath.Join(root, filepath.FromSlash(rel))
-	absRoot, _ := filepath.Abs(root)
-	absP, _ := filepath.Abs(p)
-	if !strings.HasPrefix(absP, absRoot+string(os.PathSeparator)) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
 		return "", ErrUnsafePath
 	}
-	if fi, err := os.Lstat(absP); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+	absP, err := filepath.Abs(filepath.Join(absRoot, filepath.FromSlash(rel)))
+	if err != nil || !strings.HasPrefix(absP, absRoot+string(os.PathSeparator)) {
 		return "", ErrUnsafePath
+	}
+	cur := absRoot
+	for _, part := range strings.Split(strings.TrimPrefix(absP, absRoot+string(os.PathSeparator)), string(os.PathSeparator)) {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			break // the rest does not exist yet; nothing below can be a symlink
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", ErrUnsafePath
+		}
 	}
 	return absP, nil
 }
