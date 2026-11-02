@@ -7,11 +7,12 @@ MSYS_NO_PATHCONV := "1"
 root := replace(justfile_directory(), "\\", "/")
 go_image := "golang:1.27"
 rust_image := "rust:1.100-trixie"
+target_vol := env_var_or_default("SF_TARGET_VOL", "sf-target")
 py_image := "python:3.12-slim"
 node_image := "node:22-bookworm"
 
-go_run := "docker run --rm -v '" + root + ":/src' -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v sf-target:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src " + go_image
-rust_run := "docker run --rm -v '" + root + ":/src' -v sf-cargo:/usr/local/cargo/registry -v sf-target:/target -e CARGO_TARGET_DIR=/target -w /src " + rust_image
+go_run := "docker run --rm -v '" + root + ":/src' -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v " + target_vol + ":/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src " + go_image
+rust_run := "docker run --rm -v '" + root + ":/src' -v sf-cargo:/usr/local/cargo/registry -v " + target_vol + ":/target -e CARGO_TARGET_DIR=/target -w /src " + rust_image
 py_run := "docker run --rm -v '" + root + ":/src' -v sf-pip:/root/.cache/pip -w /src " + py_image
 node_run := "docker run --rm -v '" + root + ":/src' -v sf-npm:/root/.npm -w /src " + node_image
 
@@ -87,4 +88,4 @@ demo:
 
 # Service-level end-to-end tests (S1) against the containerized engine build.
 go-test-service: engine
-    docker run --rm -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v sf-target:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src golang:1.27 go test ./internal/service/ ./internal/lab/
+    docker run --rm -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v {{target_vol}}:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src golang:1.27 go test ./internal/service/ ./internal/lab/
