@@ -49,6 +49,9 @@ func newSQLConnector(spec domain.SourceSpec, env Env) (*sqlConnector, error) {
 	if spec.Adapter == "mysql-snapshot-v1" {
 		driver = "mysql"
 	}
+	if err := checkDSNHosts(driver, dsn, env.AllowHosts); err != nil {
+		return nil, redact(err, dsn)
+	}
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		return nil, redact(err, dsn)

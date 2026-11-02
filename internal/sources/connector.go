@@ -178,9 +178,7 @@ func Open(spec domain.SourceSpec, env Env) (Connector, error) {
 	if env.Now == nil {
 		env.Now = time.Now
 	}
-	if env.HTTP == nil {
-		env.HTTP = &http.Client{Timeout: 30 * time.Second}
-	}
+	env.HTTP = egressClient(env.HTTP, env.AllowHosts)
 	if env.Secrets == nil {
 		env.Secrets = EnvSecrets{}
 	}

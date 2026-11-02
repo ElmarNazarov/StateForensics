@@ -42,6 +42,9 @@ func newRabbitConnector(spec domain.SourceSpec, env Env) (*rabbitConnector, erro
 	if strings.Contains(url, "@") && spec.SecretRef == "" {
 		return nil, errors.New("credentials must come from secretRef, not location")
 	}
+	if err := checkURLHost(url, env.AllowHosts); err != nil {
+		return nil, redact(err, url)
+	}
 	conn, err := amqp.DialConfig(url, amqp.Config{Dial: amqp.DefaultDial(10 * time.Second)})
 	if err != nil {
 		return nil, redact(err, url)
