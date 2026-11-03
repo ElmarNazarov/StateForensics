@@ -183,9 +183,28 @@ func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service
 		cfg.LabProfile = "compose-demo@1"
 	}
 	s := &Service{Store: st, CAS: c, Engine: eng, Authz: auth.Authorizer{Store: st}, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }, Nonces: &sources.MemNonces{}}
-	s.Env = sources.Env{ImportRoot: cfg.ImportRoot, AllowHosts: cfg.AllowHosts, Now: func() time.Time { return s.Now() }, Secrets: sources.EnvSecrets{FileRoot: filepath.Join(cfg.DataDir, "secrets")}}
+	s.Env = sources.Env{ImportRoot: cfg.ImportRoot, Protected: ProtectedDataPaths(cfg.DataDir), AllowHosts: cfg.AllowHosts, Now: func() time.Time { return s.Now() },
+		Secrets: sources.EnvSecrets{FileRoot: filepath.Join(cfg.DataDir, "secrets")}}
 	s.Jobs = NewJobs(s)
 	return s
+}
+
+// ReservedDataEntries are the DataDir entries that hold platform secrets and state. File
+// sources may never read them, and the import root may not be (inside) one of them.
+var ReservedDataEntries = []string{"bootstrap-admin.token", "keys", "secrets", "cas", "meta", "tmp"}
+
+// ProtectedDataPaths returns the absolute reserved paths under dataDir.
+func ProtectedDataPaths(dataDir string) []string {
+	if dataDir == "" {
+		return nil
+	}
+	out := make([]string, 0, len(ReservedDataEntries))
+	for _, e := range ReservedDataEntries {
+		if p, err := filepath.Abs(filepath.Join(dataDir, e)); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // authorize checks the principal for an action on a project.

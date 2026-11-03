@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -86,11 +87,74 @@ type Committer interface {
 
 type Env struct {
 	ImportRoot string
-	HTTP       *http.Client
-	// AllowHosts restricts HTTP/OData/webhook egress to approved hosts (empty = deny all remote).
+	// Protected lists absolute paths (files or directories) that file sources must never
+	// read, even when they lie under ImportRoot: the platform's data directory entries
+	// (bootstrap token, signing keys, secrets, CAS, metadata).
+	Protected []string
+	HTTP      *http.Client
+	// AllowHosts restricts every remote connection (HTTP/OData incl. redirects, Kafka
+	// brokers incl. advertised ones, SQL, AMQP) to approved hosts (empty = deny all remote).
 	AllowHosts []string
 	Now        func() time.Time
 	Secrets    SecretResolver
+}
+
+// importPath resolves a file-source location under the import root and refuses protected
+// platform paths.
+func (e Env) importPath(rel string) (string, error) {
+	p, err := SafeJoin(e.ImportRoot, rel)
+	if err != nil {
+		return "", err
+	}
+	// Compare both the lexical and the symlink-resolved forms, so a root reached through a
+	// symlinked parent cannot sidestep the check.
+	cands := []string{p}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		cands = append(cands, r)
+	}
+	for _, prot := range e.Protected {
+		if prot == "" {
+			continue
+		}
+		ap, err := filepath.Abs(prot)
+		if err != nil {
+			return "", ErrUnsafePath
+		}
+		prots := []string{ap}
+		if r, err := filepath.EvalSymlinks(ap); err == nil {
+			prots = append(prots, r)
+		}
+		for _, c := range cands {
+			for _, pp := range prots {
+				if pathWithin(c, pp) {
+					return "", ErrUnsafePath
+				}
+			}
+		}
+	}
+	return p, nil
+}
+
+// pathWithin reports whether p equals dir or lies below it (both absolute, cleaned).
+func pathWithin(p, dir string) bool {
+	p, dir = filepath.Clean(p), filepath.Clean(dir)
+	if samePath(p, dir) {
+		return true
+	}
+	if !strings.HasSuffix(dir, string(os.PathSeparator)) {
+		dir += string(os.PathSeparator)
+	}
+	if runtime.GOOS == "windows" {
+		return strings.HasPrefix(strings.ToLower(p), strings.ToLower(dir))
+	}
+	return strings.HasPrefix(p, dir)
+}
+
+func samePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 type SecretResolver interface {

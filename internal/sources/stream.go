@@ -55,7 +55,7 @@ func newStreamConnector(spec domain.SourceSpec, env Env) (*streamConnector, erro
 			return nil, errors.New("scope.topics must list approved topics")
 		}
 	default:
-		p, err := SafeJoin(env.ImportRoot, spec.Location)
+		p, err := env.importPath(spec.Location)
 		if err != nil {
 			return nil, fmt.Errorf("location %q: %w", spec.Location, err)
 		}
