@@ -207,6 +207,21 @@ func ProtectedDataPaths(dataDir string) []string {
 	return out
 }
 
+// sourceEnv is the connector environment for one project: file:// secrets resolve only under
+// DataDir/secrets/<project>/, never another project's secrets.
+func (s *Service) sourceEnv(project string) sources.Env {
+	e := s.Env
+	if es, ok := e.Secrets.(sources.EnvSecrets); ok {
+		if project == "" || strings.ContainsAny(project, `/\:.`) || es.FileRoot == "" {
+			es.FileRoot = ""
+		} else {
+			es.FileRoot = filepath.Join(es.FileRoot, project)
+		}
+		e.Secrets = es
+	}
+	return e
+}
+
 // authorize checks the principal for an action on a project.
 func (s *Service) authorize(ctx context.Context, project string, a auth.Action) (*auth.Principal, error) {
 	p := auth.From(ctx)

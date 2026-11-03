@@ -161,7 +161,26 @@ type SecretResolver interface {
 	Resolve(ref string) (string, error)
 }
 
-// EnvSecrets resolves env:// and file:// references. vault:// requires an external resolver.
+// SecretEnvPrefix is the only environment-variable prefix an env:// secretRef may name, so a
+// source can never borrow platform configuration (SF_DATABASE_URL, SF_S3_*, provider keys).
+const SecretEnvPrefix = "SF_SECRET_"
+
+// ValidSecretEnvName reports whether name is an environment variable a source may reference.
+func ValidSecretEnvName(name string) bool {
+	if !strings.HasPrefix(name, SecretEnvPrefix) || len(name) == len(SecretEnvPrefix) {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// EnvSecrets resolves env:// (SF_SECRET_* only) and file:// references (inside FileRoot,
+// which the service scopes to the project's own secrets directory). vault:// requires an
+// external resolver.
 type EnvSecrets struct{ FileRoot string }
 
 func (e EnvSecrets) Resolve(ref string) (string, error) {
@@ -169,7 +188,11 @@ func (e EnvSecrets) Resolve(ref string) (string, error) {
 	case ref == "":
 		return "", nil
 	case strings.HasPrefix(ref, "env://"):
-		v := os.Getenv(strings.TrimPrefix(ref, "env://"))
+		name := strings.TrimPrefix(ref, "env://")
+		if !ValidSecretEnvName(name) {
+			return "", fmt.Errorf("secret %s: env:// references must name a %s* variable", ref, SecretEnvPrefix)
+		}
+		v := os.Getenv(name)
 		if v == "" {
 			return "", fmt.Errorf("secret %s is not set", ref)
 		}
