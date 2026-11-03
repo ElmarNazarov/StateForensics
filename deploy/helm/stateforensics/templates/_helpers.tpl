@@ -7,6 +7,8 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- define "sf.env" -}}
 - name: SF_DATA_DIR
   value: /data
+- name: SF_IMPORT_ROOT
+  value: /imports
 {{- if .Values.lab.enabled }}
 - name: SF_LAB_PROFILES
   value: "compose-demo@1=http://{{ include "sf.name" . }}-lab:8099"
@@ -39,11 +41,18 @@ containers:
     resources: {{- toYaml (.resources | default dict) | nindent 6 }}
     volumeMounts:
       - { name: data, mountPath: /data }
+      - { name: imports, mountPath: /imports, readOnly: true }
       - { name: tmp, mountPath: /tmp }
 volumes:
   - name: data
     {{- if .root.Values.persistence.existingClaim }}
     persistentVolumeClaim: { claimName: {{ .root.Values.persistence.existingClaim }} }
+    {{- else }}
+    emptyDir: {}
+    {{- end }}
+  - name: imports
+    {{- if .root.Values.imports.existingClaim }}
+    persistentVolumeClaim: { claimName: {{ .root.Values.imports.existingClaim }}, readOnly: true }
     {{- else }}
     emptyDir: {}
     {{- end }}

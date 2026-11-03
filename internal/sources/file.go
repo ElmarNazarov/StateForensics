@@ -37,7 +37,7 @@ type fileConnector struct {
 }
 
 func newFileConnector(spec domain.SourceSpec, env Env, format string) (*fileConnector, error) {
-	p, err := SafeJoin(env.ImportRoot, spec.Location)
+	p, err := env.importPath(spec.Location)
 	if err != nil {
 		return nil, fmt.Errorf("location %q: %w", spec.Location, err)
 	}

@@ -16,6 +16,10 @@ s3:
   bucket: stateforensics
 persistence:
   existingClaim: ""
+# File sources read only SF_IMPORT_ROOT=/imports, mounted read-only and separate from /data
+# (bootstrap token, signing key, secrets). Point it at a claim holding the files to import.
+imports:
+  existingClaim: ""
 
 api:
   replicas: 2
