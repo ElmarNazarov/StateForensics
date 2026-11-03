@@ -144,6 +144,9 @@ func (s *Service) PurgeExpired(ctx context.Context) map[string]int {
 	var projects []domain.Project
 	_ = listAll(ctx, s.Store, storage.KProject, "*", nil, &projects)
 	for _, pr := range projects {
+		if n := s.purgeWebhookNonces(ctx, pr.ID); n > 0 {
+			out["webhook_nonces"] += n
+		}
 		if pr.Retention.LegalHold {
 			continue
 		}

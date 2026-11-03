@@ -159,6 +159,7 @@ type Service struct {
 	Cfg    Config
 	AI     AIProvider
 	Lab    LabRunner
+	// Nonces overrides the webhook replay store; nil uses the metadata store.
 	Nonces sources.NonceStore
 	Now    func() time.Time
 	Jobs   *Jobs
@@ -182,7 +183,7 @@ func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service
 	if cfg.LabProfile == "" {
 		cfg.LabProfile = "compose-demo@1"
 	}
-	s := &Service{Store: st, CAS: c, Engine: eng, Authz: auth.Authorizer{Store: st}, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }, Nonces: &sources.MemNonces{}}
+	s := &Service{Store: st, CAS: c, Engine: eng, Authz: auth.Authorizer{Store: st}, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }}
 	s.Env = sources.Env{ImportRoot: cfg.ImportRoot, Protected: ProtectedDataPaths(cfg.DataDir), AllowHosts: cfg.AllowHosts, Now: func() time.Time { return s.Now() },
 		Secrets: sources.EnvSecrets{FileRoot: filepath.Join(cfg.DataDir, "secrets")}}
 	s.Jobs = NewJobs(s)
@@ -220,6 +221,15 @@ func (s *Service) sourceEnv(project string) sources.Env {
 		e.Secrets = es
 	}
 	return e
+}
+
+// nonceStore returns the webhook replay store for a project: the configured override, or the
+// shared metadata store (works across API replicas and restarts).
+func (s *Service) nonceStore(project string) sources.NonceStore {
+	if s.Nonces != nil {
+		return s.Nonces
+	}
+	return storeNonces{st: s.Store, project: project}
 }
 
 // authorize checks the principal for an action on a project.
