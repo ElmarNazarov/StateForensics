@@ -292,21 +292,21 @@ func TestWebhookSignatureReplayAndStale(t *testing.T) {
 	body := []byte(`{"event_id":"e1","order":"O-1"}`)
 	sig := SignWebhook(secret, now, body)
 	n := &MemNonces{}
-	recs, err := VerifyWebhook(spec, secret, sig, "", body, now, n)
+	recs, err := VerifyWebhook(context.Background(), spec, secret, sig, "", body, now, n)
 	if err != nil || len(recs) != 1 || *recs[0].EventID != "e1" {
 		t.Fatalf("valid webhook rejected: %v", err)
 	}
-	if _, err := VerifyWebhook(spec, secret, sig, "", body, now, n); !errors.Is(err, ErrWebhookReplay) {
+	if _, err := VerifyWebhook(context.Background(), spec, secret, sig, "", body, now, n); !errors.Is(err, ErrWebhookReplay) {
 		t.Fatalf("replay not detected: %v", err)
 	}
-	if _, err := VerifyWebhook(spec, secret, sig, "", []byte(`{"event_id":"e2"}`), now, &MemNonces{}); !errors.Is(err, ErrWebhookSignature) {
+	if _, err := VerifyWebhook(context.Background(), spec, secret, sig, "", []byte(`{"event_id":"e2"}`), now, &MemNonces{}); !errors.Is(err, ErrWebhookSignature) {
 		t.Fatalf("tampered body accepted: %v", err)
 	}
 	old := SignWebhook(secret, now.Add(-time.Hour), body)
-	if _, err := VerifyWebhook(spec, secret, old, "", body, now, &MemNonces{}); !errors.Is(err, ErrWebhookStale) {
+	if _, err := VerifyWebhook(context.Background(), spec, secret, old, "", body, now, &MemNonces{}); !errors.Is(err, ErrWebhookStale) {
 		t.Fatalf("stale webhook accepted: %v", err)
 	}
-	if _, err := VerifyWebhook(spec, []byte("other"), sig, "", body, now, &MemNonces{}); !errors.Is(err, ErrWebhookSignature) {
+	if _, err := VerifyWebhook(context.Background(), spec, []byte("other"), sig, "", body, now, &MemNonces{}); !errors.Is(err, ErrWebhookSignature) {
 		t.Fatal("wrong secret accepted")
 	}
 }

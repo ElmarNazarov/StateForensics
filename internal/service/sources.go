@@ -597,7 +597,7 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 	if err != nil || secret == "" {
 		return 0, Denied("webhook secret unavailable")
 	}
-	recs, err := sources.VerifyWebhook(src.Spec, []byte(secret), sig, nonce, body, s.Now(), s.Nonces)
+	recs, err := sources.VerifyWebhook(ctx, src.Spec, []byte(secret), sig, nonce, body, s.Now(), s.nonceStore(project))
 	if err != nil {
 		if errors.Is(err, sources.ErrWebhookReplay) {
 			return 0, Conflict("%v", err)
