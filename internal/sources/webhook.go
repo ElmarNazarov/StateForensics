@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,18 +29,21 @@ func (w webhookConnector) ReadPage(context.Context, map[string]string, int) (Pag
 }
 func (w webhookConnector) Close() error { return nil }
 
-// NonceStore remembers accepted signatures/nonces for the replay window.
+// NonceStore remembers accepted signatures/nonces for the replay window. Deployments with
+// more than one API process must use a shared, persistent implementation (the service backs
+// it with the metadata store); MemNonces is for single-process tests and tools.
 type NonceStore interface {
 	// Seen records key and reports whether it had already been recorded within ttl.
-	Seen(key string, ttl time.Duration, now time.Time) bool
+	Seen(ctx context.Context, key string, ttl time.Duration, now time.Time) (bool, error)
 }
 
+// MemNonces is an in-process NonceStore.
 type MemNonces struct {
 	mu sync.Mutex
 	m  map[string]time.Time
 }
 
-func (n *MemNonces) Seen(key string, ttl time.Duration, now time.Time) bool {
+func (n *MemNonces) Seen(_ context.Context, key string, ttl time.Duration, now time.Time) (bool, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.m == nil {
@@ -51,10 +55,10 @@ func (n *MemNonces) Seen(key string, ttl time.Duration, now time.Time) bool {
 		}
 	}
 	if _, ok := n.m[key]; ok {
-		return true
+		return true, nil
 	}
 	n.m[key] = now
-	return false
+	return false, nil
 }
 
 var (
@@ -74,9 +78,12 @@ func SignWebhook(secret []byte, t time.Time, body []byte) string {
 	return "t=" + ts + ",v1=" + hex.EncodeToString(m.Sum(nil))
 }
 
-// VerifyWebhook checks signature (constant time), timestamp tolerance and nonce replay, then
-// parses the body (object or array of objects) into raw records.
-func VerifyWebhook(spec domain.SourceSpec, secret []byte, sigHeader, nonce string, body []byte, now time.Time, nonces NonceStore) ([]RawRecord, error) {
+// VerifyWebhook checks signature (constant time), timestamp tolerance and replay, then
+// parses the body (object or array of objects) into raw records. Replay detection is keyed on
+// the signature, which the sender cannot vary without the secret; the optional X-SF-Nonce is
+// not signed, so it is recorded in addition (a reused nonce is a replay) but never replaces
+// the signature key.
+func VerifyWebhook(ctx context.Context, spec domain.SourceSpec, secret []byte, sigHeader, nonce string, body []byte, now time.Time, nonces NonceStore) ([]RawRecord, error) {
 	if len(secret) == 0 {
 		return nil, ErrWebhookSignature
 	}
@@ -101,12 +108,21 @@ func VerifyWebhook(spec domain.SourceSpec, secret []byte, sigHeader, nonce strin
 	if d := now.Sub(time.Unix(sec, 0)); d > WebhookTolerance || d < -WebhookTolerance {
 		return nil, ErrWebhookStale
 	}
-	key := spec.SourceID + "|" + sig
-	if nonce != "" {
-		key = spec.SourceID + "|n|" + nonce
+	if nonces == nil {
+		return nil, errors.New("webhook replay store unavailable")
 	}
-	if nonces.Seen(key, 2*WebhookTolerance, now) {
-		return nil, ErrWebhookReplay
+	keys := []string{spec.SourceID + "|s|" + strings.ToLower(sig)}
+	if nonce != "" {
+		keys = append(keys, spec.SourceID+"|n|"+nonce)
+	}
+	for _, key := range keys {
+		seen, err := nonces.Seen(ctx, key, 2*WebhookTolerance, now)
+		if err != nil {
+			return nil, fmt.Errorf("webhook replay store: %w", err)
+		}
+		if seen {
+			return nil, ErrWebhookReplay
+		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()

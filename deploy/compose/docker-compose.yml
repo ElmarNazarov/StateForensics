@@ -16,8 +16,12 @@ x-app: &app
     SF_DATABASE_URL: postgres://stateforensics:${SF_DB_PASSWORD:-local-dev-only}@db:5432/stateforensics?sslmode=disable
     SF_LAB_PROFILES: compose-demo@1=http://lab:8099
     SF_DATA_DIR: /data
+    # File sources read only this dedicated, read-only directory, never /data (which holds
+    # the bootstrap token, signing key, secrets and CAS).
+    SF_IMPORT_ROOT: /imports
   volumes:
     - sfdata:/data
+    - sfimports:/imports:ro
   depends_on:
     db:
       condition: service_healthy
@@ -76,3 +80,4 @@ networks:
 volumes:
   pgdata: {}
   sfdata: {}
+  sfimports: {}

@@ -142,8 +142,8 @@ func TestAPIWebhookSignatureAndReplay(t *testing.T) {
 	alice := client{t: t, base: base, token: mint("alice", false)}
 	_, prj, _ := alice.do("POST", "/v1/projects", map[string]any{"name": "wh"}, nil)
 	pid := prj["id"].(string)
-	t.Setenv("SF_TEST_WH_SECRET", "whsec-test-value")
-	spec := domain.SourceSpec{SourceID: "shop", Adapter: "webhook-v1", SchemaVersion: "v1", SecretRef: "env://SF_TEST_WH_SECRET", Scope: domain.SourceScope{EntityType: "order"},
+	t.Setenv("SF_SECRET_TEST_WH", "whsec-test-value")
+	spec := domain.SourceSpec{SourceID: "shop", Adapter: "webhook-v1", SchemaVersion: "v1", SecretRef: "env://SF_SECRET_TEST_WH", Scope: domain.SourceScope{EntityType: "order"},
 		Keys: map[string][]string{"order": {"order_id"}}, Fields: map[string]domain.FieldDef{"order_id": {Type: "id"}, "total": {Type: "decimal"}}, EventID: domain.EventIDSpec{Field: "event_id"}}
 	code, src, _ := alice.do("POST", "/v1/projects/"+pid+"/sources", spec, nil)
 	if code != 201 {

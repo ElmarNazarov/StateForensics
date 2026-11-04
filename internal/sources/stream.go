@@ -55,7 +55,7 @@ func newStreamConnector(spec domain.SourceSpec, env Env) (*streamConnector, erro
 			return nil, errors.New("scope.topics must list approved topics")
 		}
 	default:
-		p, err := SafeJoin(env.ImportRoot, spec.Location)
+		p, err := env.importPath(spec.Location)
 		if err != nil {
 			return nil, fmt.Errorf("location %q: %w", spec.Location, err)
 		}
@@ -139,7 +139,8 @@ func (c *streamConnector) Discover(ctx context.Context) (Discovery, error) {
 func (c *streamConnector) kafka(ctx context.Context, cursor map[string]string, limit int) ([]stream, error) {
 	if c.client == nil {
 		cl, err := kgo.NewClient(kgo.SeedBrokers(c.brokers...), kgo.ConsumeTopics(c.spec.Scope.Topics...),
-			kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.DisableAutoCommit())
+			kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.DisableAutoCommit(),
+			kgo.Dialer(egressDialer(c.env.AllowHosts)))
 		if err != nil {
 			return nil, err
 		}

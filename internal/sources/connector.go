@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -86,18 +87,100 @@ type Committer interface {
 
 type Env struct {
 	ImportRoot string
-	HTTP       *http.Client
-	// AllowHosts restricts HTTP/OData/webhook egress to approved hosts (empty = deny all remote).
+	// Protected lists absolute paths (files or directories) that file sources must never
+	// read, even when they lie under ImportRoot: the platform's data directory entries
+	// (bootstrap token, signing keys, secrets, CAS, metadata).
+	Protected []string
+	HTTP      *http.Client
+	// AllowHosts restricts every remote connection (HTTP/OData incl. redirects, Kafka
+	// brokers incl. advertised ones, SQL, AMQP) to approved hosts (empty = deny all remote).
 	AllowHosts []string
 	Now        func() time.Time
 	Secrets    SecretResolver
+}
+
+// importPath resolves a file-source location under the import root and refuses protected
+// platform paths.
+func (e Env) importPath(rel string) (string, error) {
+	p, err := SafeJoin(e.ImportRoot, rel)
+	if err != nil {
+		return "", err
+	}
+	// Compare both the lexical and the symlink-resolved forms, so a root reached through a
+	// symlinked parent cannot sidestep the check.
+	cands := []string{p}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		cands = append(cands, r)
+	}
+	for _, prot := range e.Protected {
+		if prot == "" {
+			continue
+		}
+		ap, err := filepath.Abs(prot)
+		if err != nil {
+			return "", ErrUnsafePath
+		}
+		prots := []string{ap}
+		if r, err := filepath.EvalSymlinks(ap); err == nil {
+			prots = append(prots, r)
+		}
+		for _, c := range cands {
+			for _, pp := range prots {
+				if pathWithin(c, pp) {
+					return "", ErrUnsafePath
+				}
+			}
+		}
+	}
+	return p, nil
+}
+
+// pathWithin reports whether p equals dir or lies below it (both absolute, cleaned).
+func pathWithin(p, dir string) bool {
+	p, dir = filepath.Clean(p), filepath.Clean(dir)
+	if samePath(p, dir) {
+		return true
+	}
+	if !strings.HasSuffix(dir, string(os.PathSeparator)) {
+		dir += string(os.PathSeparator)
+	}
+	if runtime.GOOS == "windows" {
+		return strings.HasPrefix(strings.ToLower(p), strings.ToLower(dir))
+	}
+	return strings.HasPrefix(p, dir)
+}
+
+func samePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 type SecretResolver interface {
 	Resolve(ref string) (string, error)
 }
 
-// EnvSecrets resolves env:// and file:// references. vault:// requires an external resolver.
+// SecretEnvPrefix is the only environment-variable prefix an env:// secretRef may name, so a
+// source can never borrow platform configuration (SF_DATABASE_URL, SF_S3_*, provider keys).
+const SecretEnvPrefix = "SF_SECRET_"
+
+// ValidSecretEnvName reports whether name is an environment variable a source may reference.
+func ValidSecretEnvName(name string) bool {
+	if !strings.HasPrefix(name, SecretEnvPrefix) || len(name) == len(SecretEnvPrefix) {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// EnvSecrets resolves env:// (SF_SECRET_* only) and file:// references (inside FileRoot,
+// which the service scopes to the project's own secrets directory). vault:// requires an
+// external resolver.
 type EnvSecrets struct{ FileRoot string }
 
 func (e EnvSecrets) Resolve(ref string) (string, error) {
@@ -105,7 +188,11 @@ func (e EnvSecrets) Resolve(ref string) (string, error) {
 	case ref == "":
 		return "", nil
 	case strings.HasPrefix(ref, "env://"):
-		v := os.Getenv(strings.TrimPrefix(ref, "env://"))
+		name := strings.TrimPrefix(ref, "env://")
+		if !ValidSecretEnvName(name) {
+			return "", fmt.Errorf("secret %s: env:// references must name a %s* variable", ref, SecretEnvPrefix)
+		}
+		v := os.Getenv(name)
 		if v == "" {
 			return "", fmt.Errorf("secret %s is not set", ref)
 		}
@@ -124,19 +211,30 @@ func (e EnvSecrets) Resolve(ref string) (string, error) {
 
 var ErrUnsafePath = errors.New("unsafe path")
 
-// SafeJoin resolves rel under root, rejecting absolute paths, traversal and symlinks.
+// SafeJoin resolves rel under root, rejecting absolute paths, traversal and a symlink in
+// any path component below root (a symlinked directory would otherwise lead outside it).
 func SafeJoin(root, rel string) (string, error) {
 	if root == "" || rel == "" || filepath.IsAbs(rel) || strings.Contains(rel, "..") || strings.ContainsAny(rel, ":\\") && !strings.HasPrefix(rel, "./") {
 		return "", ErrUnsafePath
 	}
-	p := filepath.Join(root, filepath.FromSlash(rel))
-	absRoot, _ := filepath.Abs(root)
-	absP, _ := filepath.Abs(p)
-	if !strings.HasPrefix(absP, absRoot+string(os.PathSeparator)) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
 		return "", ErrUnsafePath
 	}
-	if fi, err := os.Lstat(absP); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+	absP, err := filepath.Abs(filepath.Join(absRoot, filepath.FromSlash(rel)))
+	if err != nil || !strings.HasPrefix(absP, absRoot+string(os.PathSeparator)) {
 		return "", ErrUnsafePath
+	}
+	cur := absRoot
+	for _, part := range strings.Split(strings.TrimPrefix(absP, absRoot+string(os.PathSeparator)), string(os.PathSeparator)) {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			break // the rest does not exist yet; nothing below can be a symlink
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", ErrUnsafePath
+		}
 	}
 	return absP, nil
 }
@@ -178,9 +276,7 @@ func Open(spec domain.SourceSpec, env Env) (Connector, error) {
 	if env.Now == nil {
 		env.Now = time.Now
 	}
-	if env.HTTP == nil {
-		env.HTTP = &http.Client{Timeout: 30 * time.Second}
-	}
+	env.HTTP = egressClient(env.HTTP, env.AllowHosts)
 	if env.Secrets == nil {
 		env.Secrets = EnvSecrets{}
 	}

@@ -180,14 +180,14 @@ func odataServer(t *testing.T, failPage2 bool) *httptest.Server {
 
 func httpEnv(srv *httptest.Server) Env {
 	u, _ := url.Parse(srv.URL)
-	os.Setenv("SF_TEST_ODATA_TOKEN", "zq-secret-77")
+	os.Setenv("SF_SECRET_TEST_ODATA_TOKEN", "zq-secret-77")
 	return Env{AllowHosts: []string{u.Host}, HTTP: srv.Client(), Now: fixedNow, Secrets: EnvSecrets{}}
 }
 
 func TestODataPaginationAndDelta(t *testing.T) {
 	srv := odataServer(t, false)
 	defer srv.Close()
-	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}, EventID: domain.EventIDSpec{Field: "Ref_Key"}}
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_SECRET_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}, EventID: domain.EventIDSpec{Field: "Ref_Key"}}
 	c, err := Open(spec, httpEnv(srv))
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +201,7 @@ func TestODataPaginationAndDelta(t *testing.T) {
 func TestODataMissingPageBecomesGap(t *testing.T) {
 	srv := odataServer(t, true)
 	defer srv.Close()
-	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}}
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_SECRET_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}}
 	c, _ := Open(spec, httpEnv(srv))
 	recs, _, gaps, last := readAll(t, c, 2)
 	if len(recs) != 2 || len(gaps) != 1 || last.Completeness != "partial" {
@@ -292,21 +292,21 @@ func TestWebhookSignatureReplayAndStale(t *testing.T) {
 	body := []byte(`{"event_id":"e1","order":"O-1"}`)
 	sig := SignWebhook(secret, now, body)
 	n := &MemNonces{}
-	recs, err := VerifyWebhook(spec, secret, sig, "", body, now, n)
+	recs, err := VerifyWebhook(context.Background(), spec, secret, sig, "", body, now, n)
 	if err != nil || len(recs) != 1 || *recs[0].EventID != "e1" {
 		t.Fatalf("valid webhook rejected: %v", err)
 	}
-	if _, err := VerifyWebhook(spec, secret, sig, "", body, now, n); !errors.Is(err, ErrWebhookReplay) {
+	if _, err := VerifyWebhook(context.Background(), spec, secret, sig, "", body, now, n); !errors.Is(err, ErrWebhookReplay) {
 		t.Fatalf("replay not detected: %v", err)
 	}
-	if _, err := VerifyWebhook(spec, secret, sig, "", []byte(`{"event_id":"e2"}`), now, &MemNonces{}); !errors.Is(err, ErrWebhookSignature) {
+	if _, err := VerifyWebhook(context.Background(), spec, secret, sig, "", []byte(`{"event_id":"e2"}`), now, &MemNonces{}); !errors.Is(err, ErrWebhookSignature) {
 		t.Fatalf("tampered body accepted: %v", err)
 	}
 	old := SignWebhook(secret, now.Add(-time.Hour), body)
-	if _, err := VerifyWebhook(spec, secret, old, "", body, now, &MemNonces{}); !errors.Is(err, ErrWebhookStale) {
+	if _, err := VerifyWebhook(context.Background(), spec, secret, old, "", body, now, &MemNonces{}); !errors.Is(err, ErrWebhookStale) {
 		t.Fatalf("stale webhook accepted: %v", err)
 	}
-	if _, err := VerifyWebhook(spec, []byte("other"), sig, "", body, now, &MemNonces{}); !errors.Is(err, ErrWebhookSignature) {
+	if _, err := VerifyWebhook(context.Background(), spec, []byte("other"), sig, "", body, now, &MemNonces{}); !errors.Is(err, ErrWebhookSignature) {
 		t.Fatal("wrong secret accepted")
 	}
 }

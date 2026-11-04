@@ -60,6 +60,11 @@ func (c *httpConnector) get(ctx context.Context, u string) ([]byte, int, error) 
 	if err != nil || !hostAllowed(pu.Host, c.env.AllowHosts) {
 		return nil, 0, fmt.Errorf("next link host not allowed")
 	}
+	// A next link keeps the scheme of the approved location: https never drops to http, so
+	// the bearer token is never sent in clear.
+	if base, err := url.Parse(c.spec.Location); err != nil || !strings.EqualFold(pu.Scheme, base.Scheme) {
+		return nil, 0, fmt.Errorf("next link scheme %q differs from the approved location", pu.Scheme)
+	}
 	var lastErr error
 	var status int
 	for attempt := 0; attempt < 4; attempt++ {
