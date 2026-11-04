@@ -217,10 +217,12 @@ func (s *Service) StartReconciliation(ctx context.Context, project string, req R
 	if rs.Status != "approved" {
 		return domain.Job{}, &Error{Code: CodeApprovalRequired, Status: 403, Message: "rule set must be approved before reconciliation"}
 	}
-	if req.Cutoff == "" {
-		req.Cutoff = s.Now().Format(time.RFC3339)
-	} else if _, err := time.Parse(time.RFC3339Nano, req.Cutoff); err != nil {
-		return domain.Job{}, Invalid("cutoff must be RFC 3339")
+	// An omitted cutoff stays omitted in the job input, so the idempotency hash covers the
+	// request as sent: a retry of the same request is the same job. The job resolves it.
+	if req.Cutoff != "" {
+		if _, err := time.Parse(time.RFC3339Nano, req.Cutoff); err != nil {
+			return domain.Job{}, Invalid("cutoff must be RFC 3339")
+		}
 	}
 	return s.Jobs.Submit(ctx, project, "reconcile", req, idemKey)
 }
@@ -240,6 +242,10 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	if err != nil {
 		return nil, Invalid("entityTypes: %v", err)
 	}
+	if req.Cutoff == "" {
+		req.Cutoff = s.Now().Format(time.RFC3339)
+	}
+	s.finalizeEarlierAttempts(ctx, project, job.ID)
 	rec := domain.Reconciliation{ID: domain.NewID("rec"), ProjectID: project, State: domain.RecAligning, RuleSetID: rs.ID, RuleVersion: rs.Version, RuleHash: rs.Hash,
 		Cutoff: req.Cutoff, Sources: srcNames, ScheduleID: req.ScheduleID, JobID: job.ID, CreatedBy: job.CreatedBy, CreatedAt: s.Now(), Parameters: req.Parameters}
 	if err := s.Store.Create(ctx, storage.KReconciliation, project, rec.ID, rec); err != nil {
@@ -382,6 +388,32 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	}
 	s.audit(ctx, project, "reconcile.complete", rec.ID, map[string]any{"digest": rec.Digest, "events": nEvents, "findings": counts, "candidates": nCand})
 	return map[string]any{"reconciliation_id": rec.ID, "digest": rec.Digest, "by_category": counts, "stored_findings": stored, "match_candidates": nCand}, nil
+}
+
+// finalizeEarlierAttempts marks reconciliations left non-terminal by an earlier attempt of
+// the same job (worker crash, lease expiry → re-queue) as FAILED, so no record stays in
+// ALIGNING/MATCHING forever next to the retry.
+func (s *Service) finalizeEarlierAttempts(ctx context.Context, project, jobID string) {
+	var prev []domain.Reconciliation
+	if err := listAll(ctx, s.Store, storage.KReconciliation, project, map[string]any{"job_id": jobID}, &prev); err != nil {
+		return
+	}
+	for _, p := range prev {
+		switch p.State {
+		case domain.RecCompleted, domain.RecFailed, domain.RecCancelled:
+			continue
+		}
+		var r domain.Reconciliation
+		_ = s.Store.Update(ctx, storage.KReconciliation, project, p.ID, &r, func() error {
+			switch r.State {
+			case domain.RecCompleted, domain.RecFailed, domain.RecCancelled:
+				return nil
+			}
+			now := s.Now()
+			r.State, r.Error, r.FinishedAt = domain.RecFailed, "superseded by a retry of job "+jobID, &now
+			return nil
+		})
+	}
 }
 
 func (s *Service) retention(ctx context.Context, project string) time.Duration {
