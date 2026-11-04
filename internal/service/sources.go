@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -59,6 +60,10 @@ func ValidateSpec(spec domain.SourceSpec) map[string]string {
 	}
 	if strings.Contains(spec.Location, "@") && strings.Contains(spec.Location, "://") {
 		errs["location"] = "credentials must not be embedded in location; use secretRef"
+	} else if p := credentialQueryParam(spec.Location); p != "" {
+		// The location is stored, echoed in gaps, errors and connector health: a token in its
+		// query string would leak there (adapters.md rule 2).
+		errs["location"] = fmt.Sprintf("query parameter %q looks like a credential; use secretRef", p)
 	}
 	switch spec.Time.DSTPolicy {
 	case "", "reject", "earliest", "latest":
@@ -69,6 +74,33 @@ func ValidateSpec(spec domain.SourceSpec) map[string]string {
 		errs["time.allowedLateSeconds"] = "must be >= 0"
 	}
 	return errs
+}
+
+var credentialParamParts = []string{"token", "secret", "password", "passwd", "signature", "apikey", "api_key", "access_key", "credential", "authorization"}
+
+// credentialQueryParam returns the first query parameter of a URL location whose name looks
+// like a credential (token, key, secret, signature, password), or "".
+func credentialQueryParam(location string) string {
+	if !strings.Contains(location, "://") {
+		return ""
+	}
+	u, err := url.Parse(location)
+	if err != nil {
+		return ""
+	}
+	for name := range u.Query() {
+		n := strings.ReplaceAll(strings.ToLower(strings.TrimLeft(name, "$")), "-", "_")
+		switch {
+		case n == "key" || n == "sig" || n == "auth" || n == "pwd" || n == "pass" || strings.HasSuffix(n, "_key") || strings.HasSuffix(n, "_sig"):
+			return name
+		}
+		for _, part := range credentialParamParts {
+			if strings.Contains(n, part) {
+				return name
+			}
+		}
+	}
+	return ""
 }
 
 func (s *Service) CreateSource(ctx context.Context, project string, spec domain.SourceSpec) (domain.Source, error) {
