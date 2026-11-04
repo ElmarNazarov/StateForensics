@@ -215,6 +215,8 @@ func (s *Service) SetSourceState(ctx context.Context, project, id, state string)
 }
 
 // ValidateSource connects read-only, discovers fields/partitions and checks privileges.
+// Before the source owner approves the read scopes it performs only the static checks: no
+// connection, no sample read, no field discovery (approval is required before reading).
 func (s *Service) ValidateSource(ctx context.Context, project, id string) (sources.Discovery, error) {
 	if _, err := s.authorize(ctx, project, auth.SourceWrite); err != nil {
 		return sources.Discovery{}, err
@@ -222,6 +224,16 @@ func (s *Service) ValidateSource(ctx context.Context, project, id string) (sourc
 	var src domain.Source
 	if err := s.Store.Get(ctx, storage.KSource, project, id, &src); err != nil {
 		return sources.Discovery{}, err
+	}
+	if !src.Approved || src.Revoked {
+		ets := make([]string, 0, len(src.Spec.Keys))
+		for et := range src.Spec.Keys {
+			ets = append(ets, et)
+		}
+		sort.Strings(ets)
+		s.audit(ctx, project, "source.validate", id, map[string]any{"ok": true, "static_only": true})
+		return sources.Discovery{Capabilities: src.Capabilities, EntityTypes: ets, Fields: []string{}, PIIPreview: map[string]string{},
+			Warnings: []string{"static checks only: connectivity and field discovery read the source and run after source-owner approval"}}, nil
 	}
 	c, err := sources.Open(src.Spec, s.Env)
 	var d sources.Discovery
