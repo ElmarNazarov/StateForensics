@@ -57,6 +57,12 @@ func ValidateSpec(spec domain.SourceSpec) map[string]string {
 	if spec.SecretRef != "" && !strings.HasPrefix(spec.SecretRef, "env://") && !strings.HasPrefix(spec.SecretRef, "file://") && !strings.HasPrefix(spec.SecretRef, "vault://") {
 		errs["secretRef"] = "must be a reference (env://, file://, vault://), never an inline secret"
 	}
+	if name, ok := strings.CutPrefix(spec.SecretRef, "env://"); ok && !sources.ValidSecretEnvName(name) {
+		errs["secretRef"] = "env:// references must name a " + sources.SecretEnvPrefix + "* variable; platform configuration is never a source secret"
+	}
+	if rel, ok := strings.CutPrefix(spec.SecretRef, "file://"); ok && (rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..")) {
+		errs["secretRef"] = "file:// references are relative to the project's secrets directory"
+	}
 	if strings.Contains(spec.Location, "@") && strings.Contains(spec.Location, "://") {
 		errs["location"] = "credentials must not be embedded in location; use secretRef"
 	}
@@ -191,7 +197,7 @@ func (s *Service) ValidateSource(ctx context.Context, project, id string) (sourc
 	if err := s.Store.Get(ctx, storage.KSource, project, id, &src); err != nil {
 		return sources.Discovery{}, err
 	}
-	c, err := sources.Open(src.Spec, s.Env)
+	c, err := sources.Open(src.Spec, s.sourceEnv(project))
 	var d sources.Discovery
 	if err == nil {
 		d, err = c.Discover(ctx)
@@ -311,7 +317,7 @@ func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) 
 	if err != nil {
 		return IngestResult{}, err
 	}
-	conn, err := sources.Open(src.Spec, s.Env)
+	conn, err := sources.Open(src.Spec, s.sourceEnv(project))
 	if err != nil {
 		s.markSource(ctx, project, id, domain.SrcFailed, err.Error(), "")
 		return IngestResult{}, Invalid("open source: %v", err)
@@ -587,11 +593,11 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 	if src.Spec.Adapter != "webhook-v1" || !src.Approved || src.Revoked || src.State == domain.SrcPaused || src.State == domain.SrcStopped {
 		return 0, NotFound()
 	}
-	secret, err := s.Env.Secrets.Resolve(src.Spec.SecretRef)
+	secret, err := s.sourceEnv(project).Secrets.Resolve(src.Spec.SecretRef)
 	if err != nil || secret == "" {
 		return 0, Denied("webhook secret unavailable")
 	}
-	recs, err := sources.VerifyWebhook(src.Spec, []byte(secret), sig, nonce, body, s.Now(), s.Nonces)
+	recs, err := sources.VerifyWebhook(ctx, src.Spec, []byte(secret), sig, nonce, body, s.Now(), s.nonceStore(project))
 	if err != nil {
 		if errors.Is(err, sources.ErrWebhookReplay) {
 			return 0, Conflict("%v", err)

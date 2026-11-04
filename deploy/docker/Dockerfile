@@ -34,13 +34,14 @@ FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin sf \
-    && mkdir -p /data && chown sf /data
+    && mkdir -p /data /imports && chown sf /data /imports
 COPY --from=engine /sf-engine /usr/local/bin/sf-engine
 COPY --from=go /out/ /usr/local/bin/
 COPY --from=web /web/out /usr/share/stateforensics/web
 ENV SF_ENGINE_BIN=/usr/local/bin/sf-engine \
     SF_WEB_DIR=/usr/share/stateforensics/web \
     SF_DATA_DIR=/data \
+    SF_IMPORT_ROOT=/imports \
     SF_LISTEN=0.0.0.0:8080
 USER 10001
 WORKDIR /data

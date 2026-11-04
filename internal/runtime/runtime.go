@@ -59,6 +59,77 @@ func EngineBin() string {
 	return name
 }
 
+// DefaultImportDir is the import root under the data directory when SF_IMPORT_ROOT is unset.
+const DefaultImportDir = "imports"
+
+// CheckImportRoot refuses an import root that would expose platform state to file sources:
+// the data directory itself, any directory that contains it (except in personal local mode,
+// where reserved entries are still blocked on every read), or a reserved entry inside it.
+func CheckImportRoot(importRoot, dataDir string, local bool) error {
+	ir, err := absReal(importRoot)
+	if err != nil {
+		return fmt.Errorf("import root %q: %w", importRoot, err)
+	}
+	dd, err := absReal(dataDir)
+	if err != nil {
+		return fmt.Errorf("data dir %q: %w", dataDir, err)
+	}
+	if samePath(ir, dd) {
+		return fmt.Errorf("SF_IMPORT_ROOT (%s) must not be the data directory; use a dedicated directory such as %s", ir, filepath.Join(dd, DefaultImportDir))
+	}
+	if within(dd, ir) && !local {
+		return fmt.Errorf("SF_IMPORT_ROOT (%s) must not contain the data directory (%s); use a dedicated directory", ir, dd)
+	}
+	for _, e := range service.ReservedDataEntries {
+		if within(ir, filepath.Join(dd, e)) {
+			return fmt.Errorf("SF_IMPORT_ROOT (%s) must not be inside the reserved data path %s", ir, filepath.Join(dd, e))
+		}
+	}
+	return nil
+}
+
+// absReal returns the absolute path with symlinks resolved for the part that exists.
+func absReal(p string) (string, error) {
+	a, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	rest := ""
+	cur := a
+	for {
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(r, rest), nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return a, nil
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+	}
+}
+
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// within reports whether p equals dir or lies below it.
+func within(p, dir string) bool {
+	p, dir = filepath.Clean(p), filepath.Clean(dir)
+	if samePath(p, dir) {
+		return true
+	}
+	rel, err := filepath.Rel(dir, p)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
 type Runtime struct {
 	Svc     *service.Service
 	cleanup []func()
@@ -77,10 +148,21 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 	if o.DatabaseURL == "" {
 		o.DatabaseURL = os.Getenv("SF_DATABASE_URL")
 	}
-	if o.ImportRoot == "" {
-		o.ImportRoot = env("SF_IMPORT_ROOT", ".")
-	}
 	if err := os.MkdirAll(o.DataDir, 0o700); err != nil {
+		return nil, err
+	}
+	if o.ImportRoot == "" {
+		o.ImportRoot = os.Getenv("SF_IMPORT_ROOT")
+	}
+	if o.ImportRoot == "" {
+		// Dedicated directory: never the data directory itself, which holds the bootstrap
+		// token, signing key, secrets, CAS and metadata.
+		o.ImportRoot = filepath.Join(o.DataDir, DefaultImportDir)
+		if err := os.MkdirAll(o.ImportRoot, 0o750); err != nil {
+			return nil, err
+		}
+	}
+	if err := CheckImportRoot(o.ImportRoot, o.DataDir, o.Local); err != nil {
 		return nil, err
 	}
 	rt := &Runtime{}

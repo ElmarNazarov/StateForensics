@@ -159,6 +159,7 @@ type Service struct {
 	Cfg    Config
 	AI     AIProvider
 	Lab    LabRunner
+	// Nonces overrides the webhook replay store; nil uses the metadata store.
 	Nonces sources.NonceStore
 	Now    func() time.Time
 	Jobs   *Jobs
@@ -182,10 +183,53 @@ func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service
 	if cfg.LabProfile == "" {
 		cfg.LabProfile = "compose-demo@1"
 	}
-	s := &Service{Store: st, CAS: c, Engine: eng, Authz: auth.Authorizer{Store: st}, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }, Nonces: &sources.MemNonces{}}
-	s.Env = sources.Env{ImportRoot: cfg.ImportRoot, AllowHosts: cfg.AllowHosts, Now: func() time.Time { return s.Now() }, Secrets: sources.EnvSecrets{FileRoot: filepath.Join(cfg.DataDir, "secrets")}}
+	s := &Service{Store: st, CAS: c, Engine: eng, Authz: auth.Authorizer{Store: st}, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }}
+	s.Env = sources.Env{ImportRoot: cfg.ImportRoot, Protected: ProtectedDataPaths(cfg.DataDir), AllowHosts: cfg.AllowHosts, Now: func() time.Time { return s.Now() },
+		Secrets: sources.EnvSecrets{FileRoot: filepath.Join(cfg.DataDir, "secrets")}}
 	s.Jobs = NewJobs(s)
 	return s
+}
+
+// ReservedDataEntries are the DataDir entries that hold platform secrets and state. File
+// sources may never read them, and the import root may not be (inside) one of them.
+var ReservedDataEntries = []string{"bootstrap-admin.token", "keys", "secrets", "cas", "meta", "tmp"}
+
+// ProtectedDataPaths returns the absolute reserved paths under dataDir.
+func ProtectedDataPaths(dataDir string) []string {
+	if dataDir == "" {
+		return nil
+	}
+	out := make([]string, 0, len(ReservedDataEntries))
+	for _, e := range ReservedDataEntries {
+		if p, err := filepath.Abs(filepath.Join(dataDir, e)); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// sourceEnv is the connector environment for one project: file:// secrets resolve only under
+// DataDir/secrets/<project>/, never another project's secrets.
+func (s *Service) sourceEnv(project string) sources.Env {
+	e := s.Env
+	if es, ok := e.Secrets.(sources.EnvSecrets); ok {
+		if project == "" || strings.ContainsAny(project, `/\:.`) || es.FileRoot == "" {
+			es.FileRoot = ""
+		} else {
+			es.FileRoot = filepath.Join(es.FileRoot, project)
+		}
+		e.Secrets = es
+	}
+	return e
+}
+
+// nonceStore returns the webhook replay store for a project: the configured override, or the
+// shared metadata store (works across API replicas and restarts).
+func (s *Service) nonceStore(project string) sources.NonceStore {
+	if s.Nonces != nil {
+		return s.Nonces
+	}
+	return storeNonces{st: s.Store, project: project}
 }
 
 // authorize checks the principal for an action on a project.
