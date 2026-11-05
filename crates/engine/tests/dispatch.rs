@@ -70,6 +70,52 @@ fn pipeline_s1_end_to_end() {
     assert_eq!(early["ok"]["reconcile"]["findings"][0]["category"], "PENDING_WINDOW");
 }
 
+/// the state at the cutoff excludes events whose event time lies after the cutoff
+/// (beyond the source's clock uncertainty); a later correction does not hide the mismatch.
+#[test]
+fn pipeline_cutoff_excludes_later_events() {
+    let norm = |et: &str, key: &[&str], fields: Value, records: Vec<Value>| {
+        let (o, c) = call(json!({"op": "normalize", "salt": "demo", "schema": schema(et, key, fields), "records": records}));
+        assert_eq!(c, 0, "{o}");
+        o["ok"]["events"].as_array().unwrap().clone()
+    };
+    let mut events = norm(
+        "order_line",
+        &["order_no", "line"],
+        json!({"order_no": {"type": "id"}, "line": {"type": "id"}, "qty": {"type": "integer"}, "status": {"type": "string"}}),
+        vec![raw("erp", "order_line", "1", "E1", json!({"order_no": "10482", "line": "1", "qty": "10", "status": "APPROVED"}), "2026-12-20T00:00:00Z")],
+    );
+    events.extend(norm(
+        "reservation",
+        &["external_order_id", "line_no"],
+        json!({"external_order_id": {"type": "id"}, "line_no": {"type": "id"}, "reserved_qty": {"type": "integer"}}),
+        vec![
+            raw("warehouse", "reservation", "7", "W1", json!({"external_order_id": "10482", "line_no": "1", "reserved_qty": "8"}), "2026-12-20T00:00:05Z"),
+            raw("warehouse", "reservation", "8", "W2", json!({"external_order_id": "10482", "line_no": "1", "reserved_qty": "10"}), "2026-12-20T09:00:00Z"),
+        ],
+    ));
+    let rules = json!({
+        "version": 1,
+        "entityTypes": {"order_line": {"key": ["order_no", "line"], "sources": {
+            "erp": {"entityType": "order_line", "fieldMap": {"quantity": "qty"}},
+            "warehouse": {"entityType": "reservation", "fieldMap": {"order_no": "external_order_id", "line": "line_no", "reserved": "reserved_qty"}}}}},
+        "authorities": [{"entityType": "order_line", "field": "quantity", "source": "erp", "version": 1}],
+        "invariants": [{"id": "eq", "version": 1, "entityType": "order_line", "status": "approved",
+            "statement": {"op": "eq", "args": [{"field": "reserved", "source": "warehouse"}, {"authority": "quantity"}]},
+            "lagSeconds": 120, "requires": ["erp", "warehouse"], "severity": "high"}]
+    });
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete", "clock_uncertainty_ms": 1000}});
+    let (out, c) = call(json!({"op": "pipeline", "rules": rules, "events": events, "cutoff": "2026-12-20T00:10:00Z", "completeness": complete, "include_views": true}));
+    assert_eq!(c, 0, "{out}");
+    let f = &out["ok"]["reconcile"]["findings"][0];
+    assert_eq!(f["category"], "CONFIRMED_MISMATCH", "{out}");
+    assert_eq!(f["actual"]["v"], "8");
+    assert_eq!(out["ok"]["event_count"], 2, "the post-cutoff correction is not part of the state at the cutoff");
+    // Inside the clock uncertainty an event may have happened before the cutoff: kept.
+    let (late, _) = call(json!({"op": "pipeline", "rules": rules, "events": events, "cutoff": "2026-12-20T08:59:59.500Z", "completeness": complete}));
+    assert_eq!(late["ok"]["event_count"], 3);
+}
+
 #[test]
 fn validate_rules_reports_errors() {
     let (out, _) =

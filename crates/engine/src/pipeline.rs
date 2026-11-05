@@ -192,8 +192,25 @@ pub fn map_fields(fields: &BTreeMap<String, Value>, b: &SourceBinding) -> BTreeM
     out
 }
 
+/// The state at the cutoff: an event whose event time lies after the cutoff plus the source's
+/// clock uncertainty had not happened yet, so it is not projected (a later correction must not
+/// hide a mismatch that existed at the cutoff). Events without an event time are kept: their
+/// observed time is when they were read, not when the state changed.
+fn as_of_cutoff(events: Vec<CanonicalEvent>, cutoff: &str, completeness: &BTreeMap<String, Completeness>) -> Result<Vec<CanonicalEvent>, String> {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).map(|d| d.with_timezone(&chrono::Utc));
+    let cut = parse(cutoff).map_err(|e| format!("cutoff: {e}"))?;
+    Ok(events
+        .into_iter()
+        .filter(|e| {
+            let Some(t) = e.event_time.as_deref().and_then(|t| parse(t).ok()) else { return true };
+            let unc = completeness.get(&e.source).map_or(0, |c| c.clock_uncertainty_ms);
+            t <= cut + chrono::Duration::milliseconds(unc as i64)
+        })
+        .collect())
+}
+
 pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
-    let events = load_events(r)?;
+    let events = as_of_cutoff(load_events(r)?, &r.cutoff, &r.completeness)?;
     let mut ets: BTreeMap<String, EntityTypeSpec> = BTreeMap::new();
     for (name, v) in &r.rules.entity_types {
         ets.insert(name.clone(), serde_json::from_value(v.clone()).map_err(|e| format!("entityTypes.{name}: {e}"))?);
