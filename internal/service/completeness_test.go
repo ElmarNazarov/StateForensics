@@ -73,3 +73,18 @@ func TestFailedIngestClearsCompleteness(t *testing.T) {
 		t.Fatalf("failed re-read must leave completeness unknown, got %q", c)
 	}
 }
+
+// events after the cutoff are not part of the state at the cutoff.
+func TestCutoffExcludesLaterEvents(t *testing.T) {
+	wms := `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"8","ts":"2026-12-19T10:00:05Z"}
+{"event_id":"W-2","external_order_id":"10483","line_no":"1","reserved_qty":"5","ts":"2026-12-19T10:00:05Z"}
+{"event_id":"W-9","external_order_id":"10482","line_no":"1","reserved_qty":"10","ts":"2026-12-19T10:45:00Z"}
+`
+	w := setup(t, s1ERP, wms)
+	w.ingest(t, w.erp)
+	w.ingest(t, w.wms)
+	got := w.reconcile(t, "2026-12-19T10:30:00Z")
+	if got["order_line:10482|1"] != "CONFIRMED_MISMATCH" {
+		t.Fatalf("at 10:30 the warehouse still reserved 8 of 10: want CONFIRMED_MISMATCH, got %v", got)
+	}
+}
