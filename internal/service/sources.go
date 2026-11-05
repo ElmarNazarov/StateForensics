@@ -337,7 +337,7 @@ type IngestResult struct {
 // Ingest pulls a snapshot (or the next stream pages) from an approved source and appends
 // canonical events to the ledger. Checkpoints advance only after the durable append (§8.1);
 // rejected records are quarantined by digest and never silently dropped.
-func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) (IngestResult, error) {
+func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) (res IngestResult, err error) {
 	if _, err := s.authorize(ctx, project, auth.SourceIngest); err != nil {
 		return IngestResult{}, err
 	}
@@ -357,22 +357,29 @@ func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) 
 	}
 	conn, err := sources.Open(src.Spec, s.Env)
 	if err != nil {
-		s.markSource(ctx, project, id, domain.SrcFailed, err.Error(), "")
+		s.markSource(ctx, project, id, domain.SrcFailed, err.Error(), "", "")
 		return IngestResult{}, Invalid("open source: %v", err)
 	}
 	defer conn.Close()
-	s.markSource(ctx, project, id, domain.SrcSnapshotting, "", "")
+	s.markSource(ctx, project, id, domain.SrcSnapshotting, "", "", "")
+	// A read that does not finish leaves the source in an unknown state: the previous
+	// completeness described data this run may have partly replaced (§8.3).
+	defer func() {
+		if err != nil {
+			s.markSource(context.WithoutCancel(ctx), project, id, domain.SrcFailed, err.Error(), "", "")
+		}
+	}()
 
 	cursor, seqs, err := s.loadCursor(ctx, project, id)
 	if err != nil {
 		return IngestResult{}, err
 	}
 	batch := domain.IngestBatch{ID: domain.NewID("bat"), SourceID: id, Method: "", CreatedAt: s.Now(), Boundary: map[string]string{}}
-	var res IngestResult
 	if maxPages <= 0 {
 		maxPages = 1_000_000
 	}
-	completeness := ""
+	completeness, watermark := "", ""
+	reachedDone := false
 	digests := []string{}
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
@@ -380,12 +387,14 @@ func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) 
 		}
 		pg, err := conn.ReadPage(ctx, cursor, 5000)
 		if err != nil {
-			s.markSource(ctx, project, id, domain.SrcFailed, err.Error(), "")
 			return res, fmt.Errorf("read page: %w", err)
 		}
 		res.Pages++
 		batch.Method = pg.Method
 		completeness = pg.Completeness
+		if pg.Watermark != "" {
+			watermark = pg.Watermark
+		}
 		for k, v := range pg.Boundary {
 			batch.Boundary[k] = v
 		}
@@ -415,8 +424,23 @@ func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) 
 			}
 		}
 		if pg.Done {
+			reachedDone = true
 			break
 		}
+	}
+	// Stopped at max_pages before the connector reported the end: the unread remainder
+	// (later pages, stream backlog) must not count as absent.
+	if !reachedDone {
+		completeness = "partial"
+	}
+	// Quarantined records are records the source has but the ledger does not: until the
+	// quarantine is reviewed (and the gap resolved) absence cannot be inferred from it.
+	if batch.Quarantined > 0 {
+		g := quarantineGap(src, batch, s.Now())
+		if err := s.Store.Create(ctx, storage.KGap, project, g.ID, g); err != nil {
+			return res, err
+		}
+		res.Gaps = append(res.Gaps, g)
 	}
 	if len(res.Gaps) > 0 {
 		completeness = "gap"
@@ -437,22 +461,38 @@ func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) 
 	if len(res.Gaps) > 0 {
 		state = domain.SrcGapDetected
 	}
-	s.markSource(ctx, project, id, state, "", completeness)
+	s.markSource(ctx, project, id, state, "", completeness, watermark)
 	res.Batch, res.Completeness = batch, completeness
 	s.audit(ctx, project, "source.ingest", id, map[string]any{"batch": batch.ID, "accepted": batch.Accepted, "quarantined": batch.Quarantined, "conflicts": batch.Conflicts, "gaps": len(res.Gaps)})
 	return res, nil
 }
 
-func (s *Service) markSource(ctx context.Context, project, id, state, lastErr, completeness string) {
+// markSource records the source state. A failed read sets completeness to unknown; a
+// finished read records its completeness and the connector-reported watermark (the time
+// of the read when the connector reports none).
+func (s *Service) markSource(ctx context.Context, project, id, state, lastErr, completeness, watermark string) {
 	var src domain.Source
 	_ = s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
 		src.State, src.LastError, src.UpdatedAt = state, lastErr, s.Now()
-		if completeness != "" {
+		switch {
+		case state == domain.SrcFailed:
+			src.Completeness = "unknown"
+		case completeness != "":
 			src.Completeness = completeness
-			src.Watermark = s.Now().Format(time.RFC3339Nano)
+			if watermark == "" {
+				watermark = s.Now().Format(time.RFC3339Nano)
+			}
+			src.Watermark = watermark
 		}
 		return nil
 	})
+}
+
+// quarantineGap is the open gap that keeps a source with quarantined records from counting
+// as complete until the quarantine is reviewed.
+func quarantineGap(src domain.Source, batch domain.IngestBatch, now time.Time) domain.Gap {
+	return domain.Gap{ID: domain.NewID("gap"), SourceID: src.ID, Source: src.Spec.SourceID, Partition: "quarantine", From: batch.ID, To: batch.ID,
+		Reason: fmt.Sprintf("%d record(s) quarantined in batch %s; absence is not inferred from this source until they are reviewed and the gap is resolved", batch.Quarantined, batch.ID), DetectedAt: now}
 }
 
 func (s *Service) loadCursor(ctx context.Context, project, id string) (map[string]string, map[string]int64, error) {
@@ -652,6 +692,10 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 		return 0, err
 	}
 	batch.InputDigest = hashJSON(digests)
+	if batch.Quarantined > 0 {
+		g := quarantineGap(src, batch, s.Now())
+		_ = s.Store.Create(ctx, storage.KGap, project, g.ID, g)
+	}
 	_ = s.Store.Create(ctx, storage.KBatch, project, batch.ID, batch)
 	s.audit(ctx, project, "webhook.receive", src.ID, map[string]int{"accepted": batch.Accepted, "quarantined": batch.Quarantined})
 	return batch.Accepted, nil
