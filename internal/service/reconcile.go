@@ -117,6 +117,8 @@ func (s *Service) completenessFor(ctx context.Context, project string, names []s
 		}
 		c := map[string]any{"clock_uncertainty_ms": src.Spec.Time.ClockUncertaintyMs}
 		switch {
+		case src.State == domain.SrcFailed:
+			c["status"], c["note"] = "unknown", "last read or validation failed"
 		case open[src.ID] > 0:
 			c["status"], c["note"] = "gap", fmt.Sprintf("%d unresolved gap(s)", open[src.ID])
 		case src.Completeness == "declared-complete" || src.Completeness == "snapshot-boundary":

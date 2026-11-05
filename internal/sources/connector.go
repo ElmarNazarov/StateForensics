@@ -59,6 +59,9 @@ type Page struct {
 	Completeness string            `json:"completeness"`
 	Watermark    string            `json:"watermark,omitempty"`
 	Method       string            `json:"method"`
+	// Fresh marks the first page of a full snapshot read from its beginning (no resumed
+	// cursor): a run that starts fresh and reaches Done saw the whole snapshot.
+	Fresh bool `json:"fresh,omitempty"`
 }
 
 type Discovery struct {

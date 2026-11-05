@@ -310,3 +310,61 @@ func TestWebhookSignatureReplayAndStale(t *testing.T) {
 		t.Fatal("wrong secret accepted")
 	}
 }
+
+// a new read of an OData/REST source re-reads collections an earlier read
+// finished; an unchanged item keeps its event id, a changed one gets a new id.
+func TestHTTPReReadsFinishedCollection(t *testing.T) {
+	amount := "10.00"
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"value":[{"Ref_Key":"1","Amount":"%s"},{"Ref_Key":"2","Amount":"20.00"}],"@odata.deltaLink":"delta-1"}`, amount)
+	}))
+	defer srv.Close()
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}}
+	c1, _ := Open(spec, httpEnv(srv))
+	first, _, _, last := readAll(t, c1, 10)
+	if len(first) != 2 || !strings.HasPrefix(last.Next["set:Orders"], "done:") || !last.Fresh {
+		t.Fatalf("first read: %d records, last=%+v", len(first), last)
+	}
+	amount = "11.00"
+	c2, _ := Open(spec, httpEnv(srv))
+	pg, err := c2.ReadPage(context.Background(), last.Next, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pg.Records) != 2 || !pg.Done || !pg.Fresh || pg.Completeness != "declared-complete" {
+		t.Fatalf("a new read must re-read the finished collection: %+v", pg)
+	}
+	if *pg.Records[0].EventID == *first[0].EventID || *pg.Records[1].EventID != *first[1].EventID {
+		t.Fatalf("event ids must follow content: %s/%s vs %s/%s", *first[0].EventID, *first[1].EventID, *pg.Records[0].EventID, *pg.Records[1].EventID)
+	}
+	// Within one read, a finished collection is not read again.
+	if pg2, _ := c2.ReadPage(context.Background(), pg.Next, 10); len(pg2.Records) != 0 || !pg2.Done {
+		t.Fatalf("finished collection re-read within the same read: %+v", pg2)
+	}
+}
+
+// every SQL ingest takes a new snapshot and reads it from the first row, never
+// from the row index an earlier snapshot stopped at.
+func TestSQLNewSnapshotIgnoresStaleCursor(t *testing.T) {
+	orig := takeSnapshot
+	defer func() { takeSnapshot = orig }()
+	takeSnapshot = func(c *sqlConnector, _ context.Context) error {
+		for _, id := range []string{"1", "2"} {
+			c.rows = append(c.rows, row{fields: map[string]*string{"id": sp(id)}})
+		}
+		c.bound, c.loaded = map[string]string{"pg_snapshot": "100:100:"}, true
+		return nil
+	}
+	c := &sqlConnector{spec: domain.SourceSpec{SourceID: "erp", Scope: domain.SourceScope{EntityType: "order"}}, env: Env{Now: fixedNow}}
+	pg, err := c.ReadPage(context.Background(), map[string]string{"snapshot": "2"}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pg.Records) != 2 || !pg.Done || !pg.Fresh {
+		t.Fatalf("new snapshot must be read from the start: %+v", pg)
+	}
+	if pg, _ = c.ReadPage(context.Background(), pg.Next, 10); len(pg.Records) != 0 || pg.Fresh {
+		t.Fatalf("within one snapshot the cursor is honoured: %+v", pg)
+	}
+}

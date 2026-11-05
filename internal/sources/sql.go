@@ -198,19 +198,25 @@ func (c *sqlConnector) snapshot(ctx context.Context) error {
 	return nil
 }
 
+// takeSnapshot is the snapshot read (a variable so tests can substitute the database).
+var takeSnapshot = (*sqlConnector).snapshot
+
+// ReadPage pages through one REPEATABLE READ snapshot. Each connector instance takes a new
+// snapshot and reads it from the first row: a cursor stored by an earlier snapshot indexes
+// different rows and is ignored, so a re-ingest never resumes into a stale position.
 func (c *sqlConnector) ReadPage(ctx context.Context, cursor map[string]string, limit int) (Page, error) {
-	if !c.loaded {
-		if err := c.snapshot(ctx); err != nil {
-			return Page{}, err
-		}
-	}
 	part := "snapshot"
-	start, _ := strconv.Atoi(cursor[part])
+	start := 0
+	if c.loaded {
+		start, _ = strconv.Atoi(cursor[part])
+	} else if err := takeSnapshot(c, ctx); err != nil {
+		return Page{}, err
+	}
 	if limit <= 0 {
 		limit = 5000
 	}
 	end := min(start+limit, len(c.rows))
-	pg := Page{Next: map[string]string{part: strconv.Itoa(end)}, Done: end >= len(c.rows), Completeness: "snapshot-boundary", Method: "sql-repeatable-read", Boundary: c.bound}
+	pg := Page{Next: map[string]string{part: strconv.Itoa(end)}, Done: end >= len(c.rows), Completeness: "snapshot-boundary", Method: "sql-repeatable-read", Boundary: c.bound, Fresh: start == 0}
 	now := c.env.Now()
 	for i := start; i < end; i++ {
 		f := c.rows[i].fields
