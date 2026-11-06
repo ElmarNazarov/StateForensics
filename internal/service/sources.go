@@ -319,6 +319,8 @@ type normalizeOut struct {
 
 type eventHead struct {
 	EventID      string  `json:"event_id"`
+	SourceKey    *string `json:"source_key"`
+	SourceKeyRef string  `json:"source_key_ref"`
 	Source       string  `json:"source"`
 	Partition    string  `json:"partition"`
 	Offset       *string `json:"offset"`
@@ -379,8 +381,10 @@ func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) 
 		maxPages = 1_000_000
 	}
 	completeness, watermark := "", ""
-	reachedDone := false
+	reachedDone, fresh := false, false
 	digests := []string{}
+	// Entity keys seen by this run, for snapshot absence (a full complete snapshot read).
+	seen := map[string]bool{}
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return res, err
@@ -388,6 +392,9 @@ func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) 
 		pg, err := conn.ReadPage(ctx, cursor, 5000)
 		if err != nil {
 			return res, fmt.Errorf("read page: %w", err)
+		}
+		if res.Pages == 0 {
+			fresh = pg.Fresh
 		}
 		res.Pages++
 		batch.Method = pg.Method
@@ -398,7 +405,7 @@ func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) 
 		for k, v := range pg.Boundary {
 			batch.Boundary[k] = v
 		}
-		if err := s.ingestPage(ctx, project, src, salt, &batch, pg, &digests); err != nil {
+		if err := s.ingestPage(ctx, project, src, salt, &batch, pg, &digests, seen); err != nil {
 			return res, err
 		}
 		for _, g := range pg.Gaps {
@@ -454,6 +461,19 @@ func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) 
 	if err := s.Store.Create(ctx, storage.KBatch, project, batch.ID, batch); err != nil {
 		return res, err
 	}
+	// A complete snapshot read in full in this run defines which entities the source has:
+	// keys it no longer contains are absent (rows deleted upstream), not stale-present.
+	if fresh && reachedDone && (completeness == "declared-complete" || completeness == "snapshot-boundary") {
+		keys := make([]string, 0, len(seen))
+		for k := range seen {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		sm := snapshotMembers{SourceID: id, Source: src.Spec.SourceID, BatchID: batch.ID, BatchRevision: batch.Revision, Keys: keys}
+		if err := s.Store.Put(ctx, storage.KSnapshotMembers, project, id, sm); err != nil {
+			return res, err
+		}
+	}
 	state := domain.SrcCreated
 	if strings.Contains(src.Spec.Adapter, "debezium") || strings.Contains(src.Spec.Adapter, "kafka") || strings.Contains(src.Spec.Adapter, "rabbit") {
 		state = domain.SrcStreaming
@@ -507,7 +527,25 @@ func (s *Service) loadCursor(ctx context.Context, project, id string) (map[strin
 	return cur, seq, nil
 }
 
-func (s *Service) ingestPage(ctx context.Context, project string, src domain.Source, salt string, batch *domain.IngestBatch, pg sources.Page, digests *[]string) error {
+// snapshotMembers is the set of entity keys ("entity_type\x1fsource key") in the latest
+// complete snapshot of a snapshot source, read in full by one ingest run.
+type snapshotMembers struct {
+	SourceID      string   `json:"source_id"`
+	Source        string   `json:"source"`
+	BatchID       string   `json:"batch_id"`
+	BatchRevision int      `json:"batch_revision"`
+	Keys          []string `json:"keys"`
+}
+
+func entityKey(entityType string, sourceKey *string, sourceKeyRef string) string {
+	k := sourceKeyRef
+	if sourceKey != nil {
+		k = *sourceKey
+	}
+	return entityType + "\x1f" + k
+}
+
+func (s *Service) ingestPage(ctx context.Context, project string, src domain.Source, salt string, batch *domain.IngestBatch, pg sources.Page, digests *[]string, seen map[string]bool) error {
 	now := s.Now()
 	project_ := project
 	var pr domain.Project
@@ -576,6 +614,9 @@ func (s *Service) ingestPage(ctx context.Context, project string, src domain.Sou
 			var h eventHead
 			if err := json.Unmarshal(raw, &h); err != nil {
 				return err
+			}
+			if seen != nil {
+				seen[entityKey(h.EntityType, h.SourceKey, h.SourceKeyRef)] = true
 			}
 			le := domain.LedgerEvent{Source: h.Source, Partition: h.Partition, EventID: h.EventID, ContentDigest: out.ContentDigests[i], Digest: h.Digest,
 				EntityType: h.EntityType, ObservedTime: h.ObservedTime, BatchID: batch.ID, Event: raw}
@@ -688,7 +729,7 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 	}
 	batch := domain.IngestBatch{ID: domain.NewID("bat"), SourceID: src.ID, Method: "push", CreatedAt: s.Now(), Completeness: "unknown"}
 	digests := []string{}
-	if err := s.ingestPage(ctx, project, src, salt, &batch, sources.Page{Records: recs}, &digests); err != nil {
+	if err := s.ingestPage(ctx, project, src, salt, &batch, sources.Page{Records: recs}, &digests, nil); err != nil {
 		return 0, err
 	}
 	batch.InputDigest = hashJSON(digests)
