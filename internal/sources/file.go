@@ -95,7 +95,7 @@ func (c *fileConnector) ReadPage(_ context.Context, cursor map[string]string, li
 	if c.spec.Completeness == "declared-complete" || c.spec.Completeness == "partial" {
 		completeness = c.spec.Completeness
 	}
-	pg := Page{Next: map[string]string{c.partition(): strconv.Itoa(end)}, Done: end >= len(c.rows), Completeness: completeness, Method: "file-import",
+	pg := Page{Next: map[string]string{c.partition(): strconv.Itoa(end)}, Done: end >= len(c.rows), Completeness: completeness, Method: "file-import", Fresh: start == 0,
 		Boundary: map[string]string{"input_digest": c.digest, "rows": strconv.Itoa(len(c.rows))}}
 	now := c.env.Now()
 	for i := start; i < end; i++ {

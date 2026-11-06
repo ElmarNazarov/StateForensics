@@ -46,6 +46,8 @@ const (
 	KToken          = "token"
 	KPlugin         = "plugin"
 	KWebhookNonce   = "webhook_nonce"
+	// KSnapshotMembers holds, per snapshot source, the entity keys of its latest complete snapshot.
+	KSnapshotMembers = "snapshot_members"
 )
 
 // GlobalProject is the pseudo project for global objects (tokens, plugins).

@@ -117,6 +117,8 @@ func (s *Service) completenessFor(ctx context.Context, project string, names []s
 		}
 		c := map[string]any{"clock_uncertainty_ms": src.Spec.Time.ClockUncertaintyMs}
 		switch {
+		case src.State == domain.SrcFailed:
+			c["status"], c["note"] = "unknown", "last read or validation failed"
 		case open[src.ID] > 0:
 			c["status"], c["note"] = "gap", fmt.Sprintf("%d unresolved gap(s)", open[src.ID])
 		case src.Completeness == "declared-complete" || src.Completeness == "snapshot-boundary":
@@ -159,8 +161,109 @@ func sourcesOf(doc RuleDoc) ([]string, error) {
 	return out, nil
 }
 
+// eachEvent streams the ledger for the given sources in sequence order.
+func (s *Service) eachEvent(ctx context.Context, project string, srcs []string, fn func(domain.LedgerEvent) error) error {
+	var after int64
+	for {
+		evs, err := s.Store.ListEvents(ctx, project, storage.EventFilter{Sources: srcs, AfterSeq: after, Limit: 10000})
+		if err != nil {
+			return err
+		}
+		for _, e := range evs {
+			if err := fn(e); err != nil {
+				return err
+			}
+			after = e.Seq
+		}
+		if len(evs) < 10000 {
+			return nil
+		}
+	}
+}
+
+// snapshotAbsent returns, per source name, the entity keys that are absent from the source's
+// latest complete snapshot: keys not in that snapshot whose events all come from that batch
+// or earlier ones. Keys first seen in a later (partial) batch are kept.
+func (s *Service) snapshotAbsent(ctx context.Context, project string, srcs []string) (map[string]map[string]bool, error) {
+	type member struct {
+		keys map[string]bool
+		rev  int
+		revs map[string]int // batch id → revision
+	}
+	members := map[string]*member{}
+	for _, name := range srcs {
+		src, err := s.sourceByName(ctx, project, name)
+		if err != nil {
+			continue
+		}
+		var sm snapshotMembers
+		if s.Store.Get(ctx, storage.KSnapshotMembers, project, src.ID, &sm) != nil {
+			continue
+		}
+		var batches []domain.IngestBatch
+		if err := listAll(ctx, s.Store, storage.KBatch, project, map[string]any{"source_id": src.ID}, &batches); err != nil {
+			return nil, err
+		}
+		m := &member{keys: make(map[string]bool, len(sm.Keys)), rev: sm.BatchRevision, revs: map[string]int{}}
+		for _, k := range sm.Keys {
+			m.keys[k] = true
+		}
+		for _, b := range batches {
+			m.revs[b.ID] = b.Revision
+		}
+		members[name] = m
+	}
+	if len(members) == 0 {
+		return nil, nil
+	}
+	latest := map[string]map[string]int{} // source → key → latest batch revision of its events
+	err := s.eachEvent(ctx, project, srcs, func(e domain.LedgerEvent) error {
+		m := members[e.Source]
+		if m == nil {
+			return nil
+		}
+		var h eventHead
+		if err := json.Unmarshal(e.Event, &h); err != nil {
+			return err
+		}
+		k := entityKey(h.EntityType, h.SourceKey, h.SourceKeyRef)
+		rev, ok := m.revs[e.BatchID]
+		if !ok {
+			rev = int(^uint(0) >> 1) // unknown batch: treat as newer than the snapshot
+		}
+		if latest[e.Source] == nil {
+			latest[e.Source] = map[string]int{}
+		}
+		if cur, seen := latest[e.Source][k]; !seen || rev > cur {
+			latest[e.Source][k] = rev
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]map[string]bool{}
+	for src, keys := range latest {
+		m := members[src]
+		for k, rev := range keys {
+			if !m.keys[k] && rev <= m.rev {
+				if out[src] == nil {
+					out[src] = map[string]bool{}
+				}
+				out[src][k] = true
+			}
+		}
+	}
+	return out, nil
+}
+
 // writeEvents streams the ledger for the given sources into a JSONL file for the engine.
+// Entities absent from a source's latest complete snapshot are left out for that source.
 func (s *Service) writeEvents(ctx context.Context, project string, srcs []string, path string) (int, error) {
+	absent, err := s.snapshotAbsent(ctx, project, srcs)
+	if err != nil {
+		return 0, err
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return 0, err
@@ -168,24 +271,26 @@ func (s *Service) writeEvents(ctx context.Context, project string, srcs []string
 	defer f.Close()
 	w := bufio.NewWriterSize(f, 1<<20)
 	n := 0
-	var after int64
-	for {
-		evs, err := s.Store.ListEvents(ctx, project, storage.EventFilter{Sources: srcs, AfterSeq: after, Limit: 10000})
-		if err != nil {
-			return n, err
+	err = s.eachEvent(ctx, project, srcs, func(e domain.LedgerEvent) error {
+		if a := absent[e.Source]; len(a) > 0 {
+			var h eventHead
+			if err := json.Unmarshal(e.Event, &h); err != nil {
+				return err
+			}
+			if a[entityKey(h.EntityType, h.SourceKey, h.SourceKeyRef)] {
+				return nil
+			}
 		}
-		for _, e := range evs {
-			w.Write(e.Event)
-			w.WriteByte('\n')
-			after = e.Seq
-			n++
-		}
+		w.Write(e.Event)
+		w.WriteByte('\n')
+		n++
 		if n > s.Cfg.MaxEvents {
-			return n, errf(CodeResourceLimit, 413, "event budget %d exceeded", s.Cfg.MaxEvents)
+			return errf(CodeResourceLimit, 413, "event budget %d exceeded", s.Cfg.MaxEvents)
 		}
-		if len(evs) < 10000 {
-			break
-		}
+		return nil
+	})
+	if err != nil {
+		return n, err
 	}
 	return n, w.Flush()
 }
@@ -217,10 +322,12 @@ func (s *Service) StartReconciliation(ctx context.Context, project string, req R
 	if rs.Status != "approved" {
 		return domain.Job{}, &Error{Code: CodeApprovalRequired, Status: 403, Message: "rule set must be approved before reconciliation"}
 	}
-	if req.Cutoff == "" {
-		req.Cutoff = s.Now().Format(time.RFC3339)
-	} else if _, err := time.Parse(time.RFC3339Nano, req.Cutoff); err != nil {
-		return domain.Job{}, Invalid("cutoff must be RFC 3339")
+	// An omitted cutoff stays omitted in the job input, so the idempotency hash covers the
+	// request as sent: a retry of the same request is the same job. The job resolves it.
+	if req.Cutoff != "" {
+		if _, err := time.Parse(time.RFC3339Nano, req.Cutoff); err != nil {
+			return domain.Job{}, Invalid("cutoff must be RFC 3339")
+		}
 	}
 	return s.Jobs.Submit(ctx, project, "reconcile", req, idemKey)
 }
@@ -240,6 +347,10 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	if err != nil {
 		return nil, Invalid("entityTypes: %v", err)
 	}
+	if req.Cutoff == "" {
+		req.Cutoff = s.Now().Format(time.RFC3339)
+	}
+	s.finalizeEarlierAttempts(ctx, project, job.ID)
 	rec := domain.Reconciliation{ID: domain.NewID("rec"), ProjectID: project, State: domain.RecAligning, RuleSetID: rs.ID, RuleVersion: rs.Version, RuleHash: rs.Hash,
 		Cutoff: req.Cutoff, Sources: srcNames, ScheduleID: req.ScheduleID, JobID: job.ID, CreatedBy: job.CreatedBy, CreatedAt: s.Now(), Parameters: req.Parameters}
 	if err := s.Store.Create(ctx, storage.KReconciliation, project, rec.ID, rec); err != nil {
@@ -382,6 +493,32 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	}
 	s.audit(ctx, project, "reconcile.complete", rec.ID, map[string]any{"digest": rec.Digest, "events": nEvents, "findings": counts, "candidates": nCand})
 	return map[string]any{"reconciliation_id": rec.ID, "digest": rec.Digest, "by_category": counts, "stored_findings": stored, "match_candidates": nCand}, nil
+}
+
+// finalizeEarlierAttempts marks reconciliations left non-terminal by an earlier attempt of
+// the same job (worker crash, lease expiry → re-queue) as FAILED, so no record stays in
+// ALIGNING/MATCHING forever next to the retry.
+func (s *Service) finalizeEarlierAttempts(ctx context.Context, project, jobID string) {
+	var prev []domain.Reconciliation
+	if err := listAll(ctx, s.Store, storage.KReconciliation, project, map[string]any{"job_id": jobID}, &prev); err != nil {
+		return
+	}
+	for _, p := range prev {
+		switch p.State {
+		case domain.RecCompleted, domain.RecFailed, domain.RecCancelled:
+			continue
+		}
+		var r domain.Reconciliation
+		_ = s.Store.Update(ctx, storage.KReconciliation, project, p.ID, &r, func() error {
+			switch r.State {
+			case domain.RecCompleted, domain.RecFailed, domain.RecCancelled:
+				return nil
+			}
+			now := s.Now()
+			r.State, r.Error, r.FinishedAt = domain.RecFailed, "superseded by a retry of job "+jobID, &now
+			return nil
+		})
+	}
 }
 
 func (s *Service) retention(ctx context.Context, project string) time.Duration {
