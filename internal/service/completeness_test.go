@@ -88,3 +88,32 @@ func TestCutoffExcludesLaterEvents(t *testing.T) {
 		t.Fatalf("at 10:30 the warehouse still reserved 8 of 10: want CONFIRMED_MISMATCH, got %v", got)
 	}
 }
+
+// a row deleted from a re-exported complete snapshot is absent, not stale-present.
+func TestSnapshotAbsenceIsModelled(t *testing.T) {
+	wms := `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"10","ts":"2026-12-19T10:00:05Z"}
+`
+	w := setup(t, s1ERP, wms)
+	w.ingest(t, w.erp)
+	w.ingest(t, w.wms)
+	got := w.reconcile(t, "2026-12-19T10:30:00Z")
+	if got["order_line:10483|1"] != "CONFIRMED_MISMATCH" {
+		t.Fatalf("precondition: 10483 has no reservation: %v", got)
+	}
+	// ERP re-export without line 10483 (deleted upstream).
+	put(t, w.dir, "erp_order_lines.csv", "order_no,line,qty,status,updated_at\n10482,1,10,APPROVED,2026-12-19T10:00:00Z\n")
+	w.ingest(t, w.erp)
+	got = w.reconcile(t, "2026-12-19T10:30:00Z")
+	if c, ok := got["order_line:10483|1"]; ok && c != "MATCHED" {
+		t.Fatalf("deleted ERP line must not be evaluated as present: %v", got)
+	}
+	// Re-ingesting the unchanged export (all duplicates) keeps the same membership.
+	w.ingest(t, w.erp)
+	got = w.reconcile(t, "2026-12-19T10:30:00Z")
+	if c, ok := got["order_line:10483|1"]; ok && c != "MATCHED" {
+		t.Fatalf("idempotent re-ingest resurrected a deleted line: %v", got)
+	}
+	if w.lastCounts["MATCHED"] != 1 || len(got) != 0 {
+		t.Fatalf("only the present line must be evaluated (and match): %v %v", w.lastCounts, got)
+	}
+}
