@@ -145,6 +145,15 @@ pub fn normalize_field(raw: Option<&str>, spec: &FieldSpec, policy: &NormalizePo
     }
 }
 
+/// Parse a validity bound or evaluation instant: RFC 3339 with any offset, or a date-only
+/// `YYYY-MM-DD` meaning midnight UTC. Bounds are compared as instants, never as strings.
+pub fn parse_instant(s: &str) -> Option<DateTime<Utc>> {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(0, 0, 0)).map(|n| n.and_utc())
+}
+
 /// RFC 3339 with offset → UTC. Naive local time is interpreted in the policy zone;
 /// DST folds follow the explicit policy and DST gaps are always rejected.
 pub fn parse_timestamp(s: &str, policy: &NormalizePolicy) -> Result<DateTime<Utc>, NormError> {
