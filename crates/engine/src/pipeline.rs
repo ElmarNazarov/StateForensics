@@ -203,6 +203,9 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     let mut identity: BTreeMap<String, String> = BTreeMap::new();
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
     let mut matching = Vec::new();
+    // Entity type → sources with records whose identity is unresolved (unmatched or ambiguous).
+    // Such a record could be the counterpart of any entity, so absence from that source is not proof.
+    let mut unresolved_sources: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (et_name, spec) in &ets {
         // One match record per (source, source key): latest event is representative.
         let mut reps: BTreeMap<String, &CanonicalEvent> = BTreeMap::new();
@@ -244,6 +247,8 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
             }
             if !matches!(a, Assignment::Matched { .. }) {
                 unresolved.push((rref.clone(), a.clone()));
+                let source = rref.split_once('\u{1f}').map_or(rref.as_str(), |(s, _)| s);
+                unresolved_sources.entry(et_name.clone()).or_default().insert(source.to_string());
             }
         }
         for (e, b, rref) in members {
@@ -284,6 +289,7 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         completeness: r.completeness.clone(),
         previous: r.previous.clone(),
         include_matched: r.include_matched,
+        unresolved: unresolved_sources,
     })?;
     let digest = sha256_ref(&(matching.iter().map(|m| &m.digest).collect::<Vec<_>>(), &rec.digest));
     let entity_count = views.len();

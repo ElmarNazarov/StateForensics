@@ -4,12 +4,13 @@
 
 use crate::project::SourceState;
 use crate::rules::RuleSpec;
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use sf_canonical::{Value, convert};
+use sf_canonical::{Value, convert, parse_instant};
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChildRef {
@@ -64,16 +65,32 @@ pub enum Ev {
     Unknown(Unknown),
 }
 
+/// A child entity of the evaluated entity (its `parent` is the evaluated logical id).
+#[derive(Debug, Clone, Copy)]
+pub struct ChildView<'a> {
+    pub logical_id: &'a str,
+    pub entity_type: &'a str,
+    /// resolved | ambiguous | unmatched
+    pub identity: &'a str,
+    pub sources: &'a BTreeMap<String, SourceState>,
+}
+
 pub struct Ctx<'a> {
     pub logical_id: &'a str,
     pub entity_type: &'a str,
     pub sources: &'a BTreeMap<String, SourceState>,
-    pub children: &'a [(&'a str, &'a BTreeMap<String, SourceState>)],
+    pub children: &'a [ChildView<'a>],
     pub rules: &'a RuleSpec,
     pub tolerance: Option<Decimal>,
-    pub cutoff: &'a str,
+    pub cutoff: DateTime<Utc>,
     /// (source, version) of authorities consulted.
     pub used_authority: RefCell<Option<(String, u32)>>,
+    /// (entity type, source) pairs where the value read rests on records being absent
+    /// (`present`/`absent` of a missing record, child aggregates). Such a value is only as
+    /// good as the completeness and identity resolution of that source.
+    pub absences: RefCell<BTreeSet<(String, String)>>,
+    /// Aggregated children whose identity is not resolved.
+    pub unresolved_children: RefCell<BTreeSet<String>>,
 }
 
 impl Ctx<'_> {
@@ -89,7 +106,13 @@ impl Ctx<'_> {
 
     fn authority(&self, field: &str) -> Ev {
         for a in self.rules.authorities.iter().filter(|a| a.entity_type == self.entity_type && a.field == field && a.status == "approved") {
-            if a.valid_from.as_deref().is_some_and(|f| f > self.cutoff) || a.valid_to.as_deref().is_some_and(|t| t <= self.cutoff) {
+            // Instants, not strings. An unparsable bound never makes an authority applicable.
+            let from = a.valid_from.as_deref().map(parse_instant);
+            let to = a.valid_to.as_deref().map(parse_instant);
+            if matches!(from, Some(None)) || matches!(to, Some(None)) {
+                continue;
+            }
+            if from.flatten().is_some_and(|f| f > self.cutoff) || to.flatten().is_some_and(|t| t <= self.cutoff) {
                 continue;
             }
             let Some(st) = self.sources.get(&a.source).filter(|s| s.present) else { continue };
@@ -158,10 +181,14 @@ pub fn eval(e: &Expr, ctx: &Ctx) -> Ev {
 fn eval_children(c: &ChildRef, agg: &str, ctx: &Ctx) -> Ev {
     let mut sum: Option<(Decimal, Option<String>)> = None;
     let mut count = 0u64;
-    let mut ids: Vec<&str> = Vec::new();
-    for (cid, srcs) in ctx.children.iter().filter(|(_, _)| true) {
-        let Some(st) = srcs.get(&c.source).filter(|s| s.present) else { continue };
-        ids.push(cid);
+    // The aggregate assumes the child set observed in `c.source` is the whole child set.
+    ctx.absences.borrow_mut().insert((c.entity_type.clone(), c.source.clone()));
+    for ch in ctx.children.iter().filter(|ch| ch.entity_type == c.entity_type) {
+        if ch.identity != "resolved" {
+            ctx.unresolved_children.borrow_mut().insert(ch.logical_id.to_string());
+        }
+        let Some(st) = ch.sources.get(&c.source).filter(|s| s.present) else { continue };
+        let cid = ch.logical_id;
         count += 1;
         if agg == "count" {
             continue;
@@ -257,7 +284,10 @@ fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(St
         "present" | "absent" => {
             let p = match eval(arg(args, 0)?, ctx) {
                 Ev::Val(v, _) => !v.is_missing(),
-                Ev::Unknown(Unknown::MissingRecord { .. }) => false,
+                Ev::Unknown(Unknown::MissingRecord { source }) => {
+                    ctx.absences.borrow_mut().insert((ctx.entity_type.to_string(), source));
+                    false
+                }
                 Ev::Unknown(u) => return Err(u),
                 Ev::Bool(_) => true,
             };
@@ -336,6 +366,32 @@ fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(St
 
 fn arg(args: &[Expr], i: usize) -> Result<&Expr, Unknown> {
     args.get(i).ok_or(Unknown::TypeError { detail: format!("missing argument {i}") })
+}
+
+/// Sources, authority fields and child references an expression reads.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Refs {
+    pub sources: BTreeSet<String>,
+    pub authorities: BTreeSet<String>,
+    /// (child entity type, source)
+    pub children: BTreeSet<(String, String)>,
+}
+
+pub fn collect_refs(e: &Expr, r: &mut Refs) {
+    match e {
+        Expr::Field { source, .. } => {
+            r.sources.insert(source.clone());
+        }
+        Expr::Authority { authority } => {
+            r.authorities.insert(authority.clone());
+        }
+        Expr::Children { children, .. } => {
+            r.sources.insert(children.source.clone());
+            r.children.insert((children.entity_type.clone(), children.source.clone()));
+        }
+        Expr::Op { args, .. } => args.iter().for_each(|a| collect_refs(a, r)),
+        Expr::Lit { .. } => {}
+    }
 }
 
 /// Static validation of an expression tree (used when a rule is submitted for review).
