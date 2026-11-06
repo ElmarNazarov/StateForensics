@@ -182,9 +182,16 @@ fn crosswalk_valid(e: &CrosswalkEntry, as_of: Option<&str>) -> bool {
     if e.status != "approved" {
         return false;
     }
-    let Some(t) = as_of else { return e.valid_to.is_none() };
-    let after_start = e.valid_from.as_deref().is_none_or(|f| f <= t);
-    let before_end = e.valid_to.as_deref().is_none_or(|to| t < to);
+    // Instants, not strings: offsets and date-only bounds compare correctly. An entry whose
+    // bound cannot be parsed is never applied (fail closed: the record stays unmatched).
+    let bound = |b: &Option<String>| b.as_deref().map(sf_canonical::parse_instant);
+    let (from, to) = (bound(&e.valid_from), bound(&e.valid_to));
+    if matches!(from, Some(None)) || matches!(to, Some(None)) {
+        return false;
+    }
+    let Some(t) = as_of.and_then(sf_canonical::parse_instant) else { return e.valid_to.is_none() };
+    let after_start = from.flatten().is_none_or(|f| f <= t);
+    let before_end = to.flatten().is_none_or(|to| t < to);
     after_start && before_end
 }
 
@@ -445,8 +452,17 @@ mod tests {
         assert_eq!(out.assignments["r1"], Assignment::Matched { logical_id: "order:1".into(), method: "crosswalk".into() });
         assert!(matches!(&out.assignments["r2"], Assignment::Ambiguous { reason, .. } if reason == "crosswalk_conflict"));
         assert!(matches!(&out.assignments["r3"], Assignment::Unmatched { .. }));
-        let later = run(&MatchInput { as_of: Some("2026-07-01".into()), ..input });
+        let later = run(&MatchInput { as_of: Some("2026-07-01".into()), ..input.clone() });
         assert_eq!(later.assignments["r1"], Assignment::Matched { logical_id: "order:9".into(), method: "crosswalk".into() });
+        // Validity compares instants: 2026-05-31T23:00-05:00 is 2026-06-01T04:00Z, after the switch.
+        let offset = run(&MatchInput { as_of: Some("2026-05-31T23:00:00-05:00".into()), ..input.clone() });
+        assert_eq!(offset.assignments["r1"], Assignment::Matched { logical_id: "order:9".into(), method: "crosswalk".into() });
+        let before = run(&MatchInput { as_of: Some("2026-06-01T01:00:00+02:00".into()), ..input.clone() });
+        assert_eq!(before.assignments["r1"], Assignment::Matched { logical_id: "order:1".into(), method: "crosswalk".into() });
+        // An entry with an unparsable bound is never used.
+        let mut bad = input.clone();
+        bad.crosswalk[0].valid_to = Some("soon".into());
+        assert!(matches!(&run(&bad).assignments["r1"], Assignment::Unmatched { .. }));
     }
 
     #[test]
