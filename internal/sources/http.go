@@ -25,6 +25,9 @@ type httpConnector struct {
 	env      Env
 	token    string
 	tokenRef string
+	// started is set after the first ReadPage: a new read (connector instance) re-reads
+	// collections that an earlier read finished instead of skipping them forever.
+	started bool
 }
 
 func newHTTPConnector(spec domain.SourceSpec, env Env) (*httpConnector, error) {
@@ -225,9 +228,18 @@ func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, 
 	pg := Page{Next: map[string]string{}, Completeness: "declared-complete", Method: "api-pagination", Boundary: map[string]string{}}
 	pg.Done = true
 	now := c.env.Now()
+	first := !c.started
+	c.started = true
+	pg.Fresh = first
 	for _, set := range c.sets() {
 		part := "set:" + set
 		cur := cursor[part]
+		if first && strings.HasPrefix(cur, "done:") {
+			cur = "" // a finished collection is re-read from the start by a new read
+		}
+		if cur != "" {
+			pg.Fresh = false
+		}
 		if strings.HasPrefix(cur, "done:") || strings.HasPrefix(cur, "gap:") {
 			pg.Next[part] = cur
 			if strings.HasPrefix(cur, "gap:") {
@@ -261,7 +273,10 @@ func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, 
 			flatten("", it, f)
 			rec := buildRecord(c.spec, part, "", f, now)
 			if rec.EventID == nil {
-				rec.EventID = sp(fmt.Sprintf("%s:%s:%d", part, digest([]byte(u))[7:19], i))
+				// Position plus content: an unchanged item re-read later is a duplicate, a
+				// changed one is a new observation (not a conflicting redelivery).
+				body, _ := json.Marshal(f)
+				rec.EventID = sp(fmt.Sprintf("%s:%s:%d:%s", part, digest([]byte(u))[7:19], i, digest(body)[7:19]))
 			}
 			pg.Records = append(pg.Records, rec)
 		}
