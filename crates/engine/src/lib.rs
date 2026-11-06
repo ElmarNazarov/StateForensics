@@ -146,6 +146,27 @@ pub fn handle(input: &[u8]) -> (String, i32) {
                 if inv.requires.is_empty() {
                     errors.push(format!("{}@{}: requires must list at least one source", inv.id, inv.version));
                 }
+                // Every source the invariant reads must be declared, so its completeness is checked.
+                let unlisted: Vec<String> = sf_diff::reconcile::referenced_sources(inv, &r.rules).into_iter().filter(|s| !inv.requires.contains(s)).collect();
+                if !unlisted.is_empty() {
+                    errors.push(format!("{}@{}: sources read by the invariant are missing from requires: {}", inv.id, inv.version, unlisted.join(",")));
+                }
+            }
+            let mut approved: std::collections::BTreeMap<&str, Vec<u32>> = std::collections::BTreeMap::new();
+            for inv in r.rules.invariants.iter().filter(|i| i.status == "approved") {
+                approved.entry(inv.id.as_str()).or_default().push(inv.version);
+            }
+            for (id, versions) in approved.into_iter().filter(|(_, v)| v.len() > 1) {
+                errors.push(format!("{id}: more than one approved version ({versions:?}); approve one version per invariant id"));
+            }
+            for a in &r.rules.authorities {
+                for (name, bound) in [("validFrom", &a.valid_from), ("validTo", &a.valid_to)] {
+                    if let Some(b) = bound
+                        && sf_canonical::parse_instant(b).is_none()
+                    {
+                        errors.push(format!("authority {}.{}@{} ({}): {name} '{b}' is not an RFC 3339 instant or YYYY-MM-DD date", a.entity_type, a.field, a.version, a.source));
+                    }
+                }
             }
             ok(json!({"valid": errors.is_empty(), "errors": errors}))
         }

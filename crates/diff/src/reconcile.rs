@@ -1,7 +1,7 @@
 //! Deterministic reconciliation (§8.3). Classification order follows the spec pseudo code:
 //! identity → rule approval → completeness/window → comparison.
 
-use crate::dsl::{Ctx, Ev, Unknown, eval};
+use crate::dsl::{ChildView, Ctx, Ev, Refs, Unknown, collect_refs, eval};
 use crate::project::{EvidenceRef, SourceState};
 use crate::rules::{Invariant, RuleSpec};
 use chrono::{DateTime, Duration, Utc};
@@ -9,7 +9,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sf_canonical::{Value, sha256_hex, sha256_ref};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
@@ -122,6 +122,10 @@ pub struct ReconcileInput {
     /// Emit MATCHED findings too (default true; large batch runs may only count them).
     #[serde(default = "yes")]
     pub include_matched: bool,
+    /// Entity type → sources that have records whose identity is unresolved in this run
+    /// (unmatched or ambiguous). Absence of a record from such a source is never proven.
+    #[serde(default)]
+    pub unresolved: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn yes() -> bool {
@@ -160,10 +164,10 @@ enum Coverage {
     Gap { sources: Vec<String> },
 }
 
-fn coverage(inv: &Invariant, input: &ReconcileInput, cutoff: DateTime<Utc>) -> Coverage {
+fn coverage(sources: &BTreeSet<String>, input: &ReconcileInput, cutoff: DateTime<Utc>) -> Coverage {
     let mut comparable = cutoff;
     let mut gaps = Vec::new();
-    for s in &inv.requires {
+    for s in sources {
         match input.completeness.get(s) {
             Some(c) => match c.status {
                 CompletenessStatus::Complete => {}
@@ -179,6 +183,54 @@ fn coverage(inv: &Invariant, input: &ReconcileInput, cutoff: DateTime<Utc>) -> C
     if gaps.is_empty() { Coverage::Ok { comparable } } else { Coverage::Gap { sources: gaps } }
 }
 
+fn invariant_refs(inv: &Invariant) -> Refs {
+    let mut r = Refs::default();
+    collect_refs(&inv.statement, &mut r);
+    for e in [&inv.precondition, &inv.expected_difference].into_iter().flatten() {
+        collect_refs(e, &mut r);
+    }
+    r
+}
+
+/// Every source an invariant can read: `requires`, sources named by the statement,
+/// precondition and expected difference (fields and child aggregates), and the sources of
+/// approved authorities for the fields it consults. Completeness and the lag window are
+/// computed over this set, so a source read but not listed in `requires` cannot make a
+/// missing record look proven absent.
+pub fn referenced_sources(inv: &Invariant, rules: &RuleSpec) -> BTreeSet<String> {
+    let r = invariant_refs(inv);
+    let mut out: BTreeSet<String> = inv.requires.iter().cloned().collect();
+    out.extend(r.sources);
+    for a in rules.authorities.iter().filter(|a| a.entity_type == inv.entity_type && a.status == "approved" && r.authorities.contains(&a.field)) {
+        out.insert(a.source.clone());
+    }
+    out
+}
+
+/// An invariant prepared once per run: the sources it reads and the child references it aggregates.
+struct Prepared<'a> {
+    inv: &'a Invariant,
+    sources: BTreeSet<String>,
+    children: BTreeSet<(String, String)>,
+}
+
+/// One invariant per id: the highest approved version, else the highest version. Finding
+/// identity is (logical id, rule id), so evaluating two versions of one id would make their
+/// findings supersede each other on every run.
+fn select_invariants(rules: &RuleSpec) -> Vec<&Invariant> {
+    let mut by_id: BTreeMap<&str, &Invariant> = BTreeMap::new();
+    for inv in &rules.invariants {
+        let rank = |i: &Invariant| (i.status == "approved", i.version);
+        match by_id.get(inv.id.as_str()) {
+            Some(cur) if rank(cur) >= rank(inv) => {}
+            _ => {
+                by_id.insert(inv.id.as_str(), inv);
+            }
+        }
+    }
+    by_id.into_values().collect()
+}
+
 fn finding_key(lid: &str, rule: &str) -> String {
     sha256_hex(format!("{lid}\u{1f}{rule}").as_bytes())[..20].to_string()
 }
@@ -191,6 +243,8 @@ struct Outcome {
     unknowns: Vec<Unknown>,
     authority: Option<(String, u32)>,
     comparable: Option<DateTime<Utc>>,
+    /// The invariant does not apply; emitted only to close an earlier finding.
+    not_applicable: bool,
 }
 
 fn side_values(inv: &Invariant, ctx: &Ctx) -> (Option<Value>, Option<Value>) {
@@ -208,8 +262,9 @@ fn side_values(inv: &Invariant, ctx: &Ctx) -> (Option<Value>, Option<Value>) {
     (None, None)
 }
 
-fn evaluate(inv: &Invariant, view: &EntityView, children: &[(&str, &BTreeMap<String, SourceState>)], input: &ReconcileInput, cutoff: DateTime<Utc>) -> Option<Outcome> {
-    let base = |category, reason: &str| Outcome { category, reason: reason.into(), expected: None, actual: None, unknowns: vec![], authority: None, comparable: None };
+fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &ReconcileInput, cutoff: DateTime<Utc>) -> Option<Outcome> {
+    let inv = p.inv;
+    let base = |category, reason: &str| Outcome { category, reason: reason.into(), expected: None, actual: None, unknowns: vec![], authority: None, comparable: None, not_applicable: false };
     if view.identity != "resolved" {
         return Some(base(Category::AmbiguousIdentity, &format!("identity {}", view.identity)));
     }
@@ -221,14 +276,77 @@ fn evaluate(inv: &Invariant, view: &EntityView, children: &[(&str, &BTreeMap<Str
         Some(Ok(d)) => Some(d),
         Some(Err(_)) => return Some(base(Category::UnknownRule, "invalid tolerance")),
     };
-    let cut_s = fmt_t(cutoff);
-    let ctx =
-        Ctx { logical_id: &view.logical_id, entity_type: &view.entity_type, sources: &view.sources, children, rules: &input.rules, tolerance: tol, cutoff: &cut_s, used_authority: RefCell::new(None) };
+    let ctx = Ctx {
+        logical_id: &view.logical_id,
+        entity_type: &view.entity_type,
+        sources: &view.sources,
+        children,
+        rules: &input.rules,
+        tolerance: tol,
+        cutoff,
+        used_authority: RefCell::new(None),
+        absences: RefCell::new(BTreeSet::new()),
+        unresolved_children: RefCell::new(BTreeSet::new()),
+    };
+    let cov = coverage(&p.sources, input, cutoff);
+    let comparable = match &cov {
+        Coverage::Ok { comparable } => Some(*comparable),
+        Coverage::Gap { .. } => None,
+    };
+    // Window: latest change among every source the rule reads (own and aggregated children)
+    // plus the allowed lag must lie before the comparable cutoff.
+    let own = p.sources.iter().filter_map(|s| view.sources.get(s));
+    let kids = children.iter().flat_map(|c| p.children.iter().filter(|(et, _)| et == c.entity_type).filter_map(|(_, s)| c.sources.get(s)));
+    let latest_change = own.chain(kids).filter_map(|s| s.last_change.as_deref().and_then(parse_t)).max();
+    let window_open = match (comparable, latest_change) {
+        (Some(c), Some(t)) => t + Duration::seconds(inv.lag_seconds as i64) > c,
+        (Some(_), None) => false,
+        (None, _) => true,
+    };
+    let unresolved = |et: &str, src: &str| input.unresolved.get(et).is_some_and(|s| s.contains(src));
+    // A result that rests on records being absent is only decisive when the source is
+    // complete, has no records with unresolved identity, and the lag window has passed.
+    let absence_block = |absences: &BTreeSet<(String, String)>| -> Option<(Category, String)> {
+        if absences.is_empty() {
+            return None;
+        }
+        if let Coverage::Gap { sources } = &cov {
+            return Some((Category::SourceGap, format!("result relies on absent records but sources incomplete: {}", sources.join(","))));
+        }
+        if let Some((et, s)) = absences.iter().find(|(et, s)| unresolved(et, s)) {
+            return Some((Category::AmbiguousIdentity, format!("result relies on absent {et} records in {s}, which has records with unresolved identity")));
+        }
+        if window_open {
+            return Some((Category::PendingWindow, format!("result relies on absent records within allowed lag of {}s", inv.lag_seconds)));
+        }
+        None
+    };
+    let doubt = |ids: &BTreeSet<String>| format!("aggregated children with unresolved identity: {}", ids.iter().cloned().collect::<Vec<_>>().join(","));
+    let mut pre_absences = BTreeSet::new();
     if let Some(pre) = &inv.precondition {
-        match eval(pre, &ctx) {
+        let r = eval(pre, &ctx);
+        pre_absences = std::mem::take(&mut *ctx.absences.borrow_mut());
+        let doubts = std::mem::take(&mut *ctx.unresolved_children.borrow_mut());
+        if !doubts.is_empty() {
+            return Some(base(Category::AmbiguousIdentity, &doubt(&doubts)));
+        }
+        let blocked = |cat: Category, reason: String, unknowns: Vec<Unknown>| Outcome {
+            unknowns,
+            comparable: if cat == Category::SourceGap { None } else { comparable },
+            ..base(cat, &format!("precondition: {reason}"))
+        };
+        match r {
             Ev::Bool(true) => {}
-            Ev::Bool(false) => return None,
-            Ev::Unknown(Unknown::MissingRecord { .. }) => return None,
+            Ev::Bool(false) => {
+                return absence_block(&pre_absences).map(|(c, reason)| blocked(c, reason, vec![]));
+            }
+            // A precondition reading a record that is not there: not applicable only when the
+            // absence is proven (complete source, no unresolved identities, window passed).
+            Ev::Unknown(Unknown::MissingRecord { source }) => {
+                let mut a = pre_absences.clone();
+                a.insert((view.entity_type.clone(), source.clone()));
+                return absence_block(&a).map(|(c, reason)| blocked(c, reason, vec![Unknown::MissingRecord { source }]));
+            }
             Ev::Unknown(u) => {
                 let mut o = base(Category::UnknownRule, "precondition undecidable");
                 o.unknowns.push(u);
@@ -237,11 +355,11 @@ fn evaluate(inv: &Invariant, view: &EntityView, children: &[(&str, &BTreeMap<Str
             Ev::Val(..) => return Some(base(Category::UnknownRule, "precondition is not boolean")),
         }
     }
-    let cov = coverage(inv, input, cutoff);
-    // Window: latest change among required sources plus allowed lag must lie before the comparable cutoff.
-    let latest_change = inv.requires.iter().filter_map(|s| view.sources.get(s)).filter_map(|s| s.last_change.as_deref().and_then(parse_t)).max();
     let (expected, actual) = side_values(inv, &ctx);
     let stmt = eval(&inv.statement, &ctx);
+    let mut absences = std::mem::take(&mut *ctx.absences.borrow_mut());
+    absences.extend(pre_absences);
+    let doubts = std::mem::take(&mut *ctx.unresolved_children.borrow_mut());
     let authority = ctx.used_authority.borrow().clone();
     let mk = |category, reason: String, unknowns: Vec<Unknown>, comparable| Outcome {
         category,
@@ -251,18 +369,17 @@ fn evaluate(inv: &Invariant, view: &EntityView, children: &[(&str, &BTreeMap<Str
         unknowns,
         authority: authority.clone(),
         comparable,
+        not_applicable: false,
     };
-    let comparable = match &cov {
-        Coverage::Ok { comparable } => Some(*comparable),
-        Coverage::Gap { .. } => None,
-    };
-    let window_open = match (comparable, latest_change) {
-        (Some(c), Some(t)) => t + Duration::seconds(inv.lag_seconds as i64) > c,
-        (Some(_), None) => false,
-        (None, _) => true,
-    };
+    if !doubts.is_empty() {
+        return Some(mk(Category::AmbiguousIdentity, doubt(&doubts), vec![], comparable));
+    }
+    let blocked = |(cat, reason): (Category, String), unknowns: Vec<Unknown>| mk(cat, reason, unknowns, if cat == Category::SourceGap { None } else { comparable });
     match stmt {
-        Ev::Bool(true) => Some(mk(Category::Matched, "invariant holds".into(), vec![], comparable)),
+        Ev::Bool(true) => match absence_block(&absences) {
+            Some(b) => Some(blocked(b, vec![])),
+            None => Some(mk(Category::Matched, "invariant holds".into(), vec![], comparable)),
+        },
         Ev::Bool(false) => {
             if let Some(ed) = &inv.expected_difference
                 && eval(ed, &ctx) == Ev::Bool(true)
@@ -271,8 +388,11 @@ fn evaluate(inv: &Invariant, view: &EntityView, children: &[(&str, &BTreeMap<Str
             }
             match cov {
                 Coverage::Gap { sources } => Some(mk(Category::SourceGap, format!("sources incomplete: {}", sources.join(",")), vec![], None)),
-                Coverage::Ok { .. } if window_open => Some(mk(Category::PendingWindow, format!("within allowed lag of {}s", inv.lag_seconds), vec![], comparable)),
-                Coverage::Ok { .. } => Some(mk(Category::ConfirmedMismatch, "invariant violated after window with complete sources".into(), vec![], comparable)),
+                Coverage::Ok { .. } => match absence_block(&absences) {
+                    Some(b) => Some(blocked(b, vec![])),
+                    None if window_open => Some(mk(Category::PendingWindow, format!("within allowed lag of {}s", inv.lag_seconds), vec![], comparable)),
+                    None => Some(mk(Category::ConfirmedMismatch, "invariant violated after window with complete sources".into(), vec![], comparable)),
+                },
             }
         }
         Ev::Unknown(u) => {
@@ -280,8 +400,14 @@ fn evaluate(inv: &Invariant, view: &EntityView, children: &[(&str, &BTreeMap<Str
             match &u {
                 Unknown::MissingRecord { source } => match cov {
                     Coverage::Gap { sources } => Some(mk(Category::SourceGap, format!("record missing but sources incomplete: {}", sources.join(",")), vec![u], None)),
-                    Coverage::Ok { .. } if window_open => Some(mk(Category::PendingWindow, format!("record not yet observed in {source} within lag"), vec![u], comparable)),
-                    Coverage::Ok { .. } => Some(mk(Category::ConfirmedMismatch, format!("expected record missing in complete source {source}"), vec![u], comparable)),
+                    Coverage::Ok { .. } if unresolved(&view.entity_type, source) => {
+                        Some(mk(Category::AmbiguousIdentity, format!("record not found in {source}, which has {} records with unresolved identity", view.entity_type), vec![u], comparable))
+                    }
+                    Coverage::Ok { .. } => match absence_block(&absences) {
+                        Some(b) => Some(blocked(b, vec![u])),
+                        None if window_open => Some(mk(Category::PendingWindow, format!("record not yet observed in {source} within lag"), vec![u], comparable)),
+                        None => Some(mk(Category::ConfirmedMismatch, format!("expected record missing in complete source {source}"), vec![u], comparable)),
+                    },
                 },
                 Unknown::MissingValue { .. } => match cov {
                     Coverage::Gap { sources } => Some(mk(Category::SourceGap, format!("value missing and sources incomplete: {}", sources.join(",")), vec![u], None)),
@@ -296,6 +422,9 @@ fn evaluate(inv: &Invariant, view: &EntityView, children: &[(&str, &BTreeMap<Str
 }
 
 fn mismatch_class(o: &Outcome) -> String {
+    if o.not_applicable {
+        return "not_applicable".into();
+    }
     match (&o.expected, &o.actual) {
         (Some(e), Some(a)) => match (e.as_decimal(), a.as_decimal()) {
             (Some((x, _)), Some((y, _))) if y < x => "actual_lt_expected".into(),
@@ -310,10 +439,10 @@ fn mismatch_class(o: &Outcome) -> String {
 
 pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
     let cutoff = parse_t(&input.cutoff).ok_or_else(|| format!("invalid cutoff '{}'", input.cutoff))?;
-    let mut children: BTreeMap<&str, Vec<(&str, &BTreeMap<String, SourceState>)>> = BTreeMap::new();
+    let mut children: BTreeMap<&str, Vec<ChildView>> = BTreeMap::new();
     for v in &input.entities {
         if let Some(p) = &v.parent {
-            children.entry(p.as_str()).or_default().push((v.logical_id.as_str(), &v.sources));
+            children.entry(p.as_str()).or_default().push(ChildView { logical_id: &v.logical_id, entity_type: &v.entity_type, identity: &v.identity, sources: &v.sources });
         }
     }
     let prev: BTreeMap<String, &Finding> = input.previous.iter().map(|f| (finding_key(&f.logical_id, &f.rule_id), f)).collect();
@@ -322,43 +451,68 @@ pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
     let mut summary = Summary { entities: input.entities.len(), ..Default::default() };
     let mut entities: Vec<&EntityView> = input.entities.iter().collect();
     entities.sort_by(|a, b| a.logical_id.cmp(&b.logical_id));
-    let mut invariants: Vec<&Invariant> = input.rules.invariants.iter().collect();
-    invariants.sort_by(|a, b| (&a.id, a.version).cmp(&(&b.id, b.version)));
-    for inv in &invariants {
-        if !matches!(coverage(inv, input, cutoff), Coverage::Ok { .. }) {
-            for s in &inv.requires {
+    let invariants: Vec<Prepared> =
+        select_invariants(&input.rules).into_iter().map(|inv| Prepared { inv, sources: referenced_sources(inv, &input.rules), children: invariant_refs(inv).children }).collect();
+    for p in &invariants {
+        if !matches!(coverage(&p.sources, input, cutoff), Coverage::Ok { .. }) {
+            for s in &p.sources {
                 if !summary.incomplete_sources.contains(s) && input.completeness.get(s).is_none_or(|c| !matches!(c.status, CompletenessStatus::Complete | CompletenessStatus::Watermark)) {
                     summary.incomplete_sources.push(s.clone());
                 }
             }
         }
     }
+    let cutoff_s = fmt_t(cutoff);
     for view in entities {
         let kids = children.get(view.logical_id.as_str()).map(Vec::as_slice).unwrap_or(&[]);
-        for inv in invariants.iter().filter(|i| i.entity_type == view.entity_type) {
+        for p in invariants.iter().filter(|p| p.inv.entity_type == view.entity_type) {
+            let inv = p.inv;
             summary.evaluations += 1;
-            let Some(o) = evaluate(inv, view, kids, input, cutoff) else {
-                summary.not_applicable += 1;
-                continue;
-            };
-            *summary.by_category.entry(o.category).or_default() += 1;
-            if o.category != Category::Matched {
-                *summary.impact.entry(format!("{}@{}:{:?}", inv.id, inv.version, o.category)).or_default() += 1;
-            }
-            if o.category == Category::Matched && !input.include_matched {
-                continue;
-            }
-            let mut evidence: Vec<EvidenceRef> = inv.requires.iter().filter_map(|s| view.sources.get(s)).flat_map(|s| s.evidence.iter().cloned()).collect();
-            evidence.sort();
-            let sig = sha256_ref(&(&view.entity_type, &view.logical_id, &inv.id, inv.version, o.category, mismatch_class(&o), inv.lag_seconds, &inv.requires));
             let key = finding_key(&view.logical_id, &inv.id);
-            let cutoff_s = fmt_t(cutoff);
+            let o = match evaluate(p, view, kids, input, cutoff) {
+                Some(o) => o,
+                None => {
+                    summary.not_applicable += 1;
+                    // The invariant no longer applies: close an earlier finding with a
+                    // non-mismatch revision instead of leaving it live.
+                    if !prev.contains_key(&key) {
+                        continue;
+                    }
+                    Outcome {
+                        category: Category::Matched,
+                        reason: "invariant not applicable (precondition does not hold); earlier finding closed".into(),
+                        expected: None,
+                        actual: None,
+                        unknowns: vec![],
+                        authority: None,
+                        comparable: None,
+                        not_applicable: true,
+                    }
+                }
+            };
+            if !o.not_applicable {
+                *summary.by_category.entry(o.category).or_default() += 1;
+                if o.category != Category::Matched {
+                    *summary.impact.entry(format!("{}@{}:{:?}", inv.id, inv.version, o.category)).or_default() += 1;
+                }
+            }
+            let sig = sha256_ref(&(&view.entity_type, &view.logical_id, &inv.id, inv.version, o.category, mismatch_class(&o), inv.lag_seconds, &inv.requires));
+            let prior = prev.get(&key);
+            // MATCHED may be left out, unless it is needed to supersede an earlier finding.
+            if o.category == Category::Matched && !input.include_matched && prior.is_none_or(|pf| pf.signature == sig) {
+                continue;
+            }
+            let own = p.sources.iter().filter_map(|s| view.sources.get(s));
+            let kid_states = kids.iter().flat_map(|c| p.children.iter().filter(|(et, _)| et == c.entity_type).filter_map(|(_, s)| c.sources.get(s)));
+            let mut evidence: Vec<EvidenceRef> = own.chain(kid_states).flat_map(|s| s.evidence.iter().cloned()).collect();
+            evidence.sort();
+            evidence.dedup();
             let occ = Occurrence { cutoff: cutoff_s.clone(), evidence_digest: sha256_ref(&evidence) };
-            let (revision, supersedes, mut occurrences) = match prev.get(&key) {
-                Some(p) if p.signature == sig => (p.revision, p.supersedes.clone(), p.occurrences.clone()),
-                Some(p) => {
-                    superseded.push(p.finding_id.clone());
-                    (p.revision + 1, Some(p.finding_id.clone()), vec![])
+            let (revision, supersedes, mut occurrences) = match prior {
+                Some(pf) if pf.signature == sig => (pf.revision, pf.supersedes.clone(), pf.occurrences.clone()),
+                Some(pf) => {
+                    superseded.push(pf.finding_id.clone());
+                    (pf.revision + 1, Some(pf.finding_id.clone()), vec![])
                 }
                 None => (1, None, vec![]),
             };
@@ -379,7 +533,7 @@ pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
                 expected: o.expected,
                 actual: o.actual,
                 severity: inv.severity.clone(),
-                cutoff: cutoff_s,
+                cutoff: cutoff_s.clone(),
                 comparable_cutoff: o.comparable.map(fmt_t),
                 revision,
                 supersedes,

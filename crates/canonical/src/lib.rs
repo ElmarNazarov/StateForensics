@@ -9,6 +9,6 @@ pub mod value;
 
 pub use digest::{canonical_json, sha256_hex, sha256_ref, tokenize_key};
 pub use envelope::{CanonicalEvent, Classification, KEY_SEP, Op, Quarantine, RawRecord, RecordSchema};
-pub use normalize::{DstPolicy, FieldSpec, FieldType, NormError, NormalizePolicy, normalize_field, normalize_record, parse_timestamp};
+pub use normalize::{DstPolicy, FieldSpec, FieldType, NormError, NormalizePolicy, normalize_field, normalize_record, parse_instant, parse_timestamp};
 pub use units::{Conversion, UnitError, convert};
 pub use value::Value;
