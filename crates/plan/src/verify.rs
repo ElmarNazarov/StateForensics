@@ -77,9 +77,17 @@ pub struct VerifyOutput {
 }
 
 fn findings(views: &[EntityView], input: &VerifyInput) -> Vec<Finding> {
-    reconcile(&ReconcileInput { rules: input.rules.clone(), cutoff: input.cutoff.clone(), entities: views.to_vec(), completeness: input.completeness.clone(), previous: vec![], include_matched: true })
-        .map(|o| o.findings)
-        .unwrap_or_default()
+    reconcile(&ReconcileInput {
+        rules: input.rules.clone(),
+        cutoff: input.cutoff.clone(),
+        entities: views.to_vec(),
+        completeness: input.completeness.clone(),
+        previous: vec![],
+        include_matched: true,
+        unresolved: Default::default(),
+    })
+    .map(|o| o.findings)
+    .unwrap_or_default()
 }
 
 fn cat_of(fs: &[Finding], t: &Target) -> Option<Category> {

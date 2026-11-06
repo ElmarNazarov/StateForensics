@@ -89,3 +89,85 @@ fn bundle_roundtrip_via_dispatch() {
     assert_eq!(c, 0, "{v}");
     assert_eq!(v["ok"]["files"]["findings.json"], "[]");
 }
+
+fn s1_rules() -> Value {
+    json!({
+        "version": 1,
+        "entityTypes": {"order_line": {"key": ["order_no", "line"], "sources": {
+            "erp": {"entityType": "order_line", "fieldMap": {"quantity": "qty"}},
+            "warehouse": {"entityType": "reservation", "fieldMap": {"order_no": "external_order_id", "line": "line_no", "reserved": "reserved_qty"}}}}},
+        "authorities": [{"entityType": "order_line", "field": "quantity", "source": "erp", "version": 1, "lifecycle": {"field": "status", "in": ["APPROVED"]}}],
+        "invariants": [{"id": "warehouse-reserved-eq-erp-qty", "version": 1, "entityType": "order_line", "status": "approved",
+            "statement": {"op": "eq", "args": [{"field": "reserved", "source": "warehouse"}, {"authority": "quantity"}]},
+            "lagSeconds": 120, "requires": ["erp", "warehouse"], "severity": "high"}]
+    })
+}
+
+/// the warehouse record for 10482|1 has no line number, so its identity is
+/// unresolved; the ERP line must not be reported as a confirmed "missing record".
+#[test]
+fn pipeline_unresolved_counterpart_is_not_confirmed_missing() {
+    let (erp, _) = call(
+        json!({"op": "normalize", "salt": "demo", "schema": schema("order_line", &["order_no", "line"], json!({"order_no": {"type": "id"}, "line": {"type": "id"}, "qty": {"type": "integer"}, "status": {"type": "string"}})),
+        "records": [raw("erp", "order_line", "1", "E1", json!({"order_no": "10482", "line": "1", "qty": "10", "status": "APPROVED"}), "2026-12-20T00:00:00Z")]}),
+    );
+    let (wms, _) = call(
+        json!({"op": "normalize", "salt": "demo", "schema": schema("reservation", &["external_order_id"], json!({"external_order_id": {"type": "id"}, "line_no": {"type": "id"}, "reserved_qty": {"type": "integer"}})),
+        "records": [raw("warehouse", "reservation", "7", "W1", json!({"external_order_id": "10482", "line_no": null, "reserved_qty": "10"}), "2026-12-20T00:00:05Z")]}),
+    );
+    let mut events = erp["ok"]["events"].as_array().unwrap().clone();
+    events.extend(wms["ok"]["events"].as_array().unwrap().clone());
+    assert_eq!(events.len(), 2, "{wms}");
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete"}});
+    let (out, c) = call(json!({"op": "pipeline", "rules": s1_rules(), "events": events, "cutoff": "2026-12-20T00:10:00Z", "completeness": complete}));
+    assert_eq!(c, 0, "{out}");
+    let findings = out["ok"]["reconcile"]["findings"].as_array().unwrap();
+    let erp_line = findings.iter().find(|f| f["logical_id"] == "order_line:10482|1").expect("finding for the ERP line");
+    assert_eq!(erp_line["category"], "AMBIGUOUS_IDENTITY", "{erp_line}");
+    assert!(findings.iter().all(|f| f["category"] != "CONFIRMED_MISMATCH"), "{findings:?}");
+}
+
+fn validate(rules: Value) -> Vec<String> {
+    let (out, c) = call(json!({"op": "validate_rules", "rules": rules}));
+    assert_eq!(c, 0, "{out}");
+    out["ok"]["errors"].as_array().unwrap().iter().map(|e| e.as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn validate_rules_accepts_s1() {
+    assert_eq!(validate(s1_rules()), Vec::<String>::new());
+}
+
+/// every source an invariant reads must be listed in `requires`.
+#[test]
+fn validate_rules_rejects_unrequired_referenced_source() {
+    let mut r = s1_rules();
+    r["invariants"][0]["requires"] = json!(["erp"]);
+    let errs = validate(r);
+    assert!(errs.iter().any(|e| e.contains("warehouse") && e.contains("requires")), "{errs:?}");
+}
+
+/// authority validity bounds must be parseable instants.
+#[test]
+fn validate_rules_rejects_unparsable_validity() {
+    let mut r = s1_rules();
+    r["authorities"][0]["validFrom"] = json!("next tuesday");
+    let errs = validate(r.clone());
+    assert!(errs.iter().any(|e| e.contains("validFrom")), "{errs:?}");
+    r["authorities"][0]["validFrom"] = json!("2026-06-01");
+    r["authorities"][0]["validTo"] = json!("2026-07-01T00:00:00+02:00");
+    assert_eq!(validate(r), Vec::<String>::new());
+}
+
+/// one approved version per invariant id.
+#[test]
+fn validate_rules_rejects_two_approved_versions_of_one_id() {
+    let mut r = s1_rules();
+    let mut v2 = r["invariants"][0].clone();
+    v2["version"] = json!(2);
+    r["invariants"].as_array_mut().unwrap().push(v2.clone());
+    let errs = validate(r.clone());
+    assert!(errs.iter().any(|e| e.contains("warehouse-reserved-eq-erp-qty") && e.contains("approved")), "{errs:?}");
+    r["invariants"][1]["status"] = json!("draft");
+    assert_eq!(validate(r), Vec::<String>::new());
+}

@@ -65,7 +65,16 @@ fn catalog() -> Catalog {
 }
 
 fn finding() -> sf_diff::Finding {
-    let out = reconcile(&ReconcileInput { rules: rules(), cutoff: "2026-12-21T00:00:00Z".into(), entities: views(), completeness: completeness(), previous: vec![], include_matched: false }).unwrap();
+    let out = reconcile(&ReconcileInput {
+        rules: rules(),
+        cutoff: "2026-12-21T00:00:00Z".into(),
+        entities: views(),
+        completeness: completeness(),
+        previous: vec![],
+        include_matched: false,
+        unresolved: Default::default(),
+    })
+    .unwrap();
     let mut f = out.findings.into_iter().find(|f| f.category == Category::ConfirmedMismatch).unwrap();
     f.evidence = vec![
         sf_diff::EvidenceRef { source: "erp".into(), event_id: "E1".into(), partition: "p0".into(), offset: None, digest: "d".into() },
