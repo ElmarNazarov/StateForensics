@@ -71,6 +71,14 @@ pub struct Edge {
     pub conflict_flags: Vec<String>,
 }
 
+impl Edge {
+    /// The edge's endpoints are not uniquely identified (e.g. a causation ref that matches
+    /// events of several sources); it neither orders events nor supports a mechanism.
+    pub fn is_ambiguous(&self) -> bool {
+        self.conflict_flags.iter().any(|f| f == "ambiguous_causation_ref")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GapMarker {
     pub source: String,
@@ -119,6 +127,47 @@ pub fn event_node_id(source: &str, event_id: &str) -> String {
     format!("ev:{source}:{event_id}")
 }
 
+/// Index for resolving `causation_ref` values to events.
+///
+/// A ref of the form `<source>:<event id>` that names an observed event resolves to exactly
+/// that event. A bare event id resolves to the events with that id; when events of more than
+/// one source carry it, the ref is ambiguous (event ids are only unique within a source).
+pub struct CauseIndex<'a> {
+    by_id: BTreeMap<&'a str, Vec<&'a CanonicalEvent>>,
+    by_source_id: BTreeMap<(&'a str, &'a str), Vec<&'a CanonicalEvent>>,
+}
+
+/// Result of resolving one causation ref.
+pub struct ResolvedCause<'a> {
+    /// Candidate cause events (redeliveries of one source event are all listed).
+    pub events: Vec<&'a CanonicalEvent>,
+    /// True when a bare id matched events of several sources.
+    pub ambiguous: bool,
+}
+
+impl<'a> CauseIndex<'a> {
+    pub fn new(events: impl IntoIterator<Item = &'a CanonicalEvent>) -> Self {
+        let mut by_id: BTreeMap<&str, Vec<&CanonicalEvent>> = BTreeMap::new();
+        let mut by_source_id: BTreeMap<(&str, &str), Vec<&CanonicalEvent>> = BTreeMap::new();
+        for e in events {
+            by_id.entry(e.event_id.as_str()).or_default().push(e);
+            by_source_id.entry((e.source.as_str(), e.event_id.as_str())).or_default().push(e);
+        }
+        CauseIndex { by_id, by_source_id }
+    }
+
+    pub fn resolve(&self, cref: &str) -> ResolvedCause<'a> {
+        if let Some((src, id)) = cref.split_once(':')
+            && let Some(evs) = self.by_source_id.get(&(src, id))
+        {
+            return ResolvedCause { events: evs.clone(), ambiguous: false };
+        }
+        let evs = self.by_id.get(cref).cloned().unwrap_or_default();
+        let sources: BTreeSet<&str> = evs.iter().map(|e| e.source.as_str()).collect();
+        ResolvedCause { ambiguous: sources.len() > 1, events: evs }
+    }
+}
+
 fn parse_t(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
 }
@@ -137,12 +186,10 @@ pub fn build(input: &GraphInput) -> Graph {
     };
 
     // Event nodes (redeliveries of the same source event id collapse into one node).
-    let mut by_event_id: BTreeMap<&str, Vec<&CanonicalEvent>> = BTreeMap::new();
     let mut deliveries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for e in &input.events {
         let id = event_node_id(&e.source, &e.event_id);
         deliveries.entry(id.clone()).or_default().insert(format!("{}/{}", e.partition, e.offset.clone().unwrap_or_default()));
-        by_event_id.entry(e.event_id.as_str()).or_default().push(e);
         nodes.entry(id.clone()).or_insert_with(|| {
             let mut attrs = BTreeMap::new();
             attrs.insert("op".into(), format!("{:?}", e.op).to_uppercase());
@@ -207,7 +254,8 @@ pub fn build(input: &GraphInput) -> Graph {
         }
     }
 
-    // Explicit causation (any source) and trace parents.
+    // Explicit causation (resolved per source, see `CauseIndex`) and trace parents.
+    let causes = CauseIndex::new(&input.events);
     let mut span_index: BTreeMap<&str, String> = BTreeMap::new();
     for e in &input.events {
         if let Some(s) = &e.span_ref {
@@ -217,11 +265,18 @@ pub fn build(input: &GraphInput) -> Graph {
     for e in &input.events {
         let me = event_node_id(&e.source, &e.event_id);
         if let Some(c) = &e.causation_ref {
-            match by_event_id.get(c.as_str()) {
-                Some(causes) => {
-                    for cause in causes {
+            let resolved = causes.resolve(c);
+            match resolved.events.as_slice() {
+                [_, ..] => {
+                    for cause in &resolved.events {
                         let cid = event_node_id(&cause.source, &cause.event_id);
-                        let mut ed = edge(&cid, &me, EdgeKind::ExplicitCausation, "observed", "causation_ref", vec![e.digest.clone()]);
+                        let mut ed = if resolved.ambiguous {
+                            let mut ed = edge(&cid, &me, EdgeKind::ExplicitCausation, "unknown", "causation_ref matches event ids in several sources", vec![e.digest.clone()]);
+                            ed.conflict_flags.push("ambiguous_causation_ref".into());
+                            ed
+                        } else {
+                            edge(&cid, &me, EdgeKind::ExplicitCausation, "observed", "causation_ref", vec![e.digest.clone()])
+                        };
                         // Clock conflict: effect stamped before its cause beyond both uncertainties.
                         if let (Some(tc), Some(te)) = (cause.event_time.as_deref().and_then(parse_t), e.event_time.as_deref().and_then(parse_t)) {
                             let slack = Duration::milliseconds((cause.clock_uncertainty_ms + e.clock_uncertainty_ms) as i64);
@@ -232,7 +287,7 @@ pub fn build(input: &GraphInput) -> Graph {
                         edges.insert(ed);
                     }
                 }
-                None => {
+                [] => {
                     let mid = format!("missing:{c}");
                     nodes.entry(mid.clone()).or_insert_with(|| Node {
                         id: mid.clone(),
@@ -414,7 +469,7 @@ pub fn build(input: &GraphInput) -> Graph {
 fn mark_cycles(g: &mut Graph) {
     let mut pg: DiGraph<&str, ()> = DiGraph::new();
     let idx: BTreeMap<&str, _> = g.nodes.iter().map(|n| (n.id.as_str(), pg.add_node(n.id.as_str()))).collect();
-    for e in g.edges.iter().filter(|e| e.edge_kind.is_causal_strong()) {
+    for e in g.edges.iter().filter(|e| e.edge_kind.is_causal_strong() && !e.is_ambiguous()) {
         if let (Some(a), Some(b)) = (idx.get(e.src.as_str()), idx.get(e.dst.as_str())) {
             pg.add_edge(*a, *b, ());
         }
@@ -429,7 +484,7 @@ fn mark_cycles(g: &mut Graph) {
     }
     for c in &cycles {
         let set: BTreeSet<&String> = c.iter().collect();
-        for e in g.edges.iter_mut().filter(|e| e.edge_kind.is_causal_strong() && set.contains(&e.src) && set.contains(&e.dst)) {
+        for e in g.edges.iter_mut().filter(|e| e.edge_kind.is_causal_strong() && !e.is_ambiguous() && set.contains(&e.src) && set.contains(&e.dst)) {
             if !e.conflict_flags.contains(&"cycle".to_string()) {
                 e.conflict_flags.push("cycle".into());
             }

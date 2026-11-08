@@ -220,3 +220,25 @@ fn bounded_subgraph() {
     let g = build(&inp);
     assert!(g.nodes.len() < 10, "got {}", g.nodes.len());
 }
+
+/// a bare causation ref that names event ids in several sources is ambiguous; it
+/// never becomes an observed causal edge. A source-qualified ref resolves to one event.
+#[test]
+fn causation_ref_is_resolved_per_source() {
+    let g = build(&input(
+        vec![
+            ev("erp", "1001", None, "order:9", "2026-12-20T00:00:00Z", None, None),
+            ev("wms", "1001", None, "ol:2", "2026-12-20T00:00:01Z", None, None),
+            ev("wms", "W5", None, "ol:1", "2026-12-20T00:00:02Z", Some("1001"), None),
+            ev("wms", "W6", None, "ol:1", "2026-12-20T00:00:03Z", Some("erp:1001"), None),
+        ],
+        vec![],
+    ));
+    let into = |d: &str| g.edges.iter().filter(|e| e.dst == d && e.edge_kind == EdgeKind::ExplicitCausation).collect::<Vec<_>>();
+    let w5 = into("ev:wms:W5");
+    assert_eq!(w5.len(), 2);
+    assert!(w5.iter().all(|e| e.confidence == "unknown" && e.conflict_flags.contains(&"ambiguous_causation_ref".to_string())), "{w5:?}");
+    let w6 = into("ev:wms:W6");
+    assert_eq!(w6.len(), 1);
+    assert_eq!((w6[0].src.as_str(), w6[0].confidence.as_str()), ("ev:erp:1001", "observed"));
+}
