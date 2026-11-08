@@ -20,7 +20,7 @@ pub struct TimelineEntry {
 pub fn timeline(g: &Graph) -> Vec<TimelineEntry> {
     let event_like: BTreeSet<&str> = g.nodes.iter().filter(|n| matches!(n.kind, NodeKind::Event | NodeKind::MissingEvent | NodeKind::SnapshotGap)).map(|n| n.id.as_str()).collect();
     let mut preds: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for e in g.edges.iter().filter(|e| e.edge_kind.is_order_strong() && !e.conflict_flags.iter().any(|f| f == "cycle")) {
+    for e in g.edges.iter().filter(|e| e.edge_kind.is_order_strong() && !e.is_ambiguous() && !e.conflict_flags.iter().any(|f| f == "cycle")) {
         if event_like.contains(e.src.as_str()) && event_like.contains(e.dst.as_str()) {
             preds.entry(e.dst.as_str()).or_default().insert(e.src.as_str());
         }
