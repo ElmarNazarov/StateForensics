@@ -114,6 +114,10 @@ pub struct MatchInput {
     /// Evaluation instant for crosswalk validity (RFC 3339). Explicit for determinism.
     #[serde(default)]
     pub as_of: Option<String>,
+    /// Config of `entity_type.parent`'s entity type, so a child's parent ref is resolved with the
+    /// parent's own per-source key mapping, normalisation and crosswalk (not raw child values).
+    #[serde(default)]
+    pub parent_entity_type: Option<EntityTypeCfg>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -174,8 +178,27 @@ fn norm_key(v: &Value, how: Option<&str>) -> Option<String> {
     })
 }
 
+/// Logical id `<entity type>:<part>|<part>...`. Each part escapes `\` and `|` with a
+/// backslash, so distinct key tuples never serialise to the same id (ids whose parts contain
+/// neither character keep their established form).
 pub fn logical_id_for(entity_type: &str, parts: &[String]) -> String {
-    format!("{}:{}", entity_type, parts.join("|"))
+    let esc: Vec<String> = parts.iter().map(|p| p.replace('\\', "\\\\").replace('|', "\\|")).collect();
+    format!("{}:{}", entity_type, esc.join("|"))
+}
+
+/// Separator of source key parts (matches `sf_canonical::KEY_SEP`).
+const KEY_SEP: &str = "\u{1f}";
+
+/// Approved crosswalk entries valid at `as_of` that map to the given entity type: the logical
+/// id must be `<entity type>:...`. An entry for another entity type of the same source never
+/// attaches a record of this one.
+fn crosswalk_index<'a>(entries: &'a [CrosswalkEntry], entity_type: &str, as_of: Option<&str>) -> BTreeMap<(&'a str, &'a str), BTreeSet<&'a str>> {
+    let prefix = format!("{entity_type}:");
+    let mut xw: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
+    for e in entries.iter().filter(|e| crosswalk_valid(e, as_of) && e.logical_id.starts_with(&prefix)) {
+        xw.entry((e.source.as_str(), e.external_id.as_str())).or_default().insert(e.logical_id.as_str());
+    }
+    xw
 }
 
 fn crosswalk_valid(e: &CrosswalkEntry, as_of: Option<&str>) -> bool {
@@ -193,11 +216,10 @@ pub fn run(input: &MatchInput) -> MatchOutput {
     let mut assignments: BTreeMap<String, Assignment> = BTreeMap::new();
     let mut stats = MatchStats { records: input.records.len(), ..Default::default() };
 
-    // Approved crosswalk index: (source, external id) → logical ids.
-    let mut xw: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
-    for e in input.crosswalk.iter().filter(|e| crosswalk_valid(e, input.as_of.as_deref())) {
-        xw.entry((e.source.as_str(), e.external_id.as_str())).or_default().insert(e.logical_id.as_str());
-    }
+    // Approved crosswalk index for this entity type: (source, external id) → logical ids.
+    let xw = crosswalk_index(&input.crosswalk, &et.name, input.as_of.as_deref());
+    let parent_et = input.parent_entity_type.as_ref().filter(|p| et.parent.as_ref().is_some_and(|r| r.entity_type == p.name));
+    let parent_xw = parent_et.map(|p| crosswalk_index(&input.crosswalk, &p.name, input.as_of.as_deref())).unwrap_or_default();
 
     for r in &input.records {
         let Some(map) = et.sources.get(&r.source) else {
@@ -295,15 +317,19 @@ pub fn run(input: &MatchInput) -> MatchOutput {
     // Entities and parents.
     let mut entities: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
     let mut parents = BTreeMap::new();
+    let mut unresolved_parents: Vec<(String, String)> = Vec::new();
     for (rref, a) in &assignments {
         match a {
             Assignment::Matched { logical_id, .. } => {
                 let r = by_ref[rref.as_str()];
                 entities.entry(logical_id.clone()).or_default().entry(r.source.clone()).or_default().push(rref.clone());
                 if let Some(p) = &et.parent {
-                    let parts: Option<Vec<String>> = p.key.iter().map(|k| r.fields.get(k).and_then(|v| norm_key(v, None))).collect();
-                    if let Some(parts) = parts {
-                        parents.insert(logical_id.clone(), logical_id_for(&p.entity_type, &parts));
+                    match parent_ref(p, r, parent_et, &parent_xw) {
+                        Ok(Some(pid)) => {
+                            parents.insert(logical_id.clone(), pid);
+                        }
+                        Ok(None) => {}
+                        Err(()) => unresolved_parents.push((logical_id.clone(), rref.clone())),
                     }
                 }
                 stats.matched += 1;
@@ -312,8 +338,47 @@ pub fn run(input: &MatchInput) -> MatchOutput {
             Assignment::Unmatched { .. } => stats.unmatched += 1,
         }
     }
+    // A child whose parent ref cannot be resolved is reported, never attached to a guessed parent.
+    let mut unresolved: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (lid, rref) in unresolved_parents {
+        if !parents.contains_key(&lid) {
+            unresolved.entry(lid).or_default().push(rref);
+        }
+    }
+    for (lid, records) in unresolved {
+        conflicts.push(Conflict { kind: "unresolved_parent".into(), logical_id: lid, records });
+    }
     let digest = sha256_ref(&(&assignments, &conflicts, &review_queue));
     MatchOutput { assignments, entities, parents, conflicts, review_queue, stats, digest }
+}
+
+/// Parent logical id of a child record. With the parent's config, the ref uses the parent's
+/// key mapping for the child's source: its approved crosswalk when that source uses one,
+/// otherwise its key normalisation. `Ok(None)`: the child lacks the parent key fields.
+/// `Err(())`: the parent key cannot be resolved (no single approved crosswalk entry).
+fn parent_ref(p: &ParentRef, r: &MatchRecord, parent_et: Option<&EntityTypeCfg>, parent_xw: &BTreeMap<(&str, &str), BTreeSet<&str>>) -> Result<Option<String>, ()> {
+    let pmap = parent_et.and_then(|pe| pe.sources.get(&r.source).map(|m| (pe, m)));
+    let parts: Option<Vec<String>> = p
+        .key
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let how = pmap.and_then(|(pe, m)| {
+                let pkeys = if m.key.is_empty() { &pe.key } else { &m.key };
+                pkeys.get(i).and_then(|pk| m.normalize.get(pk)).map(String::as_str)
+            });
+            let how = if pmap.is_some_and(|(_, m)| m.use_crosswalk) { None } else { how };
+            r.fields.get(k).and_then(|v| norm_key(v, how))
+        })
+        .collect();
+    let Some(parts) = parts else { return Ok(None) };
+    match pmap {
+        Some((_, m)) if m.use_crosswalk => match parent_xw.get(&(r.source.as_str(), parts.join(KEY_SEP).as_str())) {
+            Some(ids) if ids.len() == 1 => Ok(ids.iter().next().map(|s| s.to_string())),
+            _ => Err(()),
+        },
+        _ => Ok(Some(logical_id_for(&p.entity_type, &parts))),
+    }
 }
 
 fn score(r: &MatchRecord, t: &MatchRecord, lid: &str, fz: &FuzzyCfg) -> Candidate {
@@ -383,6 +448,7 @@ mod tests {
             crosswalk: vec![],
             fuzzy: None,
             as_of: None,
+            parent_entity_type: None,
         });
         assert_eq!(out.entities.len(), 1);
         assert_eq!(out.entities["order:1|1"].len(), 2);
@@ -397,6 +463,7 @@ mod tests {
             crosswalk: vec![],
             fuzzy: None,
             as_of: None,
+            parent_entity_type: None,
         });
         assert_eq!(out.entities.len(), 2);
     }
@@ -410,6 +477,7 @@ mod tests {
             crosswalk: vec![],
             fuzzy: None,
             as_of: None,
+            parent_entity_type: None,
         });
         assert!(matches!(&out.assignments["a"], Assignment::Ambiguous { reason, .. } if reason == "key_collision"));
         assert_eq!(out.conflicts.len(), 1);
@@ -440,6 +508,7 @@ mod tests {
             ],
             fuzzy: None,
             as_of: Some("2026-03-01".into()),
+            parent_entity_type: None,
         };
         let out = run(&input);
         assert_eq!(out.assignments["r1"], Assignment::Matched { logical_id: "order:1".into(), method: "crosswalk".into() });
@@ -464,7 +533,7 @@ mod tests {
         for i in 0..5 {
             records.push(rec(&format!("t{i}"), "erp", &format!("{i}"), &[("order_no", Value::id(format!("{i}"))), ("name", Value::str("Acme Ltd")), ("city", Value::str("Riga"))]));
         }
-        let out = run(&MatchInput { entity_type: et(&[("erp", SourceMapping::default()), ("crm", mx)]), records, crosswalk: vec![], fuzzy: Some(fz), as_of: None });
+        let out = run(&MatchInput { entity_type: et(&[("erp", SourceMapping::default()), ("crm", mx)]), records, crosswalk: vec![], fuzzy: Some(fz), as_of: None, parent_entity_type: None });
         match &out.assignments["x"] {
             Assignment::Ambiguous { reason, candidates } => {
                 assert_eq!(reason, "fuzzy_margin_insufficient");
@@ -483,8 +552,80 @@ mod tests {
             crosswalk: vec![],
             fuzzy: None,
             as_of: None,
+            parent_entity_type: None,
         };
         assert_eq!(run(&mk()).digest, run(&mk()).digest);
+    }
+
+    /// composite parts containing the separator must not collide across sources.
+    #[test]
+    fn composite_parts_with_separator_do_not_collide() {
+        let cfg = EntityTypeCfg { key: vec!["order_no".into(), "line".into()], ..et(&[("erp", SourceMapping::default()), ("wms", SourceMapping::default())]) };
+        let out = run(&MatchInput {
+            entity_type: cfg,
+            records: vec![
+                rec("e1", "erp", "1|2\u{1f}3", &[("order_no", Value::id("1|2")), ("line", Value::id("3"))]),
+                rec("w1", "wms", "1\u{1f}2|3", &[("order_no", Value::id("1")), ("line", Value::id("2|3"))]),
+            ],
+            crosswalk: vec![],
+            fuzzy: None,
+            as_of: None,
+            parent_entity_type: None,
+        });
+        assert_eq!(out.entities.len(), 2, "{:?}", out.entities.keys().collect::<Vec<_>>());
+        assert_eq!(logical_id_for("order", &["1".into(), "1".into()]), "order:1|1", "plain ids keep their established form");
+        assert_ne!(logical_id_for("o", &["a\\".into(), "|b".into()]), logical_id_for("o", &["a\\|".into(), "b".into()]));
+    }
+
+    fn xw_entry(src: &str, ext: &str, lid: &str) -> CrosswalkEntry {
+        CrosswalkEntry { source: src.into(), namespace: String::new(), external_id: ext.into(), logical_id: lid.into(), status: "approved".into(), valid_from: None, valid_to: None }
+    }
+
+    /// a crosswalk entry for another entity type never attaches records of this one.
+    #[test]
+    fn crosswalk_is_scoped_to_entity_type() {
+        let m = SourceMapping { use_crosswalk: true, ..Default::default() };
+        let ship = EntityTypeCfg { name: "shipment".into(), ..et(&[("1c", m)]) };
+        let out = run(&MatchInput {
+            entity_type: ship,
+            records: vec![rec("r1", "1c", "ZK-1", &[])],
+            crosswalk: vec![xw_entry("1c", "ZK-1", "order:1")],
+            fuzzy: None,
+            as_of: None,
+            parent_entity_type: None,
+        });
+        assert!(matches!(&out.assignments["r1"], Assignment::Unmatched { reason } if reason == "no_approved_crosswalk"), "{:?}", out.assignments["r1"]);
+        assert!(out.entities.is_empty());
+    }
+
+    /// the child's parent ref uses the parent's own key normalisation and crosswalk.
+    #[test]
+    fn parent_ref_uses_parent_normalisation_and_crosswalk() {
+        let upper = SourceMapping { normalize: [("order_no".to_string(), "upper".to_string())].into(), ..Default::default() };
+        let parent = et(&[("erp", upper), ("1c", SourceMapping { use_crosswalk: true, ..Default::default() })]);
+        let child = EntityTypeCfg {
+            name: "order_line".into(),
+            key: vec!["order_no".into(), "line".into()],
+            regulated: false,
+            parent: Some(ParentRef { entity_type: "order".into(), key: vec!["order_no".into()] }),
+            sources: [("erp".to_string(), SourceMapping::default()), ("1c".to_string(), SourceMapping::default())].into(),
+        };
+        let out = run(&MatchInput {
+            entity_type: child,
+            records: vec![
+                rec("l1", "erp", "ab12\u{1f}1", &[("order_no", Value::id("ab12")), ("line", Value::id("1"))]),
+                rec("l2", "1c", "ZK-1\u{1f}1", &[("order_no", Value::id("ZK-1")), ("line", Value::id("1"))]),
+                rec("l3", "1c", "ZK-9\u{1f}1", &[("order_no", Value::id("ZK-9")), ("line", Value::id("1"))]),
+            ],
+            crosswalk: vec![xw_entry("1c", "ZK-1", "order:AB12")],
+            fuzzy: None,
+            as_of: None,
+            parent_entity_type: Some(parent),
+        });
+        assert_eq!(out.parents["order_line:ab12|1"], "order:AB12");
+        assert_eq!(out.parents["order_line:ZK-1|1"], "order:AB12");
+        assert!(!out.parents.contains_key("order_line:ZK-9|1"), "no approved crosswalk → no fabricated parent ref");
+        assert!(out.conflicts.iter().any(|c| c.kind == "unresolved_parent" && c.logical_id == "order_line:ZK-9|1"));
     }
 
     proptest::proptest! {
@@ -492,7 +633,7 @@ mod tests {
         fn never_merges_distinct_external_ids_from_one_source(ids in proptest::collection::btree_set("[a-c]{1,2}", 1..8)) {
             let m = SourceMapping { normalize: [("order_no".to_string(), "upper".to_string())].into(), ..Default::default() };
             let records: Vec<_> = ids.iter().enumerate().map(|(i, s)| rec(&format!("r{i}"), "erp", s, &[("order_no", Value::id(s.clone()))])).collect();
-            let out = run(&MatchInput { entity_type: et(&[("erp", m)]), records, crosswalk: vec![], fuzzy: None, as_of: None });
+            let out = run(&MatchInput { entity_type: et(&[("erp", m)]), records, crosswalk: vec![], fuzzy: None, as_of: None, parent_entity_type: None });
             for srcs in out.entities.values() {
                 for refs in srcs.values() { proptest::prop_assert_eq!(refs.len(), 1); }
             }

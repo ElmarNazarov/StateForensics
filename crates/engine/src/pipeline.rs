@@ -192,6 +192,16 @@ pub fn map_fields(fields: &BTreeMap<String, Value>, b: &SourceBinding) -> BTreeM
     out
 }
 
+fn match_cfg(name: &str, spec: &EntityTypeSpec) -> EntityTypeCfg {
+    EntityTypeCfg {
+        name: name.to_string(),
+        key: spec.key.clone(),
+        regulated: spec.regulated,
+        parent: spec.parent.clone(),
+        sources: spec.sources.iter().map(|(s, b)| (s.clone(), SourceMapping { key: b.key.clone(), use_crosswalk: b.use_crosswalk, normalize: b.normalize.clone() })).collect(),
+    }
+}
+
 pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     let events = load_events(r)?;
     let mut ets: BTreeMap<String, EntityTypeSpec> = BTreeMap::new();
@@ -228,14 +238,9 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
                 fields: map_fields(&e.fields, &spec.sources[&e.source]),
             })
             .collect();
-        let cfg = EntityTypeCfg {
-            name: et_name.clone(),
-            key: spec.key.clone(),
-            regulated: spec.regulated,
-            parent: spec.parent.clone(),
-            sources: spec.sources.iter().map(|(s, b)| (s.clone(), SourceMapping { key: b.key.clone(), use_crosswalk: b.use_crosswalk, normalize: b.normalize.clone() })).collect(),
-        };
-        let m = sf_match::run(&MatchInput { entity_type: cfg, records, crosswalk: r.crosswalk.clone(), fuzzy: fuzzy.clone(), as_of: Some(r.cutoff.clone()) });
+        let cfg = match_cfg(et_name, spec);
+        let parent_entity_type = spec.parent.as_ref().and_then(|p| ets.get(&p.entity_type).map(|ps| match_cfg(&p.entity_type, ps)));
+        let m = sf_match::run(&MatchInput { entity_type: cfg, records, crosswalk: r.crosswalk.clone(), fuzzy: fuzzy.clone(), as_of: Some(r.cutoff.clone()), parent_entity_type });
         let mut ambiguous_lids: BTreeSet<String> = BTreeSet::new();
         let mut unresolved = Vec::new();
         for (rref, a) in &m.assignments {
