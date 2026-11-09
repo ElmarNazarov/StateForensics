@@ -242,3 +242,34 @@ fn causation_ref_is_resolved_per_source() {
     assert_eq!(w6.len(), 1);
     assert_eq!((w6[0].src.as_str(), w6[0].confidence.as_str()), ("ev:erp:1001", "observed"));
 }
+
+/// a failure of a sibling entity that shares the upstream cause is not evidence of
+/// the mechanism for this entity.
+#[test]
+fn sibling_failure_is_not_mechanism_for_this_entity() {
+    let g = build(&input(
+        vec![
+            ev("erp", "E1", Some("1"), "order:1", "2026-12-20T00:00:00Z", None, Some("APPROVED")),
+            ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:05Z", Some("E1"), Some("RESERVED")),
+            ev("warehouse", "W2", Some("8"), "ol:2", "2026-12-20T00:00:06Z", Some("E1"), Some("FAILED")),
+        ],
+        vec![],
+    ));
+    let h = explain(&finding("ol:1", Category::ConfirmedMismatch, 10, 8), &g, &[]);
+    assert!(h.iter().all(|h| h.kind != "downstream_processing_failure"), "{h:?}");
+    // The sibling's own finding still gets the mechanism.
+    let h2 = explain(&finding("ol:2", Category::ConfirmedMismatch, 10, 8), &g, &[]);
+    assert!(h2.iter().any(|h| h.kind == "downstream_processing_failure" && h.evidence_class == EvidenceClass::MechanismSupported));
+}
+
+/// a causal edge flagged as a clock conflict or cycle does not support a mechanism.
+#[test]
+fn flagged_causal_edge_is_not_mechanism() {
+    let g = build(&input(
+        vec![ev("erp", "E1", Some("1"), "ol:1", "2026-12-20T00:00:30Z", None, Some("APPROVED")), ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:00Z", Some("E1"), Some("FAILED"))],
+        vec![],
+    ));
+    let h = explain(&finding("ol:1", Category::ConfirmedMismatch, 10, 8), &g, &[]);
+    let d = h.iter().find(|h| h.kind == "downstream_processing_failure").unwrap();
+    assert_eq!(d.evidence_class, EvidenceClass::Correlated);
+}
