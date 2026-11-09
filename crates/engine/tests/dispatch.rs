@@ -217,3 +217,33 @@ fn validate_rules_rejects_two_approved_versions_of_one_id() {
     r["invariants"][1]["status"] = json!("draft");
     assert_eq!(validate(r), Vec::<String>::new());
 }
+
+/// the investigation focus keeps upstream events that retained events name by
+/// causation or parent span, even when they belong to another entity and share no
+/// correlation id; otherwise the graph would call an observed cause "not observed".
+#[test]
+fn focus_keeps_causation_linked_upstream_events() {
+    let (erp, _) = call(json!({"op": "normalize", "schema": schema("order", &["order_no"], json!({"order_no": {"type": "id"}})),
+        "records": [raw("erp", "order", "1", "E1", json!({"order_no": "10"}), "2026-12-20T00:00:00Z"),
+                    raw("erp", "order", "2", "E2", json!({"order_no": "11"}), "2026-12-20T00:00:00Z")]}));
+    let mut header = raw("erp", "order", "3", "E3", json!({"order_no": "12"}), "2026-12-20T00:00:00Z");
+    header["span_ref"] = json!("s-erp-1");
+    let (erp2, _) = call(json!({"op": "normalize", "schema": schema("order", &["order_no"], json!({"order_no": {"type": "id"}})), "records": [header]}));
+    let mut w1 = raw("wms", "reservation", "7", "W1", json!({"order_no": "10", "line": "1"}), "2026-12-20T00:00:05Z");
+    w1["causation_ref"] = json!("E1");
+    w1["parent_span_ref"] = json!("s-erp-1");
+    let (wms, c) = call(json!({"op": "normalize", "schema": schema("reservation", &["order_no", "line"], json!({"order_no": {"type": "id"}, "line": {"type": "id"}})), "records": [w1]}));
+    assert_eq!(c, 0, "{wms}");
+    let mut events = erp["ok"]["events"].as_array().unwrap().clone();
+    events.extend(erp2["ok"]["events"].as_array().unwrap().clone());
+    events.extend(wms["ok"]["events"].as_array().unwrap().clone());
+    let rules = json!({"version": 1, "entityTypes": {
+        "order": {"key": ["order_no"], "sources": {"erp": {"entityType": "order"}}},
+        "order_line": {"key": ["order_no", "line"], "sources": {"wms": {"entityType": "reservation"}}}}});
+    let (out, c) = call(json!({"op": "pipeline", "rules": rules, "events": events, "cutoff": "2026-12-20T00:10:00Z", "include_events": true, "focus": ["order_line:10|1"]}));
+    assert_eq!(c, 0, "{out}");
+    let ids: Vec<&str> = out["ok"]["events"].as_array().unwrap().iter().map(|e| e["event_id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"E1"), "causation-linked upstream event kept: {ids:?}");
+    assert!(ids.contains(&"E3"), "parent-span-linked upstream event kept: {ids:?}");
+    assert!(!ids.contains(&"E2"), "unrelated event excluded: {ids:?}");
+}
