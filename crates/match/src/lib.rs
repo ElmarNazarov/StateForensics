@@ -169,7 +169,12 @@ fn norm_key(v: &Value, how: Option<&str>) -> Option<String> {
     if v.is_missing() {
         return None;
     }
-    let s = v.to_string();
+    // A numeric key part is its number: a unit declared on one source's key column must not
+    // split the logical id.
+    let s = match v {
+        Value::Dec { v, .. } => v.to_string(),
+        _ => v.to_string(),
+    };
     Some(match how {
         Some("trim") => s.trim().to_string(),
         Some("upper") => s.trim().to_uppercase(),
@@ -575,6 +580,21 @@ mod tests {
         assert_eq!(out.entities.len(), 2, "{:?}", out.entities.keys().collect::<Vec<_>>());
         assert_eq!(logical_id_for("order", &["1".into(), "1".into()]), "order:1|1", "plain ids keep their established form");
         assert_ne!(logical_id_for("o", &["a\\".into(), "|b".into()]), logical_id_for("o", &["a\\|".into(), "b".into()]));
+    }
+
+    /// a unit on one source's numeric key column does not split the logical id.
+    #[test]
+    fn numeric_key_unit_does_not_split_identity() {
+        let seven = |u: Option<&str>| Value::dec(rust_decimal::Decimal::from(7), u);
+        let out = run(&MatchInput {
+            entity_type: et(&[("erp", SourceMapping::default()), ("wms", SourceMapping::default())]),
+            records: vec![rec("e1", "erp", "7", &[("order_no", seven(Some("pcs")))]), rec("w1", "wms", "7", &[("order_no", seven(None))])],
+            crosswalk: vec![],
+            fuzzy: None,
+            as_of: None,
+            parent_entity_type: None,
+        });
+        assert_eq!(out.entities.keys().collect::<Vec<_>>(), vec!["order:7"]);
     }
 
     fn xw_entry(src: &str, ext: &str, lid: &str) -> CrosswalkEntry {
