@@ -220,3 +220,56 @@ fn bounded_subgraph() {
     let g = build(&inp);
     assert!(g.nodes.len() < 10, "got {}", g.nodes.len());
 }
+
+/// a bare causation ref that names event ids in several sources is ambiguous; it
+/// never becomes an observed causal edge. A source-qualified ref resolves to one event.
+#[test]
+fn causation_ref_is_resolved_per_source() {
+    let g = build(&input(
+        vec![
+            ev("erp", "1001", None, "order:9", "2026-12-20T00:00:00Z", None, None),
+            ev("wms", "1001", None, "ol:2", "2026-12-20T00:00:01Z", None, None),
+            ev("wms", "W5", None, "ol:1", "2026-12-20T00:00:02Z", Some("1001"), None),
+            ev("wms", "W6", None, "ol:1", "2026-12-20T00:00:03Z", Some("erp:1001"), None),
+        ],
+        vec![],
+    ));
+    let into = |d: &str| g.edges.iter().filter(|e| e.dst == d && e.edge_kind == EdgeKind::ExplicitCausation).collect::<Vec<_>>();
+    let w5 = into("ev:wms:W5");
+    assert_eq!(w5.len(), 2);
+    assert!(w5.iter().all(|e| e.confidence == "unknown" && e.conflict_flags.contains(&"ambiguous_causation_ref".to_string())), "{w5:?}");
+    let w6 = into("ev:wms:W6");
+    assert_eq!(w6.len(), 1);
+    assert_eq!((w6[0].src.as_str(), w6[0].confidence.as_str()), ("ev:erp:1001", "observed"));
+}
+
+/// a failure of a sibling entity that shares the upstream cause is not evidence of
+/// the mechanism for this entity.
+#[test]
+fn sibling_failure_is_not_mechanism_for_this_entity() {
+    let g = build(&input(
+        vec![
+            ev("erp", "E1", Some("1"), "order:1", "2026-12-20T00:00:00Z", None, Some("APPROVED")),
+            ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:05Z", Some("E1"), Some("RESERVED")),
+            ev("warehouse", "W2", Some("8"), "ol:2", "2026-12-20T00:00:06Z", Some("E1"), Some("FAILED")),
+        ],
+        vec![],
+    ));
+    let h = explain(&finding("ol:1", Category::ConfirmedMismatch, 10, 8), &g, &[]);
+    assert!(h.iter().all(|h| h.kind != "downstream_processing_failure"), "{h:?}");
+    // The sibling's own finding still gets the mechanism.
+    let h2 = explain(&finding("ol:2", Category::ConfirmedMismatch, 10, 8), &g, &[]);
+    assert!(h2.iter().any(|h| h.kind == "downstream_processing_failure" && h.evidence_class == EvidenceClass::MechanismSupported));
+}
+
+/// a causal edge flagged as a clock conflict or cycle does not support a mechanism.
+#[test]
+fn flagged_causal_edge_is_not_mechanism() {
+    let g = build(&input(
+        vec![ev("erp", "E1", Some("1"), "ol:1", "2026-12-20T00:00:30Z", None, Some("APPROVED")), ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:00Z", Some("E1"), Some("FAILED"))],
+        vec![],
+    ));
+    let h = explain(&finding("ol:1", Category::ConfirmedMismatch, 10, 8), &g, &[]);
+    let d = h.iter().find(|h| h.kind == "downstream_processing_failure").unwrap();
+    assert_eq!(d.evidence_class, EvidenceClass::Correlated);
+}

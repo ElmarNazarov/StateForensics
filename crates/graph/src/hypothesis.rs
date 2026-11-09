@@ -64,19 +64,24 @@ pub fn explain(finding: &Finding, g: &Graph, experiments: &[Experiment]) -> Vec<
     let ent = format!("ent:{}", finding.logical_id);
     let nodes: BTreeMap<&str, &crate::build::Node> = g.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let entity_events: BTreeSet<&str> = g.edges.iter().filter(|e| e.edge_kind == EdgeKind::Identity && e.dst == ent && e.src.starts_with("ev:")).map(|e| e.src.as_str()).collect();
-    // Events linked to the entity's events by explicit causation in either direction (1 hop each way, 2 hops upstream).
-    let mut causal: BTreeSet<&str> = entity_events.clone();
+    // Events on a directed causal path through the entity's events: up to 2 hops upstream
+    // (causes) and 2 hops downstream (effects). Going up and then down again would reach
+    // sibling effects of a shared cause (other entities), which say nothing about this one.
+    let strong: Vec<&crate::build::Edge> = g.edges.iter().filter(|e| e.edge_kind.is_causal_strong() && !e.is_ambiguous()).collect();
+    let mut upstream: BTreeSet<&str> = entity_events.clone();
+    let mut downstream: BTreeSet<&str> = entity_events.clone();
     for _ in 0..2 {
-        let snapshot: Vec<&str> = causal.iter().copied().collect();
-        for e in g.edges.iter().filter(|e| e.edge_kind.is_causal_strong()) {
-            if snapshot.contains(&e.dst.as_str()) {
-                causal.insert(e.src.as_str());
+        let (up, down) = (upstream.clone(), downstream.clone());
+        for e in &strong {
+            if up.contains(e.dst.as_str()) {
+                upstream.insert(e.src.as_str());
             }
-            if snapshot.contains(&e.src.as_str()) {
-                causal.insert(e.dst.as_str());
+            if down.contains(e.src.as_str()) {
+                downstream.insert(e.dst.as_str());
             }
         }
     }
+    let causal: BTreeSet<&str> = upstream.union(&downstream).copied().collect();
     let authority = finding.authority.clone();
     let mismatched_sources: BTreeSet<String> = finding.evidence.iter().map(|e| e.source.clone()).filter(|s| Some(s) != authority.as_ref()).collect();
     let actual_low = matches!((&finding.expected, &finding.actual), (Some(e), Some(a)) if a.as_decimal().zip(e.as_decimal()).is_some_and(|(x, y)| x.0 < y.0))
@@ -98,8 +103,19 @@ pub fn explain(finding: &Finding, g: &Graph, experiments: &[Experiment]) -> Vec<
     // 1. Processing failure explicitly linked to the entity's events.
     let failures: Vec<&str> = causal.iter().filter(|id| nodes.get(*id).and_then(|n| n.attrs.get("status")).is_some_and(|s| FAILURE_STATES.contains(&s.as_str()))).copied().collect();
     if actual_low && !failures.is_empty() {
-        let linked: Vec<&crate::build::Edge> =
-            g.edges.iter().filter(|e| e.edge_kind.is_causal_strong() && e.confidence == "observed" && (failures.contains(&e.dst.as_str()) || failures.contains(&e.src.as_str()))).collect();
+        // The link must be an observed, unflagged causal edge between a failure and another
+        // event on the entity's causal path (no clock conflict, cycle or ambiguous ref).
+        let linked: Vec<&crate::build::Edge> = strong
+            .iter()
+            .copied()
+            .filter(|e| {
+                e.confidence == "observed"
+                    && e.conflict_flags.is_empty()
+                    && causal.contains(e.src.as_str())
+                    && causal.contains(e.dst.as_str())
+                    && (failures.contains(&e.dst.as_str()) || failures.contains(&e.src.as_str()))
+            })
+            .collect();
         let (class, why) = if linked.is_empty() {
             (EvidenceClass::Correlated, "failure record present for the entity but no explicit causal link to the upstream change")
         } else {

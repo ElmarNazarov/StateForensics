@@ -209,6 +209,16 @@ fn as_of_cutoff(events: Vec<CanonicalEvent>, cutoff: &str, completeness: &BTreeM
         .collect())
 }
 
+fn match_cfg(name: &str, spec: &EntityTypeSpec) -> EntityTypeCfg {
+    EntityTypeCfg {
+        name: name.to_string(),
+        key: spec.key.clone(),
+        regulated: spec.regulated,
+        parent: spec.parent.clone(),
+        sources: spec.sources.iter().map(|(s, b)| (s.clone(), SourceMapping { key: b.key.clone(), use_crosswalk: b.use_crosswalk, normalize: b.normalize.clone() })).collect(),
+    }
+}
+
 pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     let events = as_of_cutoff(load_events(r)?, &r.cutoff, &r.completeness)?;
     let mut ets: BTreeMap<String, EntityTypeSpec> = BTreeMap::new();
@@ -248,14 +258,9 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
                 fields: map_fields(&e.fields, &spec.sources[&e.source]),
             })
             .collect();
-        let cfg = EntityTypeCfg {
-            name: et_name.clone(),
-            key: spec.key.clone(),
-            regulated: spec.regulated,
-            parent: spec.parent.clone(),
-            sources: spec.sources.iter().map(|(s, b)| (s.clone(), SourceMapping { key: b.key.clone(), use_crosswalk: b.use_crosswalk, normalize: b.normalize.clone() })).collect(),
-        };
-        let m = sf_match::run(&MatchInput { entity_type: cfg, records, crosswalk: r.crosswalk.clone(), fuzzy: fuzzy.clone(), as_of: Some(r.cutoff.clone()) });
+        let cfg = match_cfg(et_name, spec);
+        let parent_entity_type = spec.parent.as_ref().and_then(|p| ets.get(&p.entity_type).map(|ps| match_cfg(&p.entity_type, ps)));
+        let m = sf_match::run(&MatchInput { entity_type: cfg, records, crosswalk: r.crosswalk.clone(), fuzzy: fuzzy.clone(), as_of: Some(r.cutoff.clone()), parent_entity_type });
         let mut ambiguous_lids: BTreeSet<String> = BTreeSet::new();
         let mut unresolved = Vec::new();
         for (rref, a) in &m.assignments {
@@ -325,8 +330,14 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     Ok(out)
 }
 
-/// Restrict views/events to the focus logical ids, their parents/children, and events linked by
-/// correlation/trace/transaction refs (bounded investigation input).
+/// Upstream hops followed from retained events by causation/parent-span refs (matches the
+/// graph's default focus depth).
+const FOCUS_UPSTREAM_HOPS: usize = 6;
+
+/// Restrict views/events to the focus logical ids, their parents/children, events linked by
+/// correlation/trace/transaction refs, and (bounded) the upstream events those retained events
+/// name by causation or parent-span ref, so an observed cause is never reported as unobserved
+/// (bounded investigation input).
 fn focus_filter(focus: &[String], views: Vec<EntityView>, events: Vec<CanonicalEvent>, parents: &BTreeMap<String, String>) -> (Vec<EntityView>, Vec<CanonicalEvent>) {
     let mut lids: BTreeSet<String> = focus.iter().cloned().collect();
     for (child, parent) in parents {
@@ -345,10 +356,48 @@ fn focus_filter(focus: &[String], views: Vec<EntityView>, events: Vec<CanonicalE
             }
         }
     }
-    let events: Vec<CanonicalEvent> = events
-        .into_iter()
-        .filter(|e| e.logical_entity_id.as_ref().is_some_and(|l| lids.contains(l)) || [&e.correlation_ref, &e.trace_ref, &e.transaction_ref].into_iter().flatten().any(|r| links.contains(r)))
+    let mut keep: Vec<bool> = events
+        .iter()
+        .map(|e| e.logical_entity_id.as_ref().is_some_and(|l| lids.contains(l)) || [&e.correlation_ref, &e.trace_ref, &e.transaction_ref].into_iter().flatten().any(|r| links.contains(r)))
         .collect();
+    let mut by_source_id: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
+    for (i, e) in events.iter().enumerate() {
+        by_source_id.entry((e.source.as_str(), e.event_id.as_str())).or_default().push(i);
+    }
+    let causes = sf_graph::CauseIndex::new(&events);
+    let mut spans: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, e) in events.iter().enumerate() {
+        if let Some(s) = &e.span_ref {
+            spans.entry(s.as_str()).or_default().push(i);
+        }
+    }
+    let mut frontier: Vec<usize> = (0..events.len()).filter(|i| keep[*i]).collect();
+    for _ in 0..FOCUS_UPSTREAM_HOPS {
+        let mut next = Vec::new();
+        for i in frontier {
+            let e = &events[i];
+            let mut up: Vec<usize> = Vec::new();
+            if let Some(c) = &e.causation_ref {
+                for ce in causes.resolve(c).events {
+                    up.extend(by_source_id.get(&(ce.source.as_str(), ce.event_id.as_str())).into_iter().flatten().copied());
+                }
+            }
+            if let Some(p) = &e.parent_span_ref {
+                up.extend(spans.get(p.as_str()).into_iter().flatten().copied());
+            }
+            for j in up {
+                if !keep[j] {
+                    keep[j] = true;
+                    next.push(j);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    let events: Vec<CanonicalEvent> = events.into_iter().zip(keep).filter_map(|(e, k)| k.then_some(e)).collect();
     let views = views.into_iter().filter(|v| lids.contains(&v.logical_id)).collect();
     (views, events)
 }
