@@ -1,5 +1,5 @@
 use crate::digest::{sha256_ref, tokenize_key};
-use crate::normalize::{FieldSpec, NormError, NormalizePolicy, normalize_record, parse_timestamp, undeclared_columns};
+use crate::normalize::{FieldSpec, FieldType, NormError, NormalizePolicy, normalize_record, parse_timestamp, undeclared_columns};
 use crate::value::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -130,6 +130,14 @@ pub struct Quarantine {
 
 pub const KEY_SEP: char = '\u{1f}';
 
+/// Source key text of one key field. Numerically typed key columns keep the source's trimmed
+/// spelling: the decimal display would drop leading zeros ('007' and '7' would merge into one
+/// record without a collision) and append the unit.
+fn key_text(k: &str, v: &Value, raw: &RawRecord, schema: &RecordSchema) -> String {
+    let numeric = schema.fields.get(k).filter(|f| matches!(f.ty, FieldType::Integer | FieldType::Decimal));
+    numeric.and_then(|f| raw.fields.get(f.source.as_deref().unwrap_or(k))).and_then(|o| o.as_deref()).map(|s| s.trim().to_string()).unwrap_or_else(|| v.to_string())
+}
+
 impl CanonicalEvent {
     pub fn from_raw(raw: &RawRecord, schema: &RecordSchema, salt: &[u8]) -> Result<CanonicalEvent, Quarantine> {
         let raw_digest = sha256_ref(raw);
@@ -147,7 +155,7 @@ impl CanonicalEvent {
         let mut key_parts = Vec::with_capacity(schema.key.len());
         for k in &schema.key {
             match fields.get(k) {
-                Some(v) if !v.is_missing() => key_parts.push(v.to_string()),
+                Some(v) if !v.is_missing() => key_parts.push(key_text(k, v, raw, schema)),
                 _ => return Err(q("missing_key", Some(k.clone()), None)),
             }
         }
@@ -278,5 +286,23 @@ mod tests {
         let b = CanonicalEvent::from_raw(&r, &schema(), b"s").unwrap();
         assert_eq!(a.content_digest(), b.content_digest());
         assert_ne!(a.digest, b.digest);
+    }
+
+    /// a numerically typed key column keeps its source spelling in the source key
+    /// (no leading-zero merge of distinct rows, no unit suffix).
+    #[test]
+    fn numeric_key_keeps_source_text() {
+        let mut sc = schema();
+        sc.key = vec!["order_id".into()];
+        sc.fields.insert("order_id".into(), FieldSpec { ty: FieldType::Integer, unit: Some("pcs".into()), scale: None, source: None, null_tokens: vec![] });
+        let key_of = |v: &str| {
+            let mut r = raw();
+            r.fields.insert("order_id".into(), Some(v.into()));
+            CanonicalEvent::from_raw(&r, &sc, b"s").unwrap()
+        };
+        let (a, b) = (key_of("007"), key_of(" 7 "));
+        assert_eq!(a.source_key.as_deref(), Some("007"));
+        assert_eq!(b.source_key.as_deref(), Some("7"));
+        assert_ne!(a.source_key_ref, b.source_key_ref);
     }
 }
