@@ -606,14 +606,8 @@ mod tests {
     fn crosswalk_is_scoped_to_entity_type() {
         let m = SourceMapping { use_crosswalk: true, ..Default::default() };
         let ship = EntityTypeCfg { name: "shipment".into(), ..et(&[("1c", m)]) };
-        let out = run(&MatchInput {
-            entity_type: ship,
-            records: vec![rec("r1", "1c", "ZK-1", &[])],
-            crosswalk: vec![xw_entry("1c", "ZK-1", "order:1")],
-            fuzzy: None,
-            as_of: None,
-            parent_entity_type: None,
-        });
+        let out =
+            run(&MatchInput { entity_type: ship, records: vec![rec("r1", "1c", "ZK-1", &[])], crosswalk: vec![xw_entry("1c", "ZK-1", "order:1")], fuzzy: None, as_of: None, parent_entity_type: None });
         assert!(matches!(&out.assignments["r1"], Assignment::Unmatched { reason } if reason == "no_approved_crosswalk"), "{:?}", out.assignments["r1"]);
         assert!(out.entities.is_empty());
     }
