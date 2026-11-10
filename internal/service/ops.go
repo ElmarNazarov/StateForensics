@@ -6,6 +6,7 @@ import (
 	"io"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -283,7 +284,9 @@ func (s *Service) Restore(ctx context.Context, r io.Reader) error {
 	return s.Store.Restore(ctx, r)
 }
 
-// IssueToken lets a principal mint a scoped token for itself (or admin for a service).
+// IssueToken lets a principal mint a scoped token for itself (or admin for a service). A
+// non-admin caller can only narrow its own token: the new token's scopes, projects and
+// lifetime never exceed the caller's (omitted scopes/projects inherit the caller's).
 func (s *Service) IssueToken(ctx context.Context, subj string, scopes, projects []string, ttl time.Duration) (string, domain.APIToken, error) {
 	p := auth.From(ctx)
 	if p == nil {
@@ -303,12 +306,42 @@ func (s *Service) IssueToken(ctx context.Context, subj string, scopes, projects 
 			return "", domain.APIToken{}, Invalid("unknown scope %q", sc)
 		}
 	}
+	if !p.Admin {
+		if len(p.Scopes) > 0 {
+			if len(scopes) == 0 {
+				scopes = slices.Clone(p.Scopes)
+			}
+			for _, sc := range scopes {
+				if !slices.Contains(p.Scopes, sc) && !(sc == "read" && slices.Contains(p.Scopes, "write")) {
+					return "", domain.APIToken{}, Denied("cannot grant scope %q beyond the calling token", sc)
+				}
+			}
+		}
+		if len(p.Projects) > 0 {
+			if len(projects) == 0 {
+				projects = slices.Clone(p.Projects)
+			}
+			for _, pr := range projects {
+				if !slices.Contains(p.Projects, pr) {
+					return "", domain.APIToken{}, Denied("cannot grant project %q beyond the calling token", pr)
+				}
+			}
+		}
+	}
 	if ttl <= 0 || ttl > 90*24*time.Hour {
 		ttl = 30 * 24 * time.Hour
 	}
+	if !p.ExpiresAt.IsZero() {
+		// One second of margin: the token's expiry is stamped slightly after this point.
+		left := time.Until(p.ExpiresAt) - time.Second
+		if left <= 0 {
+			return "", domain.APIToken{}, auth.ErrUnauthenticated
+		}
+		ttl = min(ttl, left)
+	}
 	tok, t, err := auth.IssueToken(ctx, s.Store, subj, scopes, projects, ttl)
 	if err == nil {
-		s.audit(ctx, storage.GlobalProject, "token.issue", t.ID, map[string]any{"subject": subj, "scopes": scopes})
+		s.audit(ctx, storage.GlobalProject, "token.issue", t.ID, map[string]any{"subject": subj, "scopes": scopes, "projects": projects, "expires_at": t.ExpiresAt})
 	}
 	return tok, t, err
 }
