@@ -100,3 +100,98 @@ func TestOwnerProtectedFromAdminsAndLastOwnerKept(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func putRuleSet(t *testing.T, svc *service.Service, project, id, status string) {
+	t.Helper()
+	rs := domain.RuleSet{ID: id, ProjectID: project, Name: id, Version: 1, Status: status, CreatedBy: "dev", CreatedAt: fixed}
+	if err := svc.Store.Put(context.Background(), storage.KRuleSet, project, id, rs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func queuedReconciles(t *testing.T, svc *service.Service, project string) int {
+	t.Helper()
+	var jobs []domain.Job
+	if _, err := svc.Store.List(context.Background(), storage.KJob, storage.GlobalProject, storage.ListQuery{Limit: 1000}, &jobs); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, j := range jobs {
+		if j.ProjectID == project && j.Kind == "reconcile" {
+			n++
+		}
+	}
+	return n
+}
+
+// schedules only run approved rule sets,
+// only while the creator and approver still hold their rights, and reject alert webhooks.
+func TestSchedulesRunOnlyApprovedRulesUnderCurrentAuthority(t *testing.T) {
+	svc, now := newLiteSvc(t)
+	alice, dev, rev := as("alice"), as("dev"), as("rev")
+	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "sched"}))
+	_ = svc.AddMember(alice, prj.ID, "dev", domain.RoleDeveloper)
+	_ = svc.AddMember(alice, prj.ID, "rev", domain.RoleReviewer)
+	putRuleSet(t, svc, prj.ID, "rs_draft", "draft")
+	putRuleSet(t, svc, prj.ID, "rs_invalid", "invalid")
+	putRuleSet(t, svc, prj.ID, "rs_ok", "approved")
+
+	for _, id := range []string{"rs_draft", "rs_invalid"} {
+		if _, err := svc.CreateSchedule(dev, prj.ID, service.ScheduleRequest{RuleSetID: id, IntervalSeconds: 60, BudgetRuns: 5}); code(err) != service.CodeApprovalRequired {
+			t.Fatalf("schedule on %s: %v", id, err)
+		}
+	}
+	if _, err := svc.CreateSchedule(dev, prj.ID, service.ScheduleRequest{RuleSetID: "rs_ok", IntervalSeconds: 60, BudgetRuns: 5, AlertWebhook: "https://hooks.example.test/x"}); code(err) != service.CodeUnsupported {
+		t.Fatalf("alert_webhook must be rejected until alert delivery exists: %v", err)
+	}
+
+	// A schedule stored before the gate existed (draft rule set, valid signature) is
+	// refused at approval and skipped at run time.
+	legacy := domain.Schedule{ID: "sch_legacy", ProjectID: prj.ID, RuleSetID: "rs_draft", IntervalSeconds: 60, BudgetRuns: 5, NextRun: fixed, CreatedBy: "dev", CreatedAt: fixed}
+	if err := svc.Store.Put(context.Background(), storage.KSchedule, prj.ID, legacy.ID, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ApproveSchedule(rev, prj.ID, legacy.ID); code(err) != service.CodeApprovalRequired {
+		t.Fatalf("approving a schedule on a draft rule set: %v", err)
+	}
+
+	sc := m(svc.CreateSchedule(dev, prj.ID, service.ScheduleRequest{RuleSetID: "rs_ok", IntervalSeconds: 60, BudgetRuns: 5}))
+	m(svc.ApproveSchedule(rev, prj.ID, sc.ID))
+
+	*now = now.Add(2 * time.Minute)
+	if n := svc.TickSchedules(context.Background()); n != 1 {
+		t.Fatalf("approved schedule should run once, ran %d", n)
+	}
+	if q := queuedReconciles(t, svc, prj.ID); q != 1 {
+		t.Fatalf("queued reconciles = %d", q)
+	}
+
+	// The approver loses membership: further ticks are skipped and audited.
+	if err := svc.RemoveMember(alice, prj.ID, "rev"); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(2 * time.Minute)
+	if n := svc.TickSchedules(context.Background()); n != 0 {
+		t.Fatalf("schedule ran after its approver was removed: %d", n)
+	}
+	_ = svc.AddMember(alice, prj.ID, "rev", domain.RoleReviewer)
+	// The creator loses reconcile rights (demoted to auditor): skipped too.
+	_ = svc.AddMember(alice, prj.ID, "dev", domain.RoleAuditor)
+	*now = now.Add(2 * time.Minute)
+	if n := svc.TickSchedules(context.Background()); n != 0 {
+		t.Fatalf("schedule ran after its creator lost reconcile rights: %d", n)
+	}
+	if q := queuedReconciles(t, svc, prj.ID); q != 1 {
+		t.Fatalf("queued reconciles = %d", q)
+	}
+	audit := m(svc.Audit(alice, prj.ID, 0, 0))
+	skips := 0
+	for _, e := range audit {
+		if e.Action == "schedule.skip" {
+			skips++
+		}
+	}
+	if skips < 2 {
+		t.Fatalf("skipped ticks must be audited, got %d", skips)
+	}
+}
