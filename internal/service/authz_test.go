@@ -8,6 +8,7 @@ import (
 
 	"github.com/stateforensics/stateforensics/internal/auth"
 	"github.com/stateforensics/stateforensics/internal/cas"
+	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/engine"
 	"github.com/stateforensics/stateforensics/internal/service"
 	"github.com/stateforensics/stateforensics/internal/storage"
@@ -62,5 +63,40 @@ func TestIssueTokenCannotExceedCallerToken(t *testing.T) {
 	old := asTok(auth.Principal{Subject: "svc:ci", Kind: "service", Scopes: []string{"read"}, ExpiresAt: time.Now().Add(-time.Minute)})
 	if _, _, err := svc.IssueToken(old, "svc:ci", []string{"read"}, nil, time.Hour); err == nil {
 		t.Fatal("expired parent token must not mint")
+	}
+}
+
+// an admin cannot demote or remove an owner; the last owner cannot be removed.
+func TestOwnerProtectedFromAdminsAndLastOwnerKept(t *testing.T) {
+	svc, _ := newLiteSvc(t)
+	alice, bob := as("alice"), as("bob")
+	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "owners"}))
+	if err := svc.AddMember(alice, prj.ID, "bob", domain.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AddMember(bob, prj.ID, "alice", domain.RoleAuditor); code(err) != service.CodePolicyDenied {
+		t.Fatalf("admin demoting owner: %v", err)
+	}
+	if err := svc.RemoveMember(bob, prj.ID, "alice"); code(err) != service.CodePolicyDenied {
+		t.Fatalf("admin removing owner: %v", err)
+	}
+	if err := svc.AddMember(alice, prj.ID, "alice", domain.RoleAdmin); code(err) != service.CodeConflict {
+		t.Fatalf("demoting the last owner: %v", err)
+	}
+	if err := svc.RemoveMember(alice, prj.ID, "alice"); code(err) != service.CodeConflict {
+		t.Fatalf("removing the last owner: %v", err)
+	}
+	if err := svc.AddMember(alice, prj.ID, "carol", domain.RoleOwner); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AddMember(alice, prj.ID, "alice", domain.RoleAdmin); err != nil {
+		t.Fatalf("owner may step down when another owner remains: %v", err)
+	}
+	// Admins still manage non-owner members.
+	if err := svc.AddMember(bob, prj.ID, "dave", domain.RoleDeveloper); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RemoveMember(bob, prj.ID, "dave"); err != nil {
+		t.Fatal(err)
 	}
 }
