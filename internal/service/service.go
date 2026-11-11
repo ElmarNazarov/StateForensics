@@ -85,6 +85,9 @@ func AsError(err error) *Error {
 	switch {
 	case errors.Is(err, storage.ErrNotFound):
 		return NotFound()
+	case errors.Is(err, cas.ErrNotFound):
+		// CAS objects expire with their retention class while metadata remains.
+		return errf(CodeInconclusive, 409, "evidence artifact expired or missing (retention); re-create it")
 	case errors.Is(err, storage.ErrConflict):
 		return Conflict("conflicting state")
 	case errors.Is(err, auth.ErrUnauthenticated):
@@ -163,10 +166,10 @@ type Service struct {
 	Now    func() time.Time
 	Jobs   *Jobs
 
-	keyOnce    sync.Once
+	keyMu      sync.Mutex
+	keyLoaded  bool
 	signingKey string
 	publicKey  string
-	keyErr     error
 }
 
 func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service {
