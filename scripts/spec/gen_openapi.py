@@ -181,8 +181,8 @@ def build() -> dict:
         else:
             ok = {"description": "OK", "content": {"application/json": {"schema": ref(resp)}}}
         op["responses"] = {str(status): ok, "400": problem("invalid input"), "401": problem("unauthenticated"),
-                           "403": problem("policy denied" + (" (global admin required)" if "A" in flags else "")),
-                           "404": problem("not found or not visible to the caller"), "409": problem("conflict / approval required / stale")}
+                           "403": problem("policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)" + (" (global admin required)" if "A" in flags else "")),
+                           "404": problem("not found or not visible to the caller"), "409": problem("conflict / stale / inconclusive")}
         paths.setdefault(path, {})[method] = op
     return {
         "openapi": "3.1.0",
