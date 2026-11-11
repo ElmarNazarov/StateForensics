@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -193,5 +194,37 @@ func TestSchedulesRunOnlyApprovedRulesUnderCurrentAuthority(t *testing.T) {
 	}
 	if skips < 2 {
 		t.Fatalf("skipped ticks must be audited, got %d", skips)
+	}
+}
+
+// recordingAI captures requests; it supports only the providers listed.
+type recordingAI struct {
+	got      []service.AIRequest
+	supports []string
+}
+
+func (r *recordingAI) Name() string                  { return "recording" }
+func (r *recordingAI) Supports(provider string) bool { return slices.Contains(r.supports, provider) }
+func (r *recordingAI) Propose(_ context.Context, req service.AIRequest) ([]json.RawMessage, error) {
+	r.got = append(r.got, req)
+	return nil, nil
+}
+
+// a project cannot select a provider the operator did not configure.
+func TestSetAIRejectsProviderTheRuntimeDoesNotOffer(t *testing.T) {
+	svc, _ := newLiteSvc(t)
+	alice := as("alice")
+	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "ai"}))
+	svc.AI = &recordingAI{supports: []string{"local"}}
+	if _, err := svc.SetAI(alice, prj.ID, true, "openai"); code(err) != service.CodeInvalidInput {
+		t.Fatalf("unconfigured provider must be rejected: %v", err)
+	}
+	pr := m(svc.SetAI(alice, prj.ID, true, "local"))
+	if !pr.AIEnabled || pr.AIProvider != "local" {
+		t.Fatalf("local provider: %+v", pr)
+	}
+	pr = m(svc.SetAI(alice, prj.ID, true, "off"))
+	if pr.AIEnabled {
+		t.Fatal("provider off must disable AI")
 	}
 }

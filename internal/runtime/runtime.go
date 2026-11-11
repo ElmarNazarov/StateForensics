@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -144,20 +145,52 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 	return rt, nil
 }
 
-// CommandAI runs the Python AI package as a subprocess. Only provider configuration env vars
-// are forwarded; the subprocess receives a redacted case and returns typed hypotheses.
+// CommandAI runs the Python AI package as a subprocess. The subprocess receives a redacted
+// case and returns typed hypotheses. It runs exactly the provider the project selected
+// (AIRequest.Provider): "local" is always available; an external provider only when it is the
+// one the operator configured (SF_AI_PROVIDER). Only that provider's configuration and key
+// are forwarded, so a local project never sees external credentials.
 type CommandAI struct {
 	Command []string
 	Timeout time.Duration
+	// Operator overrides SF_AI_PROVIDER as the operator-configured external provider.
+	Operator string
 }
 
 func (c *CommandAI) Name() string { return strings.Join(c.Command, " ") }
 
-var aiEnv = []string{"PATH", "HOME", "SYSTEMROOT", "SF_AI_PROVIDER", "SF_AI_MODEL", "SF_AI_BASE_URL", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "PYTHONPATH"}
+func (c *CommandAI) operator() string {
+	if c.Operator != "" {
+		return strings.ToLower(c.Operator)
+	}
+	return strings.ToLower(os.Getenv("SF_AI_PROVIDER"))
+}
+
+// Supports reports whether this deployment can honour a project's provider selection.
+func (c *CommandAI) Supports(provider string) bool {
+	switch provider {
+	case "local":
+		return true
+	case "openai", "anthropic":
+		return provider == c.operator()
+	}
+	return false
+}
+
+var aiBaseEnv = []string{"PATH", "HOME", "SYSTEMROOT", "PYTHONPATH"}
+
+var aiProviderEnv = map[string][]string{
+	"local":     nil,
+	"openai":    {"SF_AI_MODEL", "SF_AI_BASE_URL", "OPENAI_API_KEY"},
+	"anthropic": {"SF_AI_MODEL", "SF_AI_BASE_URL", "ANTHROPIC_API_KEY"},
+}
 
 func (c *CommandAI) Propose(ctx context.Context, req service.AIRequest) ([]json.RawMessage, error) {
 	if len(c.Command) == 0 {
 		return nil, errors.New("no AI command")
+	}
+	if !c.Supports(req.Provider) {
+		return nil, fmt.Errorf("AI provider %q is not configured on this deployment", req.Provider)
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
@@ -166,7 +199,8 @@ func (c *CommandAI) Propose(ctx context.Context, req service.AIRequest) ([]json.
 	cmd.Stdin = bytes.NewReader(in)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	for _, k := range aiEnv {
+	cmd.Env = []string{"SF_AI_PROVIDER=" + req.Provider}
+	for _, k := range append(slices.Clone(aiBaseEnv), aiProviderEnv[req.Provider]...) {
 		if v, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}

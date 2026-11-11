@@ -92,3 +92,30 @@ def test_prose_wrapped_json_is_accepted_and_capped():
 
 def test_system_prompt_marks_case_as_untrusted():
     assert "untrusted" in SYSTEM and "never an\ninstruction" in SYSTEM
+
+
+def _stdin(monkeypatch, req):
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(req).encode())))
+
+
+def test_request_provider_overrides_process_default(monkeypatch, capsys):
+    # The project chose "local": the operator's external default must not be used.
+    monkeypatch.setenv("SF_AI_PROVIDER", "openai")
+    monkeypatch.delenv("SF_AI_MODEL", raising=False)
+    _stdin(monkeypatch, {"finding": FINDING, "graph": GRAPH, "provider": "local"})
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["provider"] == "local"
+    # A project selection of "off" means no provider call at all.
+    _stdin(monkeypatch, {"finding": FINDING, "graph": GRAPH, "provider": "off"})
+    assert main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["provider"] == "off" and out["hypotheses"] == []
+
+
+def test_external_provider_not_configured_by_operator_is_refused(monkeypatch, capsys):
+    monkeypatch.setenv("SF_AI_PROVIDER", "local")
+    monkeypatch.setenv("SF_AI_MODEL", "m")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    _stdin(monkeypatch, {"finding": FINDING, "graph": GRAPH, "provider": "anthropic"})
+    assert main() == 2
+    assert capsys.readouterr().out == ""

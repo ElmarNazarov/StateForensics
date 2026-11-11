@@ -126,6 +126,15 @@ type AIRequest struct {
 	Finding  json.RawMessage `json:"finding"`
 	Graph    json.RawMessage `json:"graph"`
 	Redacted bool            `json:"redacted"`
+	// Provider is the project's selected provider (local|openai|anthropic). Implementations
+	// must use exactly this provider or refuse; they never fall back to a global default.
+	Provider string `json:"provider"`
+}
+
+// AIProviderSupport is implemented by AI providers that know which provider names the
+// operator configured; SetAI refuses a project selection the runtime cannot honour.
+type AIProviderSupport interface {
+	Supports(provider string) bool
 }
 
 // LabRunner executes typed recovery actions against an isolated lab profile.
