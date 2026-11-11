@@ -60,6 +60,10 @@ func EngineBin() string {
 	return name
 }
 
+// ErrLocalTeamStore refuses local personal mode against a team database (SF_DATABASE_URL).
+var ErrLocalTeamStore = &service.Error{Code: service.CodePolicyDenied, Status: 403,
+	Message: "local mode cannot open a team database (SF_DATABASE_URL is set): use --server with a token, or unset SF_DATABASE_URL"}
+
 type Runtime struct {
 	Svc     *service.Service
 	cleanup []func()
@@ -77,6 +81,12 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 	}
 	if o.DatabaseURL == "" {
 		o.DatabaseURL = os.Getenv("SF_DATABASE_URL")
+	}
+	if o.Local && o.DatabaseURL != "" {
+		// Personal mode mints a local admin token and allows audited self-approval; on a
+		// shared team database that would bypass four-eyes review. Team stores go through
+		// the API server (--server), which enforces the team policy.
+		return nil, ErrLocalTeamStore
 	}
 	if o.ImportRoot == "" {
 		o.ImportRoot = env("SF_IMPORT_ROOT", ".")
@@ -109,7 +119,7 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 	}
 	eng := engine.New()
 	eng.Bin = EngineBin()
-	cfg := service.Config{DataDir: o.DataDir, ImportRoot: o.ImportRoot, AllowSelfApproval: o.Local || os.Getenv("SF_ALLOW_SELF_APPROVAL") == "true",
+	cfg := service.Config{DataDir: o.DataDir, ImportRoot: o.ImportRoot, AllowSelfApproval: (o.Local && o.DatabaseURL == "") || os.Getenv("SF_ALLOW_SELF_APPROVAL") == "true",
 		LabProfile: env("SF_LAB_PROFILE", lab.Profile)}
 	if hs := os.Getenv("SF_ALLOW_HOSTS"); hs != "" {
 		cfg.AllowHosts = strings.Split(hs, ",")
