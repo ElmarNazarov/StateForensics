@@ -73,6 +73,8 @@ class AIRequest(BaseModel):
     finding: dict[str, Any]
     graph: dict[str, Any]
     redacted: bool = True
+    # The project's selected provider; when set it is used instead of the process default.
+    provider: str | None = None
 
 
 class Rejection(BaseModel):
