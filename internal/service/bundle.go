@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stateforensics/stateforensics/internal/auth"
+	"github.com/stateforensics/stateforensics/internal/cas"
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
@@ -18,41 +19,57 @@ import (
 const BundleVersion = "1"
 
 // keys loads or creates the ed25519 bundle signing key (kept under DataDir/keys, mode 0600).
+// Only a successful load is memoized: a transient failure (engine unavailable, the first
+// caller's request cancelled) is retried on the next call instead of being cached.
 func (s *Service) keys(ctx context.Context) (string, string, error) {
-	s.keyOnce.Do(func() {
-		if s.Cfg.SigningKey != "" {
-			var k struct {
-				PublicKey string `json:"public_key"`
-			}
-			s.keyErr = s.Engine.Call(ctx, "keygen", nil, &k) // validate engine availability
-			s.signingKey = s.Cfg.SigningKey
-			s.publicKey = os.Getenv("SF_BUNDLE_PUBLIC_KEY")
-			if s.publicKey == "" {
-				s.keyErr = errors.New("SF_BUNDLE_PUBLIC_KEY must accompany a configured signing key")
-			}
-			return
-		}
-		p := filepath.Join(s.Cfg.DataDir, "keys", "bundle-signing.json")
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	if s.keyLoaded {
+		return s.signingKey, s.publicKey, nil
+	}
+	ctx = context.WithoutCancel(ctx) // key creation must not depend on one request's lifetime
+	sk, pk, err := s.loadKeys(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	s.signingKey, s.publicKey, s.keyLoaded = sk, pk, true
+	return sk, pk, nil
+}
+
+func (s *Service) loadKeys(ctx context.Context) (string, string, error) {
+	if s.Cfg.SigningKey != "" {
 		var k struct {
-			SigningKey string `json:"signing_key"`
-			PublicKey  string `json:"public_key"`
+			PublicKey string `json:"public_key"`
 		}
-		if b, err := os.ReadFile(p); err == nil {
-			if s.keyErr = json.Unmarshal(b, &k); s.keyErr == nil {
-				s.signingKey, s.publicKey = k.SigningKey, k.PublicKey
-			}
-			return
+		if err := s.Engine.Call(ctx, "keygen", nil, &k); err != nil { // validate engine availability
+			return "", "", err
 		}
-		if s.keyErr = s.Engine.Call(ctx, "keygen", nil, &k); s.keyErr != nil {
-			return
+		pk := os.Getenv("SF_BUNDLE_PUBLIC_KEY")
+		if pk == "" {
+			return "", "", errors.New("SF_BUNDLE_PUBLIC_KEY must accompany a configured signing key")
 		}
-		_ = os.MkdirAll(filepath.Dir(p), 0o700)
-		b, _ := json.Marshal(k)
-		if s.keyErr = os.WriteFile(p, b, 0o600); s.keyErr == nil {
-			s.signingKey, s.publicKey = k.SigningKey, k.PublicKey
+		return s.Cfg.SigningKey, pk, nil
+	}
+	p := filepath.Join(s.Cfg.DataDir, "keys", "bundle-signing.json")
+	var k struct {
+		SigningKey string `json:"signing_key"`
+		PublicKey  string `json:"public_key"`
+	}
+	if b, err := os.ReadFile(p); err == nil {
+		if err := json.Unmarshal(b, &k); err != nil {
+			return "", "", err
 		}
-	})
-	return s.signingKey, s.publicKey, s.keyErr
+		return k.SigningKey, k.PublicKey, nil
+	}
+	if err := s.Engine.Call(ctx, "keygen", nil, &k); err != nil {
+		return "", "", err
+	}
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	b, _ := json.Marshal(k)
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		return "", "", err
+	}
+	return k.SigningKey, k.PublicKey, nil
 }
 
 // PublicKey returns the bundle verification key (base64 ed25519).
@@ -214,6 +231,9 @@ func (s *Service) DownloadBundle(ctx context.Context, project, id string) ([]byt
 		return nil, b, NotFound()
 	}
 	z, err := s.CAS.Get(ctx, "bundles", b.ArtifactRef)
+	if errors.Is(err, cas.ErrNotFound) {
+		return nil, b, NotFound() // bundle artifact expired with its retention class
+	}
 	s.audit(ctx, project, "bundle.download", id, nil)
 	return z, b, err
 }
