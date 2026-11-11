@@ -146,6 +146,16 @@ func TestS1EndToEnd(t *testing.T) {
 	if _, err := svc.Investigate(alice, prj.ID, f.ID, service.InvestigateRequest{UseAI: true}); code(err) != service.CodePolicyDenied {
 		t.Fatalf("AI must be off by default: %v", err)
 	}
+	// The project's provider choice travels with the request.
+	rec := &recordingAI{supports: []string{"local"}}
+	svc.AI = rec
+	m(svc.SetAI(alice, prj.ID, true, "local"))
+	m(svc.Investigate(alice, prj.ID, f.ID, service.InvestigateRequest{UseAI: true}))
+	if len(rec.got) != 1 || rec.got[0].Provider != "local" || !rec.got[0].Redacted {
+		t.Fatalf("AI request must carry the project provider: %+v", rec.got)
+	}
+	m(svc.SetAI(alice, prj.ID, false, "off"))
+	svc.AI = nil
 
 	plan := m(svc.CreatePlan(alice, prj.ID, f.ID))
 	if plan.Verdict != domain.VerdictModelOnly {

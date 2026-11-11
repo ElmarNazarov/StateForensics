@@ -32,6 +32,9 @@ type Principal struct {
 	Projects []string `json:"projects,omitempty"`
 	Admin    bool     `json:"admin"`
 	TokenID  string   `json:"token_id,omitempty"`
+	// ExpiresAt is the authenticating token's expiry (zero for sessions without one); tokens
+	// minted by this principal never outlive it.
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
 }
 
 type ctxKey struct{}
@@ -78,7 +81,7 @@ func Authenticate(ctx context.Context, st storage.Store, bearer string) (*Princi
 	if strings.HasPrefix(t.Subject, "svc:") {
 		kind = "service"
 	}
-	return &Principal{Subject: t.Subject, Kind: kind, Scopes: t.Scopes, Projects: t.Projects, Admin: slices.Contains(t.Scopes, "admin"), TokenID: t.ID}, nil
+	return &Principal{Subject: t.Subject, Kind: kind, Scopes: t.Scopes, Projects: t.Projects, Admin: slices.Contains(t.Scopes, "admin"), TokenID: t.ID, ExpiresAt: t.ExpiresAt}, nil
 }
 
 func RevokeToken(ctx context.Context, st storage.Store, id string) error {

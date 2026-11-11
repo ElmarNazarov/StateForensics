@@ -6,6 +6,7 @@ import (
 	"io"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -36,11 +37,13 @@ func (s *Service) CreateSchedule(ctx context.Context, project string, req Schedu
 	if req.BudgetRuns <= 0 || req.BudgetRuns > 100000 {
 		return domain.Schedule{}, Invalid("budget_runs must be 1..100000")
 	}
-	if req.AlertWebhook != "" && !strings.HasPrefix(req.AlertWebhook, "https://") {
-		return domain.Schedule{}, Invalid("alert_webhook must be https")
+	if req.AlertWebhook != "" {
+		// No alert delivery exists yet; accepting the field would silently drop alerts, and an
+		// outbound alert must go through the egress allowlist with a sanitized, signed payload.
+		return domain.Schedule{}, errf(CodeUnsupported, 400, "alert_webhook is not supported: schedule results are available via findings and the audit trail")
 	}
-	var rs domain.RuleSet
-	if err := s.Store.Get(ctx, storage.KRuleSet, project, req.RuleSetID, &rs); err != nil {
+	rs, err := s.approvedRuleSet(ctx, project, req.RuleSetID)
+	if err != nil {
 		return domain.Schedule{}, err
 	}
 	sc := domain.Schedule{ID: domain.NewID("sch"), ProjectID: project, RuleSetID: rs.ID, IntervalSeconds: req.IntervalSeconds, BudgetRuns: req.BudgetRuns, AlertWebhook: req.AlertWebhook,
@@ -50,6 +53,19 @@ func (s *Service) CreateSchedule(ctx context.Context, project string, req Schedu
 	}
 	s.audit(ctx, project, "schedule.create", sc.ID, req)
 	return sc, nil
+}
+
+// approvedRuleSet loads a rule set and refuses one that has not passed four-eyes review:
+// a schedule must never run rules that StartReconciliation would refuse.
+func (s *Service) approvedRuleSet(ctx context.Context, project, id string) (domain.RuleSet, error) {
+	var rs domain.RuleSet
+	if err := s.Store.Get(ctx, storage.KRuleSet, project, id, &rs); err != nil {
+		return rs, err
+	}
+	if rs.Status != "approved" {
+		return rs, &Error{Code: CodeApprovalRequired, Status: 403, Message: "rule set must be approved before it can be scheduled"}
+	}
+	return rs, nil
 }
 
 func scheduleSig(sc domain.Schedule) string {
@@ -63,6 +79,12 @@ func (s *Service) ApproveSchedule(ctx context.Context, project, id string) (doma
 		return domain.Schedule{}, err
 	}
 	var sc domain.Schedule
+	if err := s.Store.Get(ctx, storage.KSchedule, project, id, &sc); err != nil {
+		return sc, err
+	}
+	if _, err := s.approvedRuleSet(ctx, project, sc.RuleSetID); err != nil {
+		return sc, err
+	}
 	err = s.Store.Update(ctx, storage.KSchedule, project, id, &sc, func() error {
 		if sc.CreatedBy == p.Subject && !s.Cfg.AllowSelfApproval {
 			return Denied("schedule approver must differ from its creator")
@@ -101,13 +123,25 @@ func (s *Service) ListSchedules(ctx context.Context, project string) ([]domain.S
 }
 
 // TickSchedules submits due runs. A schedule never gains credentials: it runs reconciliation
-// over already-ingested ledger data under its approver's authority.
+// over already-ingested ledger data under its approver's authority. Every tick re-checks that
+// the rule set is still approved, the creator may still run reconciliations and the approver
+// may still approve schedules in the project; otherwise the tick is skipped and audited.
 func (s *Service) TickSchedules(ctx context.Context) int {
 	var all []domain.Schedule
 	_ = listAll(ctx, s.Store, storage.KSchedule, "*", map[string]any{"approved": true, "revoked": false}, &all)
 	n := 0
 	for _, sc := range all {
 		if sc.NextRun.After(s.Now()) || sc.RunsUsed >= sc.BudgetRuns || sc.Signature != scheduleSig(sc) {
+			continue
+		}
+		if reason := s.scheduleBlocked(ctx, sc); reason != "" {
+			// Skip this slot without spending budget; the next check is one interval later.
+			var cur domain.Schedule
+			_ = s.Store.Update(ctx, storage.KSchedule, sc.ProjectID, sc.ID, &cur, func() error {
+				cur.NextRun = s.Now().Add(time.Duration(cur.IntervalSeconds) * time.Second)
+				return nil
+			})
+			s.audit(ctx, sc.ProjectID, "schedule.skip", sc.ID, map[string]string{"reason": reason})
 			continue
 		}
 		var cur domain.Schedule
@@ -133,6 +167,20 @@ func (s *Service) TickSchedules(ctx context.Context) int {
 		}
 	}
 	return n
+}
+
+// scheduleBlocked returns why a due schedule must not run now ("" when it may run).
+func (s *Service) scheduleBlocked(ctx context.Context, sc domain.Schedule) string {
+	if _, err := s.approvedRuleSet(ctx, sc.ProjectID, sc.RuleSetID); err != nil {
+		return "rule set not approved"
+	}
+	if s.Authz.Authorize(ctx, &auth.Principal{Subject: sc.CreatedBy, Kind: "user"}, sc.ProjectID, auth.ReconcileRun) != nil {
+		return "creator may no longer run reconciliations"
+	}
+	if s.Authz.Authorize(ctx, &auth.Principal{Subject: sc.ApprovedBy, Kind: "user"}, sc.ProjectID, auth.ScheduleApprove) != nil {
+		return "approver may no longer approve schedules"
+	}
+	return ""
 }
 
 // ---------------------------------------------------------------- retention
@@ -286,7 +334,9 @@ func (s *Service) Restore(ctx context.Context, r io.Reader) error {
 	return s.Store.Restore(ctx, r)
 }
 
-// IssueToken lets a principal mint a scoped token for itself (or admin for a service).
+// IssueToken lets a principal mint a scoped token for itself (or admin for a service). A
+// non-admin caller can only narrow its own token: the new token's scopes, projects and
+// lifetime never exceed the caller's (omitted scopes/projects inherit the caller's).
 func (s *Service) IssueToken(ctx context.Context, subj string, scopes, projects []string, ttl time.Duration) (string, domain.APIToken, error) {
 	p := auth.From(ctx)
 	if p == nil {
@@ -306,12 +356,42 @@ func (s *Service) IssueToken(ctx context.Context, subj string, scopes, projects 
 			return "", domain.APIToken{}, Invalid("unknown scope %q", sc)
 		}
 	}
+	if !p.Admin {
+		if len(p.Scopes) > 0 {
+			if len(scopes) == 0 {
+				scopes = slices.Clone(p.Scopes)
+			}
+			for _, sc := range scopes {
+				if !slices.Contains(p.Scopes, sc) && !(sc == "read" && slices.Contains(p.Scopes, "write")) {
+					return "", domain.APIToken{}, Denied("cannot grant scope %q beyond the calling token", sc)
+				}
+			}
+		}
+		if len(p.Projects) > 0 {
+			if len(projects) == 0 {
+				projects = slices.Clone(p.Projects)
+			}
+			for _, pr := range projects {
+				if !slices.Contains(p.Projects, pr) {
+					return "", domain.APIToken{}, Denied("cannot grant project %q beyond the calling token", pr)
+				}
+			}
+		}
+	}
 	if ttl <= 0 || ttl > 90*24*time.Hour {
 		ttl = 30 * 24 * time.Hour
 	}
+	if !p.ExpiresAt.IsZero() {
+		// One second of margin: the token's expiry is stamped slightly after this point.
+		left := time.Until(p.ExpiresAt) - time.Second
+		if left <= 0 {
+			return "", domain.APIToken{}, auth.ErrUnauthenticated
+		}
+		ttl = min(ttl, left)
+	}
 	tok, t, err := auth.IssueToken(ctx, s.Store, subj, scopes, projects, ttl)
 	if err == nil {
-		s.audit(ctx, storage.GlobalProject, "token.issue", t.ID, map[string]any{"subject": subj, "scopes": scopes})
+		s.audit(ctx, storage.GlobalProject, "token.issue", t.ID, map[string]any{"subject": subj, "scopes": scopes, "projects": projects, "expires_at": t.ExpiresAt})
 	}
 	return tok, t, err
 }
