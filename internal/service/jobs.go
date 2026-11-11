@@ -155,7 +155,14 @@ func (j *Jobs) execute(parent context.Context, id, owner string) bool {
 	if err != nil || !claimed {
 		return false
 	}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	// Queued workers outlive the submitting request, so their handlers ignore its
+	// cancellation. Inline jobs (local CLI, MCP) are bound to the caller: Ctrl-C cancels the
+	// handler and its engine calls instead of waiting for the job to finish.
+	hparent := context.WithoutCancel(parent)
+	if owner == "inline" {
+		hparent = parent
+	}
+	ctx, cancel := context.WithCancel(hparent)
 	defer cancel()
 	j.mu.Lock()
 	j.cancels[id] = cancel
@@ -179,7 +186,14 @@ func (j *Jobs) execute(parent context.Context, id, owner string) bool {
 	}()
 	close(done)
 	res, _ := json.Marshal(result)
+	stale := false
 	_ = j.s.Store.Update(context.WithoutCancel(parent), storage.KJob, storage.GlobalProject, id, &job, func() error {
+		if job.State != domain.JobRunning || job.LeaseOwner != owner {
+			// The lease was lost (reaped and claimed by another worker): the new owner
+			// decides the outcome, this worker drops its result.
+			stale = true
+			return nil
+		}
 		job.LeaseOwner, job.LeaseExpires, job.UpdatedAt = "", nil, j.s.Now()
 		switch {
 		case runErr == nil:
@@ -196,6 +210,9 @@ func (j *Jobs) execute(parent context.Context, id, owner string) bool {
 		job.Events = append(job.Events, domain.JobEvent{Seq: len(job.Events) + 1, Time: j.s.Now(), Type: "state", Message: job.State})
 		return nil
 	})
+	if stale {
+		j.log.Warn("job lease lost; result dropped", "job", id, "owner", owner)
+	}
 	return true
 }
 
@@ -209,12 +226,17 @@ func (j *Jobs) heartbeat(ctx context.Context, id, owner string, cancel context.C
 		case <-t.C:
 			ok, err := j.s.Store.AcquireLease(ctx, "job:"+id, owner, j.LeaseTTL)
 			var job domain.Job
-			if err == nil && j.s.Store.Get(ctx, storage.KJob, storage.GlobalProject, id, &job) == nil {
+			if err == nil && ok && j.s.Store.Get(ctx, storage.KJob, storage.GlobalProject, id, &job) == nil {
 				if job.CancelRequested {
 					cancel()
 				}
 				exp := j.s.Now().Add(j.LeaseTTL)
-				_ = j.s.Store.Update(ctx, storage.KJob, storage.GlobalProject, id, &job, func() error { job.LeaseExpires = &exp; return nil })
+				_ = j.s.Store.Update(ctx, storage.KJob, storage.GlobalProject, id, &job, func() error {
+					if job.State == domain.JobRunning && job.LeaseOwner == owner {
+						job.LeaseExpires = &exp // only the current owner extends its lease
+					}
+					return nil
+				})
 			}
 			if err == nil && !ok {
 				cancel() // lost the lease: another worker owns the job now
