@@ -127,10 +127,10 @@ func (s *Service) Investigate(ctx context.Context, project, findingID string, re
 	if req.UseAI {
 		var pr domain.Project
 		_ = s.Store.Get(ctx, storage.KProject, project, project, &pr)
-		if !pr.AIEnabled || s.AI == nil {
+		if !pr.AIEnabled || s.AI == nil || pr.AIProvider == "" || pr.AIProvider == "off" {
 			return domain.Investigation{}, Denied("AI assistance is disabled for this project (provider off by default)")
 		}
-		props, err := s.AI.Propose(ctx, AIRequest{Finding: c.Finding.Finding, Graph: g.Graph, Redacted: true})
+		props, err := s.AI.Propose(ctx, AIRequest{Finding: c.Finding.Finding, Graph: g.Graph, Redacted: true, Provider: pr.AIProvider})
 		if err != nil {
 			return domain.Investigation{}, errf(CodeInconclusive, 502, "AI provider failed: %v", err)
 		}
@@ -219,6 +219,11 @@ func (s *Service) SetAI(ctx context.Context, project string, enabled bool, provi
 	case "off", "local", "openai", "anthropic":
 	default:
 		return domain.Project{}, Invalid("provider must be off|local|openai|anthropic")
+	}
+	if enabled && provider != "off" {
+		if sup, ok := s.AI.(AIProviderSupport); ok && !sup.Supports(provider) {
+			return domain.Project{}, Invalid("AI provider %q is not configured on this deployment", provider)
+		}
 	}
 	var pr domain.Project
 	err := s.Store.Update(ctx, storage.KProject, project, project, &pr, func() error {

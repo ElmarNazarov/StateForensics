@@ -126,6 +126,15 @@ type AIRequest struct {
 	Finding  json.RawMessage `json:"finding"`
 	Graph    json.RawMessage `json:"graph"`
 	Redacted bool            `json:"redacted"`
+	// Provider is the project's selected provider (local|openai|anthropic). Implementations
+	// must use exactly this provider or refuse; they never fall back to a global default.
+	Provider string `json:"provider"`
+}
+
+// AIProviderSupport is implemented by AI providers that know which provider names the
+// operator configured; SetAI refuses a project selection the runtime cannot honour.
+type AIProviderSupport interface {
+	Supports(provider string) bool
 }
 
 // LabRunner executes typed recovery actions against an isolated lab profile.
@@ -405,6 +414,11 @@ func (s *Service) AddMember(ctx context.Context, project, subj string, role doma
 			return Denied("only an owner can grant owner")
 		}
 	}
+	if role != domain.RoleOwner {
+		if err := s.guardOwner(ctx, project, subj); err != nil {
+			return err
+		}
+	}
 	if err := auth.AddMember(ctx, s.Store, project, subj, role); err != nil {
 		return err
 	}
@@ -413,8 +427,39 @@ func (s *Service) AddMember(ctx context.Context, project, subj string, role doma
 	return nil
 }
 
+// guardOwner is checked before an existing member's owner role is taken away (demotion or
+// removal): only an owner may do that, and never to the project's last owner.
+func (s *Service) guardOwner(ctx context.Context, project, subj string) error {
+	r, err := s.Authz.Role(ctx, &auth.Principal{Subject: subj}, project)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if r != domain.RoleOwner {
+		return nil
+	}
+	if cr, _ := s.Authz.Role(ctx, auth.From(ctx), project); cr != domain.RoleOwner {
+		return Denied("only an owner can demote or remove an owner")
+	}
+	var ms []domain.Membership
+	if _, err := s.Store.List(ctx, storage.KMembership, project, storage.ListQuery{Limit: 10000}, &ms); err != nil {
+		return err
+	}
+	for _, m := range ms {
+		if m.Role == domain.RoleOwner && m.Subject != subj {
+			return nil
+		}
+	}
+	return Conflict("the project must keep at least one owner")
+}
+
 func (s *Service) RemoveMember(ctx context.Context, project, subj string) error {
 	if _, err := s.authorize(ctx, project, auth.ProjectAdmin); err != nil {
+		return err
+	}
+	if err := s.guardOwner(ctx, project, subj); err != nil {
 		return err
 	}
 	if err := auth.RemoveMember(ctx, s.Store, project, subj); err != nil {
