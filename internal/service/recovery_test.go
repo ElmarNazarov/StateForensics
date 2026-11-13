@@ -9,6 +9,7 @@ import (
 
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/service"
+	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
 type s1Case struct {
@@ -95,5 +96,81 @@ func TestExportRefusesExpiredPlan(t *testing.T) {
 	now = c.plan.ExpiresAt.Add(time.Minute)
 	if _, err := c.svc.ExportBundle(c.alice, c.prj, service.ExportRequest{PlanID: c.plan.ID}); code(err) != service.CodeConflict {
 		t.Fatalf("export of an expired plan: %v", err)
+	}
+}
+
+// runQueued drains queued jobs with a worker and waits for the job to finish.
+func runQueued(t *testing.T, c s1Case, job domain.Job) domain.Job {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { c.svc.Jobs.Run(ctx, "worker-1", 1); close(done) }()
+	wctx, wcancel := context.WithTimeout(c.alice, 30*time.Second)
+	defer wcancel()
+	got, err := c.svc.WaitJob(wctx, job.ID, 50*time.Millisecond)
+	cancel()
+	<-done
+	if err != nil {
+		t.Fatalf("wait job: %v", err)
+	}
+	return got
+}
+
+// A rejection recorded after the rehearsal was queued must stop it at run time.
+func TestRehearsalRechecksApprovalAtRunTime(t *testing.T) {
+	c := setupS1Plan(t)
+	approve(t, c, "approve", "lab_rehearsal")
+	c.svc.Jobs.Inline = false
+	job := m(c.svc.StartRehearsal(c.alice, c.prj, service.RehearseRequest{PlanID: c.plan.ID}, ""))
+	m(c.svc.ApprovePlan(c.bob, c.prj, c.plan.ID, service.ApprovalRequest{Decision: "reject", Scope: "lab_rehearsal"}))
+	got := runQueued(t, c, job)
+	if got.State == domain.JobSucceeded || got.ErrorCode != service.CodeApprovalRequired {
+		t.Fatalf("rehearsal after rejection: %s %s %s", got.State, got.ErrorCode, got.Error)
+	}
+	plan := m(c.svc.GetPlan(c.alice, c.prj, c.plan.ID))
+	if plan.State != "REJECTED" || plan.Verdict == domain.VerdictLabVerified {
+		t.Fatalf("rejected plan was overwritten: %s %s", plan.State, plan.Verdict)
+	}
+}
+
+// A plan that expired while its rehearsal was queued must not be rehearsed.
+func TestRehearsalRefusesExpiredPlan(t *testing.T) {
+	c := setupS1Plan(t)
+	now := c.plan.ExpiresAt.Add(-time.Hour)
+	c.svc.Now = func() time.Time { return now }
+	approve(t, c, "approve", "lab_rehearsal")
+	now = c.plan.ExpiresAt.Add(time.Minute)
+	if _, err := c.svc.StartRehearsal(c.alice, c.prj, service.RehearseRequest{PlanID: c.plan.ID}, ""); code(err) != service.CodeConflict {
+		t.Fatalf("rehearsal of an expired plan: %v", err)
+	}
+	now = c.plan.ExpiresAt.Add(-time.Minute)
+	c.svc.Jobs.Inline = false
+	job := m(c.svc.StartRehearsal(c.alice, c.prj, service.RehearseRequest{PlanID: c.plan.ID}, ""))
+	now = c.plan.ExpiresAt.Add(time.Minute)
+	if got := runQueued(t, c, job); got.State == domain.JobSucceeded {
+		t.Fatalf("queued rehearsal ran after the plan expired: %s", got.State)
+	}
+	if plan := m(c.svc.GetPlan(c.alice, c.prj, c.plan.ID)); plan.Verdict == domain.VerdictLabVerified {
+		t.Fatalf("expired plan reached %s", plan.Verdict)
+	}
+}
+
+// When the current case cannot be loaded, the stale-precondition guard fails closed
+//.
+func TestRehearsalStaleGuardFailsClosed(t *testing.T) {
+	c := setupS1Plan(t)
+	approve(t, c, "approve", "lab_rehearsal")
+	if err := c.svc.Store.Delete(context.Background(), storage.KReconciliation, c.prj, c.finding.ReconciliationID); err != nil {
+		t.Fatal(err)
+	}
+	job, err := c.svc.StartRehearsal(c.alice, c.prj, service.RehearseRequest{PlanID: c.plan.ID}, "")
+	if err == nil && job.State == domain.JobSucceeded {
+		t.Fatal("rehearsal ran although the precondition could not be re-checked")
+	}
+	if err == nil && job.ErrorCode != service.CodeInconclusive {
+		t.Fatalf("job error code = %s (%s), want INCONCLUSIVE", job.ErrorCode, job.Error)
+	}
+	if plan := m(c.svc.GetPlan(c.alice, c.prj, c.plan.ID)); plan.Verdict == domain.VerdictLabVerified || plan.State == "REHEARSED" {
+		t.Fatalf("plan rehearsed without a precondition check: %s %s", plan.State, plan.Verdict)
 	}
 }

@@ -324,11 +324,8 @@ func (s *Service) StartRehearsal(ctx context.Context, project string, req Rehear
 	if err := s.Store.Get(ctx, storage.KPlan, project, req.PlanID, &plan); err != nil {
 		return domain.Job{}, err
 	}
-	if plan.Selected == "" {
-		return domain.Job{}, errf(CodePolicyDenied, 403, "plan has no safe candidate")
-	}
-	if !s.validApproval(ctx, project, plan, "lab_rehearsal") {
-		return domain.Job{}, &Error{Code: CodeApprovalRequired, Status: 403, Message: "lab rehearsal requires a valid reviewer approval of this plan"}
+	if err := s.rehearsable(ctx, project, plan); err != nil {
+		return domain.Job{}, err
 	}
 	if req.Profile == "" {
 		req.Profile = s.Cfg.LabProfile
@@ -339,19 +336,48 @@ func (s *Service) StartRehearsal(ctx context.Context, project string, req Rehear
 	return s.Jobs.Submit(ctx, project, "rehearse", req, idemKey)
 }
 
+// rehearsable checks everything a lab rehearsal needs, both when it is queued and again
+// when the job runs: a reviewer may reject, or the plan or approval may expire, meanwhile.
+func (s *Service) rehearsable(ctx context.Context, project string, plan domain.RecoveryPlan) error {
+	if plan.Selected == "" {
+		return errf(CodePolicyDenied, 403, "plan has no safe candidate")
+	}
+	if s.Now().After(plan.ExpiresAt) {
+		return Conflict("plan expired; create a new plan")
+	}
+	switch plan.State {
+	case "REJECTED":
+		return &Error{Code: CodeApprovalRequired, Status: 403, Message: "the plan was rejected by a reviewer"}
+	case "STALE":
+		return Conflict("precondition changed since the plan was created; re-plan")
+	}
+	if !s.validApproval(ctx, project, plan, "lab_rehearsal") {
+		return &Error{Code: CodeApprovalRequired, Status: 403, Message: "lab rehearsal requires a valid reviewer approval of this plan"}
+	}
+	return nil
+}
+
 func (s *Service) runRehearsal(ctx context.Context, job *domain.Job, req RehearseRequest) (any, error) {
 	project := job.ProjectID
 	var plan domain.RecoveryPlan
 	if err := s.Store.Get(ctx, storage.KPlan, project, req.PlanID, &plan); err != nil {
 		return nil, err
 	}
+	if err := s.rehearsable(ctx, project, plan); err != nil {
+		return nil, err
+	}
 	in, err := s.planInputs(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
-	// Stale-precondition guard: the case must still look like it did at plan time.
+	// Stale-precondition guard: the case must still look like it did at plan time. It fails
+	// closed: a case that cannot be rebuilt cannot be confirmed unchanged.
 	sctx := s.systemCtx(ctx, job)
-	if c, err := s.loadCase(sctx, project, plan.FindingIDs[0], ""); err == nil && hashJSON(c.Views) != plan.PreconditionHash {
+	c, err := s.loadCase(sctx, project, plan.FindingIDs[0], "")
+	if err != nil {
+		return nil, errf(CodeInconclusive, 409, "cannot confirm the plan precondition: %s", AsError(err).Message)
+	}
+	if hashJSON(c.Views) != plan.PreconditionHash {
 		_ = s.Store.Update(ctx, storage.KPlan, project, plan.ID, &plan, func() error { plan.State = "STALE"; return nil })
 		return nil, Conflict("precondition changed since the plan was created; re-plan")
 	}
@@ -386,11 +412,26 @@ func (s *Service) runRehearsal(ctx context.Context, job *domain.Job, req Rehears
 	if err := s.Store.Create(ctx, storage.KTrial, project, trial.ID, trial); err != nil {
 		return nil, err
 	}
-	_ = s.Store.Update(ctx, storage.KPlan, project, plan.ID, &plan, func() error {
+	// Re-check before recording the verdict on the plan: a rejection or expiry during the
+	// lab run keeps the trial on record but must not be overwritten by REHEARSED.
+	var cur domain.RecoveryPlan
+	if err := s.Store.Get(ctx, storage.KPlan, project, plan.ID, &cur); err != nil {
+		return nil, err
+	}
+	if err := s.rehearsable(ctx, project, cur); err != nil {
+		return nil, err
+	}
+	err = s.Store.Update(ctx, storage.KPlan, project, plan.ID, &plan, func() error {
+		if plan.State == "REJECTED" || plan.State == "STALE" {
+			return &Error{Code: CodeApprovalRequired, Status: 403, Message: "the plan was rejected or became stale during the rehearsal"}
+		}
 		plan.Verdict = v.Verdict
 		plan.State = "REHEARSED"
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 	s.audit(ctx, project, "plan.rehearse", plan.ID, map[string]any{"trial": trial.ID, "verdict": v.Verdict, "profile": req.Profile})
 	return map[string]any{"trial_id": trial.ID, "verdict": v.Verdict, "plan_id": plan.ID}, nil
 }
