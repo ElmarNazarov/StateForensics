@@ -174,6 +174,10 @@ func TestS1EndToEnd(t *testing.T) {
 		t.Fatalf("verify-current-state = %s %s", vr.Status, vr.Details)
 	}
 
+	if _, err := svc.ExportBundle(alice, prj.ID, service.ExportRequest{PlanID: plan.ID}); code(err) != service.CodeApprovalRequired {
+		t.Fatalf("export without an export-scope approval: %v", err)
+	}
+	m(svc.ApprovePlan(bob, prj.ID, plan.ID, service.ApprovalRequest{Decision: "approve", Scope: "export"}))
 	b := m(svc.ExportBundle(alice, prj.ID, service.ExportRequest{PlanID: plan.ID}))
 	zip, _, err := svc.DownloadBundle(alice, prj.ID, b.ID)
 	if err != nil {
