@@ -125,6 +125,15 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	if findingID == "" {
 		return domain.Bundle{}, Invalid("finding_id or plan_id required")
 	}
+	// Export always needs a valid, non-rejected export-scope approval (docs/guides/bundles.md):
+	// for a plan, on that plan; for a finding, on a recovery plan of that finding.
+	if plan != nil {
+		if err := s.exportApproved(ctx, project, *plan); err != nil {
+			return domain.Bundle{}, err
+		}
+	} else if err := s.findingExportApproved(ctx, project, findingID); err != nil {
+		return domain.Bundle{}, err
+	}
 	c, err := s.loadCase(ctx, project, findingID, "")
 	if err != nil {
 		return domain.Bundle{}, err
@@ -154,9 +163,6 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	}
 	scope := map[string]any{"project": project, "finding": findingID, "logical_id": c.Finding.LogicalID, "sources": c.Rec.Sources}
 	if plan != nil {
-		if !s.validApproval(ctx, project, *plan, "export") && !s.validApproval(ctx, project, *plan, "lab_rehearsal") {
-			return domain.Bundle{}, &Error{Code: CodeApprovalRequired, Status: 403, Message: "exporting a recovery plan requires an approval"}
-		}
 		trials, _ := s.ListTrials(ctx, project, plan.ID)
 		var vers []domain.VerificationResult
 		_ = listAll(ctx, s.Store, storage.KVerification, project, map[string]any{"plan_id": plan.ID}, &vers)
@@ -204,6 +210,38 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	}
 	s.audit(ctx, project, "bundle.export", b.ID, map[string]any{"case": caseID, "digest": art.Digest, "bytes": len(zb)})
 	return b, nil
+}
+
+// exportApproved requires an unexpired, unrejected plan with a valid export-scope approval.
+// A lab_rehearsal approval is not export authority.
+func (s *Service) exportApproved(ctx context.Context, project string, plan domain.RecoveryPlan) error {
+	if s.Now().After(plan.ExpiresAt) {
+		return Conflict("plan expired; create a new plan")
+	}
+	if plan.State == "REJECTED" {
+		return &Error{Code: CodeApprovalRequired, Status: 403, Message: "the plan was rejected by a reviewer; it cannot be exported"}
+	}
+	if !s.validApproval(ctx, project, plan, "export") {
+		return &Error{Code: CodeApprovalRequired, Status: 403, Message: "export requires a valid reviewer approval with scope export"}
+	}
+	return nil
+}
+
+// findingExportApproved allows a finding export only when a recovery plan of that finding
+// holds a valid export approval (approvals are recorded on plans).
+func (s *Service) findingExportApproved(ctx context.Context, project, findingID string) error {
+	var plans []domain.RecoveryPlan
+	if err := listAll(ctx, s.Store, storage.KPlan, project, nil, &plans); err != nil {
+		return err
+	}
+	for _, p := range plans {
+		for _, f := range p.FindingIDs {
+			if f == findingID && s.exportApproved(ctx, project, p) == nil {
+				return nil
+			}
+		}
+	}
+	return &Error{Code: CodeApprovalRequired, Status: 403, Message: "export requires a valid reviewer approval with scope export on a recovery plan of this finding"}
 }
 
 func mustJSON(v any) string {
