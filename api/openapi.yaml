@@ -318,7 +318,7 @@ paths:
     post:
       tags:
         - "bundles"
-      summary: "Verify and replay an uploaded case bundle (zip body); optional trusted_key query"
+      summary: "Verify and replay an uploaded case bundle (zip body); optional trusted_key query (accepts that signer for integrity only; trusted stays false unless the deployment key signed it)"
       operationId: "post_v1_bundles_replay"
       requestBody:
         required: true
@@ -4537,6 +4537,8 @@ components:
         valid:
           type: "boolean"
         trusted:
+          type: "boolean"
+        signer_matches_supplied_key:
           type: "boolean"
         finding_reproduced:
           type: "boolean"
