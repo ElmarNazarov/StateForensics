@@ -239,15 +239,18 @@ func (s *Service) DownloadBundle(ctx context.Context, project, id string) ([]byt
 }
 
 type ReplayResult struct {
-	Valid              bool     `json:"valid"`
-	Signer             string   `json:"signer"`
-	Trusted            bool     `json:"trusted"`
-	CaseID             string   `json:"case_id"`
-	FindingReproduced  bool     `json:"finding_reproduced"`
-	ReproducedCategory string   `json:"reproduced_category"`
-	GraphDigestMatch   bool     `json:"graph_digest_match"`
-	Files              []string `json:"files"`
-	Notes              []string `json:"notes"`
+	Valid   bool   `json:"valid"`
+	Signer  string `json:"signer"`
+	Trusted bool   `json:"trusted"`
+	// SignerMatchesSuppliedKey reports that the signer equals a key supplied with the
+	// request. Such a key is the caller's claim, not a key this deployment trusts.
+	SignerMatchesSuppliedKey bool     `json:"signer_matches_supplied_key,omitempty"`
+	CaseID                   string   `json:"case_id"`
+	FindingReproduced        bool     `json:"finding_reproduced"`
+	ReproducedCategory       string   `json:"reproduced_category"`
+	GraphDigestMatch         bool     `json:"graph_digest_match"`
+	Files                    []string `json:"files"`
+	Notes                    []string `json:"notes"`
 }
 
 // ReplayBundle verifies signature/hashes with bounded extraction and re-derives the finding
@@ -265,9 +268,12 @@ func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string,
 		return res, Invalid("bundle rejected: %v", AsError(err).Message)
 	}
 	res.Valid, res.Signer, res.CaseID = true, v.Signer, v.Manifest.CaseID
-	res.Trusted = len(trusted) > 0
+	// Trust is derived from the actual signer, never from the mere presence of keys.
+	for _, k := range trusted {
+		res.Trusted = res.Trusted || (k != "" && k == v.Signer)
+	}
 	if !res.Trusted {
-		res.Notes = append(res.Notes, "signature is internally consistent but no trusted key was supplied")
+		res.Notes = append(res.Notes, "signature is internally consistent but the signer is not a trusted key")
 	}
 	for k := range v.Files {
 		res.Files = append(res.Files, k)
@@ -330,8 +336,14 @@ func parseJSONL(s string) []json.RawMessage {
 	return out
 }
 
-// Replay is the authorized service wrapper; it trusts this deployment's key by default.
-func (s *Service) Replay(ctx context.Context, zip []byte, extraTrusted []string) (ReplayResult, error) {
+// Replay is the authorized service wrapper. Only this deployment's signing key is trusted;
+// keys supplied with the request let a foreign bundle be checked for integrity, but a
+// signer that matches only such a key is reported with trusted=false.
+func (s *Service) Replay(ctx context.Context, zip []byte, suppliedKeys []string) (ReplayResult, error) {
+	return s.replayWith(ctx, s.Engine.Call, zip, suppliedKeys)
+}
+
+func (s *Service) replayWith(ctx context.Context, call func(ctx context.Context, op string, req, out any) error, zip []byte, suppliedKeys []string) (ReplayResult, error) {
 	if auth.From(ctx) == nil {
 		return ReplayResult{}, auth.ErrUnauthenticated
 	}
@@ -339,5 +351,12 @@ func (s *Service) Replay(ctx context.Context, zip []byte, extraTrusted []string)
 	if err != nil {
 		return ReplayResult{}, err
 	}
-	return ReplayBundle(ctx, s.Engine.Call, zip, append([]string{pk}, extraTrusted...))
+	accepted := append([]string{pk}, suppliedKeys...)
+	res, err := ReplayBundle(ctx, call, zip, accepted)
+	if res.Valid && res.Signer != pk {
+		res.Trusted = false
+		res.SignerMatchesSuppliedKey = true
+		res.Notes = append(res.Notes, "signer matches a key supplied with the request, not this deployment's key; not trusted")
+	}
+	return res, err
 }
