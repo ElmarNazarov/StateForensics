@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/auth"
 	"github.com/stateforensics/stateforensics/internal/cas"
 	"github.com/stateforensics/stateforensics/internal/domain"
+	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
@@ -144,13 +147,25 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 			return domain.Bundle{}, err
 		}
 	}
-	events := stripRaw(c.Events)
+	// Fields classified pii/secret are tokenized in the exported events and views; derived
+	// files that would still reveal them make the export fail closed.
+	restricted, err := s.restrictedFields(ctx, project, c)
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	salt, err := s.projectSalt(ctx, project)
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	tok := &tokenizer{salt: salt, restricted: restricted, clear: map[string]bool{}}
+	events := tok.events(stripRaw(c.Events))
+	views := tok.views(c.Views)
 	replay := map[string]any{"rules": c.Doc.engineRules(), "cutoff": c.Rec.Cutoff, "completeness": c.Completeness, "parents": c.Parents, "gaps": c.Gaps,
 		"logical_id": c.Finding.LogicalID, "rule_id": c.Finding.RuleID, "signature": c.Finding.Signature}
 	files := []map[string]string{
 		{"path": "finding.json", "content": string(c.Finding.Finding), "classification": "sanitized"},
 		{"path": "events.jsonl", "content": jsonl(events), "classification": "sanitized"},
-		{"path": "views.jsonl", "content": jsonl(c.Views), "classification": "sanitized"},
+		{"path": "views.jsonl", "content": jsonl(views), "classification": "sanitized"},
 		{"path": "graph.json", "content": string(inv.Graph), "classification": "sanitized"},
 		{"path": "timeline.json", "content": string(inv.Timeline), "classification": "sanitized"},
 		{"path": "hypotheses.json", "content": string(inv.Hypotheses), "classification": "sanitized"},
@@ -173,6 +188,9 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 			map[string]string{"path": "LIMITATIONS.md", "content": "# Limitations\n\n" + liveWarning + "\n\nVerdict: " + plan.Verdict + "\n", "classification": "sanitized"})
 		scope["plan"] = plan.ID
 	}
+	if leak := tok.leak(files); leak != "" {
+		return domain.Bundle{}, Denied("a field classified pii/secret appears in derived evidence (%s), e.g. because the finding itself is about it; export refused", leak)
+	}
 	sk, pk, err := s.keys(ctx)
 	if err != nil {
 		return domain.Bundle{}, err
@@ -184,7 +202,7 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	caseID := "case-" + hashJSON(scope)[7:23]
 	manifest := map[string]any{"bundle_version": BundleVersion, "case_id": caseID, "created_at": s.Now().Format(time.RFC3339), "scope": scope, "source_completeness": c.Completeness,
 		"versions": map[string]any{"engine": ver.Version, "rules_hash": c.Rec.RuleHash, "bundle_format": BundleVersion}, "files": []any{}, "inputs_digest": hashJSON(events),
-		"replay": map[string]any{"mode": "offline", "requires": "sf-engine (no network, no model)"}, "policy": map[string]any{"classification": "sanitized", "raw_keys": "excluded", "production_writes": "none"},
+		"replay": map[string]any{"mode": "offline", "requires": "sf-engine (no network, no model)"}, "policy": map[string]any{"classification": "sanitized", "raw_keys": "excluded", "restricted_fields": "tokenized", "production_writes": "none"},
 		"signature": nil}
 	var z struct {
 		ZipB64 string `json:"zip_b64"`
@@ -242,6 +260,141 @@ func (s *Service) findingExportApproved(ctx context.Context, project, findingID 
 		}
 	}
 	return &Error{Code: CodeApprovalRequired, Status: 403, Message: "export requires a valid reviewer approval with scope export on a recovery plan of this finding"}
+}
+
+// restrictedFields maps each source of the case to the field names classified pii/secret in
+// its spec, including the logical names the rule set maps onto them.
+func (s *Service) restrictedFields(ctx context.Context, project string, c *caseContext) (map[string]map[string]bool, error) {
+	var ets map[string]struct {
+		Sources map[string]struct {
+			FieldMap map[string]string `json:"fieldMap"`
+		} `json:"sources"`
+	}
+	_ = json.Unmarshal(c.Doc.EntityTypes, &ets)
+	out := map[string]map[string]bool{}
+	for _, name := range c.Rec.Sources {
+		src, err := s.sourceByName(ctx, project, name)
+		if errors.Is(err, storage.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		set := map[string]bool{}
+		for f, class := range src.Spec.FieldClassifications {
+			if sources.RestrictedClasses[class] {
+				set[f] = true
+			}
+		}
+		if len(set) == 0 {
+			continue
+		}
+		for _, et := range ets {
+			for logical, sf := range et.Sources[src.Spec.SourceID].FieldMap {
+				if set[sf] {
+					set[logical] = true
+				}
+			}
+		}
+		out[src.Spec.SourceID] = set
+	}
+	return out, nil
+}
+
+// tokenizer replaces restricted field values with salted digests and remembers the clear
+// values so derived files can be checked for leaks.
+type tokenizer struct {
+	salt       string
+	restricted map[string]map[string]bool
+	clear      map[string]bool
+}
+
+func (t *tokenizer) fields(source string, fields map[string]json.RawMessage) {
+	for name, raw := range fields {
+		if !t.restricted[source][name] {
+			continue
+		}
+		var v struct {
+			T string          `json:"t"`
+			V json.RawMessage `json:"v"`
+		}
+		if json.Unmarshal(raw, &v) != nil || len(v.V) == 0 || v.T == "absent" || v.T == "null" {
+			continue
+		}
+		t.clear[string(v.V)] = true
+		h := sha256.Sum256([]byte(t.salt + "\x1f" + source + "\x1f" + name + "\x1f" + string(v.V)))
+		fields[name], _ = json.Marshal(map[string]string{"t": "str", "v": "tok:" + hex.EncodeToString(h[:12])})
+	}
+}
+
+func (t *tokenizer) events(evs []json.RawMessage) []json.RawMessage {
+	if len(t.restricted) == 0 {
+		return evs
+	}
+	out := make([]json.RawMessage, 0, len(evs))
+	for _, e := range evs {
+		var m map[string]json.RawMessage
+		var head struct {
+			Source string                     `json:"source"`
+			Fields map[string]json.RawMessage `json:"fields"`
+		}
+		if json.Unmarshal(e, &m) != nil || json.Unmarshal(e, &head) != nil {
+			continue
+		}
+		if head.Fields != nil {
+			t.fields(head.Source, head.Fields)
+			m["fields"], _ = json.Marshal(head.Fields)
+		}
+		b, _ := json.Marshal(m)
+		out = append(out, b)
+	}
+	return out
+}
+
+func (t *tokenizer) views(vs []json.RawMessage) []json.RawMessage {
+	if len(t.restricted) == 0 {
+		return vs
+	}
+	out := make([]json.RawMessage, 0, len(vs))
+	for _, v := range vs {
+		var m map[string]json.RawMessage
+		var srcs map[string]map[string]json.RawMessage
+		if json.Unmarshal(v, &m) != nil {
+			continue
+		}
+		if json.Unmarshal(m["sources"], &srcs) == nil {
+			for name, st := range srcs {
+				var fields map[string]json.RawMessage
+				if json.Unmarshal(st["fields"], &fields) == nil && fields != nil {
+					t.fields(name, fields)
+					st["fields"], _ = json.Marshal(fields)
+				}
+				var hist []map[string]json.RawMessage
+				if json.Unmarshal(st["history"], &hist) == nil && hist != nil {
+					for _, h := range hist {
+						t.fields(name, h)
+					}
+					st["history"], _ = json.Marshal(hist)
+				}
+			}
+			m["sources"], _ = json.Marshal(srcs)
+		}
+		b, _ := json.Marshal(m)
+		out = append(out, b)
+	}
+	return out
+}
+
+// leak names the first file that still contains a clear restricted value (as JSON).
+func (t *tokenizer) leak(files []map[string]string) string {
+	for _, f := range files {
+		for v := range t.clear {
+			if strings.Contains(f["content"], v) {
+				return f["path"]
+			}
+		}
+	}
+	return ""
 }
 
 func mustJSON(v any) string {

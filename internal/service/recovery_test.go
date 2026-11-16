@@ -23,19 +23,24 @@ type s1Case struct {
 // setupS1Plan runs the reference scenario up to a MODEL_ONLY plan (no approvals yet).
 func setupS1Plan(t *testing.T) s1Case {
 	t.Helper()
-	svc := newSvc(t)
+	return setupS1PlanWith(t, "testdata/s1", erpSpec(), wmsSpec())
+}
+
+func setupS1PlanWith(t *testing.T, importRoot string, specs ...domain.SourceSpec) s1Case {
+	t.Helper()
+	svc := newSvcAt(t, importRoot)
 	alice, bob := as("alice"), as("bob")
 	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "S1 recovery"}))
 	if err := svc.AddMember(alice, prj.ID, "bob", domain.RoleReviewer); err != nil {
 		t.Fatal(err)
 	}
-	for _, spec := range []domain.SourceSpec{erpSpec(), wmsSpec()} {
+	for _, spec := range specs {
 		s := m(svc.CreateSource(alice, prj.ID, spec))
 		m(svc.ValidateSource(alice, prj.ID, s.ID))
 		m(svc.ApproveSource(alice, prj.ID, s.ID))
 		m(svc.Ingest(alice, prj.ID, s.ID, 0))
 	}
-	raw, _ := os.ReadFile("testdata/s1/rules.json")
+	raw, _ := os.ReadFile(importRoot + "/rules.json")
 	var doc service.RuleDoc
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
