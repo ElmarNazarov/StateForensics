@@ -10,6 +10,8 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- if .Values.lab.enabled }}
 - name: SF_LAB_PROFILES
   value: "compose-demo@1=http://{{ include "sf.name" . }}-lab:8099"
+- name: SF_LAB_ALLOW_HOSTS
+  value: "{{ include "sf.name" . }}-lab"
 {{- end }}
 {{- if .Values.s3.enabled }}
 - name: SF_S3_ENDPOINT

@@ -213,7 +213,15 @@ func (f *Fixture) action(w http.ResponseWriter, r *http.Request, run, adapter st
 		st.Outbound = append(st.Outbound, Outbound{Channel: "reservation.updated", Target: "mock://outbox", Mocked: true})
 		st.Log = append(st.Log, "replay "+req.LogicalID)
 	case "warehouse.naive-redelivery@1":
+		// The entity may have no warehouse state yet (missing reservation): start empty.
+		if ent.Sources == nil {
+			ent.Sources = map[string]SourceState{}
+		}
 		wh := ent.Sources["warehouse"]
+		if wh.Fields == nil {
+			wh.Fields = map[string]Value{}
+		}
+		wh.Present = true
 		cur := wh.Fields["reserved"]
 		add := req.Params["qty"]
 		if add == "" {
