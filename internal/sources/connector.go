@@ -235,6 +235,23 @@ func piiPreview(spec domain.SourceSpec, fields []string) map[string]string {
 	return out
 }
 
+// RestrictedClasses are field classifications whose values never leave the trusted boundary
+// in clear text (exports tokenize them).
+var RestrictedClasses = map[string]bool{"pii": true, "secret": true}
+
+// RecordClassification derives a record's classification from the source spec: a source
+// that declares any pii/secret field yields "restricted" records; otherwise "sanitized".
+// Records are never labelled "synthetic" on the connector's say-so: real sources use the
+// same adapters as fixtures.
+func RecordClassification(spec domain.SourceSpec) string {
+	for _, c := range spec.FieldClassifications {
+		if RestrictedClasses[c] {
+			return "restricted"
+		}
+	}
+	return "sanitized"
+}
+
 // buildRecord maps a flat field map to a RawRecord according to the spec's event id fields.
 func buildRecord(spec domain.SourceSpec, partition, offset string, fields map[string]*string, now time.Time) RawRecord {
 	get := func(name string) *string {
@@ -249,7 +266,7 @@ func buildRecord(spec domain.SourceSpec, partition, offset string, fields map[st
 	}
 	r := RawRecord{
 		Source: spec.SourceID, Partition: partition, EntityType: entityTypeOf(spec), SchemaVersion: spec.SchemaVersion,
-		Fields: map[string]*string{}, ObservedTime: now.UTC().Format(time.RFC3339Nano), Classification: "synthetic",
+		Fields: map[string]*string{}, ObservedTime: now.UTC().Format(time.RFC3339Nano), Classification: RecordClassification(spec),
 	}
 	if offset != "" {
 		r.Offset = sp(offset)

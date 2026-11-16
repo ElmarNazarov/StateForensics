@@ -310,3 +310,23 @@ func TestWebhookSignatureReplayAndStale(t *testing.T) {
 		t.Fatal("wrong secret accepted")
 	}
 }
+
+// Records carry the source's declared classification instead of a hard-coded "synthetic"
+//.
+func TestBuildRecordCarriesDeclaredClassification(t *testing.T) {
+	v := "x"
+	fields := map[string]*string{"email": &v, "qty": &v}
+	now := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	spec := domain.SourceSpec{SourceID: "crm", SchemaVersion: "v1", Keys: map[string][]string{"customer": {"id"}}}
+	if c := buildRecord(spec, "p0", "1", fields, now).Classification; c == "synthetic" || c == "restricted" {
+		t.Fatalf("unclassified source record labelled %q", c)
+	}
+	spec.FieldClassifications = map[string]string{"email": "pii", "qty": "money"}
+	if c := buildRecord(spec, "p0", "1", fields, now).Classification; c != "restricted" {
+		t.Fatalf("record with a pii field labelled %q, want restricted", c)
+	}
+	spec.FieldClassifications = map[string]string{"token": "secret"}
+	if c := buildRecord(spec, "p0", "1", fields, now).Classification; c != "restricted" {
+		t.Fatalf("record of a source with a secret field labelled %q, want restricted", c)
+	}
+}

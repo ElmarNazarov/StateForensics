@@ -25,6 +25,11 @@ func as(subject string) context.Context {
 
 func newSvc(t *testing.T) *service.Service {
 	t.Helper()
+	return newSvcAt(t, "testdata/s1")
+}
+
+func newSvcAt(t *testing.T, importRoot string) *service.Service {
+	t.Helper()
 	if os.Getenv("SF_ENGINE_BIN") == "" {
 		t.Skip("SF_ENGINE_BIN not set (build the engine: just engine)")
 	}
@@ -33,7 +38,7 @@ func newSvc(t *testing.T) *service.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir, ImportRoot: "testdata/s1"})
+	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir, ImportRoot: importRoot})
 	svc.Now = func() time.Time { return fixed }
 	svc.Jobs.Inline = true
 	runner, stop, err := lab.StartInProcess()
