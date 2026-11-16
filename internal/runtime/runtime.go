@@ -117,7 +117,11 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 	svc.Jobs.Inline = o.InlineJobs
 	// Lab profiles: SF_LAB_PROFILES="compose-demo@1=http://labsvc:8099"; local mode starts the
 	// fixture in-process on loopback.
+	// SF_LAB_ALLOW_HOSTS="lab,lab.internal" lists the non-loopback lab hostnames accepted.
 	runner := &lab.Runner{Profiles_: map[string]string{}, HTTP: nil}
+	if hs := os.Getenv("SF_LAB_ALLOW_HOSTS"); hs != "" {
+		runner.AllowHosts = strings.Split(hs, ",")
+	}
 	for _, kv := range strings.Split(os.Getenv("SF_LAB_PROFILES"), ",") {
 		if k, v, ok := strings.Cut(strings.TrimSpace(kv), "="); ok {
 			runner.Profiles_[k] = v
