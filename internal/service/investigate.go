@@ -161,8 +161,12 @@ func nonNil(v []json.RawMessage) []json.RawMessage {
 	return v
 }
 
-// experimentsFor turns lab trials that reproduced the baseline mismatch into experiment
-// evidence for the downstream-processing hypothesis (EXPERIMENT_SUPPORTED needs a real lab run).
+// experimentsFor turns lab trials into experiment evidence (EXPERIMENT_SUPPORTED needs a real
+// lab run). A trial counts only for the hypotheses whose intervention it exercised: the
+// selected candidate's action kinds must be among the hypothesis' intervention candidates
+// (frozen with the plan). It reproduces the mechanism only when the baseline mismatch was
+// observed, the plan reached LAB_VERIFIED and the negative control was detected as failing,
+// so a recovery that would succeed whatever the cause is not counted as causal evidence.
 func (s *Service) experimentsFor(ctx context.Context, project, findingID string) []map[string]any {
 	var plans []domain.RecoveryPlan
 	_ = listAll(ctx, s.Store, storage.KPlan, project, nil, &plans)
@@ -173,6 +177,10 @@ func (s *Service) experimentsFor(ctx context.Context, project, findingID string)
 			hit = hit || f == findingID
 		}
 		if !hit {
+			continue
+		}
+		kinds := testedHypotheses(s.selectedActionKinds(p), s.planHypotheses(ctx, p))
+		if len(kinds) == 0 {
 			continue
 		}
 		var trials []domain.LabTrial
@@ -186,11 +194,77 @@ func (s *Service) experimentsFor(ctx context.Context, project, findingID string)
 				Passed bool   `json:"passed"`
 			}
 			_ = json.Unmarshal(t.Checks, &checks)
+			passed := map[string]bool{}
 			for _, c := range checks {
-				if c.Name == "baseline_mismatch" {
-					out = append(out, map[string]any{"hypothesis_kind": "downstream_processing_failure", "trial_id": t.ID, "reproduced": c.Passed && t.Verdict == domain.VerdictLabVerified, "profile": t.Profile})
-				}
+				passed[c.Name] = c.Passed
 			}
+			if _, ok := passed["baseline_mismatch_observed"]; !ok {
+				continue
+			}
+			reproduced := passed["baseline_mismatch_observed"] && passed["negative_control_fails"] && t.Verdict == domain.VerdictLabVerified
+			for _, k := range kinds {
+				out = append(out, map[string]any{"hypothesis_kind": k, "trial_id": t.ID, "reproduced": reproduced, "profile": t.Profile})
+			}
+		}
+	}
+	return out
+}
+
+// selectedActionKinds returns the action kinds of the plan's selected candidate.
+func (s *Service) selectedActionKinds(p domain.RecoveryPlan) []string {
+	var cands []struct {
+		ID      string `json:"id"`
+		Actions []struct {
+			Kind string `json:"kind"`
+		} `json:"actions"`
+	}
+	_ = json.Unmarshal(p.Candidates, &cands)
+	out := []string{}
+	for _, c := range cands {
+		if c.ID != p.Selected {
+			continue
+		}
+		for _, a := range c.Actions {
+			out = append(out, a.Kind)
+		}
+	}
+	return out
+}
+
+type hypothesisRef struct {
+	Kind          string   `json:"kind"`
+	Interventions []string `json:"intervention_candidates"`
+}
+
+// planHypotheses reads the hypotheses frozen with the plan (empty when inputs expired).
+func (s *Service) planHypotheses(ctx context.Context, p domain.RecoveryPlan) []hypothesisRef {
+	in, err := s.planInputs(ctx, p)
+	if err != nil {
+		return nil
+	}
+	var hs []hypothesisRef
+	_ = json.Unmarshal(in.Hypotheses, &hs)
+	return hs
+}
+
+// testedHypotheses lists hypothesis kinds whose intervention candidates include every action
+// kind the trial executed.
+func testedHypotheses(actions []string, hs []hypothesisRef) []string {
+	if len(actions) == 0 {
+		return nil
+	}
+	out := []string{}
+	for _, h := range hs {
+		all := true
+		for _, a := range actions {
+			found := false
+			for _, c := range h.Interventions {
+				found = found || c == a
+			}
+			all = all && found
+		}
+		if all {
+			out = append(out, h.Kind)
 		}
 	}
 	return out
