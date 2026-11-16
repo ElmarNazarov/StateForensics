@@ -3738,7 +3738,7 @@ paths:
     post:
       tags:
         - "recovery"
-      summary: "Read-only re-reconciliation: RESOLVED, STILL_MISMATCHED or INCONCLUSIVE"
+      summary: "Re-reads the plan's approved sources (read-only snapshot pull; callers without ingest permission need snapshots newer than the plan) and re-reconciles: RESOLVED, STILL_MISMATCHED or INCONCLUSIVE"
       operationId: "post_v1_projects_project_recovery_plans_plan_verify_current_state"
       parameters:
         - name: "project"

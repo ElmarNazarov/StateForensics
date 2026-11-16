@@ -87,7 +87,7 @@ ROUTES = [
     ("get", "/v1/projects/{project}/recovery-plans/{plan}/trials", "recovery", "Model and lab trials with checks", None, 200, "Page", ""),
     ("get", "/v1/projects/{project}/recovery-plans/{plan}/effects", "recovery", "Mocked/lab effects recorded per trial", None, 200, "Page", ""),
     ("post", "/v1/projects/{project}/recovery-plans/{plan}/export", "bundles", "Export a signed case bundle including plan, trials and limitations", None, 201, "Bundle", ""),
-    ("post", "/v1/projects/{project}/recovery-plans/{plan}/verify-current-state", "recovery", "Read-only re-reconciliation: RESOLVED, STILL_MISMATCHED or INCONCLUSIVE", None, 200, "Object", ""),
+    ("post", "/v1/projects/{project}/recovery-plans/{plan}/verify-current-state", "recovery", "Re-reads the plan's approved sources (read-only snapshot pull; callers without ingest permission need snapshots newer than the plan) and re-reconciles: RESOLVED, STILL_MISMATCHED or INCONCLUSIVE", None, 200, "Object", ""),
     ("get", "/v1/projects/{project}/bundles/{bundle}", "bundles", "Bundle metadata", None, 200, "Bundle", ""),
     ("get", "/v1/projects/{project}/bundles/{bundle}/download", "bundles", "Download the bundle zip", None, 200, None, "Z"),
     ("post", "/v1/projects/{project}/bundles/{bundle}/replay", "bundles", "Replay a stored bundle", None, 200, "ReplayResult", ""),

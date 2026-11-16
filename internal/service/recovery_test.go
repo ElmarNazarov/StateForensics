@@ -179,3 +179,48 @@ func TestRehearsalStaleGuardFailsClosed(t *testing.T) {
 		t.Fatalf("plan rehearsed without a precondition check: %s %s", plan.State, plan.Verdict)
 	}
 }
+
+// SF-T-30 / after a human repairs the source, verify-current-state re-reads the
+// plan's approved sources (read-only) and reports RESOLVED; it records which snapshot
+// batches it used. Without ingest permission it does not answer from a pre-plan ledger.
+func TestVerifyCurrentStateRereadsSources(t *testing.T) {
+	root := t.TempDir()
+	for _, f := range []string{"erp_order_lines.csv", "wms_reservations.jsonl", "rules.json"} {
+		b, err := os.ReadFile("testdata/s1/" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(root+"/"+f, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := setupS1PlanWith(t, root, erpSpec(), wmsSpec())
+	now := fixed.Add(time.Minute)
+	c.svc.Now = func() time.Time { return now }
+
+	// The reviewer may verify but not ingest: the ledger predates the plan → inconclusive.
+	if _, err := c.svc.VerifyCurrentState(c.bob, c.prj, c.plan.ID); code(err) != service.CodeInconclusive {
+		t.Fatalf("verify from a pre-plan ledger without ingest permission: %v", err)
+	}
+	vr := m(c.svc.VerifyCurrentState(c.alice, c.prj, c.plan.ID))
+	if vr.Status != "STILL_MISMATCHED" || len(vr.SourceBatches) != 2 {
+		t.Fatalf("before repair: %s %v %s", vr.Status, vr.SourceBatches, vr.Details)
+	}
+	// A human fixes the warehouse reservation outside StateForensics.
+	fix := `{"event_id":"W-4","external_order_id":"10482","line_no":"1","reserved_qty":"10","ts":"2026-12-19T10:40:00Z"}` + "\n"
+	fh, err := os.OpenFile(root+"/wms_reservations.jsonl", os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fh.WriteString(fix)
+	_ = fh.Close()
+	now = now.Add(time.Minute)
+	vr = m(c.svc.VerifyCurrentState(c.alice, c.prj, c.plan.ID))
+	if vr.Status != "RESOLVED" {
+		t.Fatalf("after repair: %s %s", vr.Status, vr.Details)
+	}
+	// Now that fresh snapshots exist, the reviewer gets an answer from them.
+	if vr := m(c.svc.VerifyCurrentState(c.bob, c.prj, c.plan.ID)); vr.Status != "RESOLVED" {
+		t.Fatalf("reviewer after a fresh read: %s", vr.Status)
+	}
+}

@@ -297,6 +297,11 @@ func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) 
 	if _, err := s.authorize(ctx, project, auth.SourceIngest); err != nil {
 		return IngestResult{}, err
 	}
+	return s.ingest(ctx, project, id, maxPages)
+}
+
+// ingest is Ingest after authorization (read-only towards the source; appends to the ledger).
+func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) (IngestResult, error) {
 	var src domain.Source
 	if err := s.Store.Get(ctx, storage.KSource, project, id, &src); err != nil {
 		return IngestResult{}, err
