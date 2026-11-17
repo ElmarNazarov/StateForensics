@@ -320,7 +320,7 @@ func TestHTTPReReadsFinishedCollection(t *testing.T) {
 		fmt.Fprintf(w, `{"value":[{"Ref_Key":"1","Amount":"%s"},{"Ref_Key":"2","Amount":"20.00"}],"@odata.deltaLink":"delta-1"}`, amount)
 	}))
 	defer srv.Close()
-	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}}
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_SECRET_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}}
 	c1, _ := Open(spec, httpEnv(srv))
 	first, _, _, last := readAll(t, c1, 10)
 	if len(first) != 2 || !strings.HasPrefix(last.Next["set:Orders"], "done:") || !last.Fresh {
@@ -366,5 +366,25 @@ func TestSQLNewSnapshotIgnoresStaleCursor(t *testing.T) {
 	}
 	if pg, _ = c.ReadPage(context.Background(), pg.Next, 10); len(pg.Records) != 0 || pg.Fresh {
 		t.Fatalf("within one snapshot the cursor is honoured: %+v", pg)
+	}
+}
+
+// Records carry the source's declared classification instead of a hard-coded "synthetic"
+//.
+func TestBuildRecordCarriesDeclaredClassification(t *testing.T) {
+	v := "x"
+	fields := map[string]*string{"email": &v, "qty": &v}
+	now := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	spec := domain.SourceSpec{SourceID: "crm", SchemaVersion: "v1", Keys: map[string][]string{"customer": {"id"}}}
+	if c := buildRecord(spec, "p0", "1", fields, now).Classification; c == "synthetic" || c == "restricted" {
+		t.Fatalf("unclassified source record labelled %q", c)
+	}
+	spec.FieldClassifications = map[string]string{"email": "pii", "qty": "money"}
+	if c := buildRecord(spec, "p0", "1", fields, now).Classification; c != "restricted" {
+		t.Fatalf("record with a pii field labelled %q, want restricted", c)
+	}
+	spec.FieldClassifications = map[string]string{"token": "secret"}
+	if c := buildRecord(spec, "p0", "1", fields, now).Classification; c != "restricted" {
+		t.Fatalf("record of a source with a secret field labelled %q, want restricted", c)
 	}
 }

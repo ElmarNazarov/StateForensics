@@ -237,3 +237,49 @@ fn lab_verdict_requires_every_guard() {
     cross[1].sources.get_mut("logistics").unwrap().fields.insert("planned".into(), Value::dec(Decimal::from(11), None));
     assert_eq!(verify(&VerifyInput { after: cross.clone(), idempotent_after: Some(cross.clone()), fresh_after: Some(cross), ..base }).verdict, Verdict::Failed);
 }
+
+/// Several approved, valid authorities from different sources apply to the target's
+/// authority field: verify derives the ambiguity itself and refuses LAB_VERIFIED.
+#[test]
+fn ambiguous_authority_needs_review() {
+    let mut rules = rules();
+    rules.authorities.push(serde_json::from_value(json!({"entityType": "order_line", "field": "quantity", "source": "planning", "version": 2})).unwrap());
+    let with_planning = |mut v: Vec<EntityView>| {
+        for e in &mut v {
+            e.sources.insert("planning".into(), st(&[("quantity", 10)]));
+        }
+        v
+    };
+    let mut after = views();
+    after[0].sources.get_mut("warehouse").unwrap().fields.insert("reserved".into(), Value::dec(Decimal::from(10), None));
+    let mut neg = views();
+    neg[0].sources.get_mut("warehouse").unwrap().fields.insert("reserved".into(), Value::dec(Decimal::from(18), None));
+    let (after, neg) = (with_planning(after), with_planning(neg));
+    let input = VerifyInput {
+        mode: "lab".into(),
+        rules,
+        cutoff: "2026-12-21T00:00:00Z".into(),
+        completeness: completeness(),
+        before: with_planning(views()),
+        after: after.clone(),
+        idempotent_after: Some(after.clone()),
+        fresh_after: Some(after),
+        negative_after: Some(neg),
+        targets: vec![Target { logical_id: "ol:1".into(), rule_id: "reserved-eq-qty".into() }],
+        ledger: [("k1".to_string(), 1)].into(),
+        outbound: vec![],
+        lab_profile: Some("compose-demo@1".into()),
+        policy_rejections: vec![],
+        authority_ambiguous: false,
+    };
+    assert_eq!(verify(&input).verdict, Verdict::NeedsReview);
+    // A second authority whose source has no record for the entity does not apply.
+    let mut single = input.clone();
+    single.before = views();
+    for v in [&mut single.after, single.idempotent_after.as_mut().unwrap(), single.fresh_after.as_mut().unwrap(), single.negative_after.as_mut().unwrap()] {
+        for e in v.iter_mut() {
+            e.sources.remove("planning");
+        }
+    }
+    assert_eq!(verify(&single).verdict, Verdict::LabVerified);
+}

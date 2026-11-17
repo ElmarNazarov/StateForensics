@@ -3,7 +3,7 @@
 //! yields `Unknown` with a reason instead of a guess.
 
 use crate::project::SourceState;
-use crate::rules::RuleSpec;
+use crate::rules::{Authority, RuleSpec};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -105,27 +105,48 @@ impl Ctx<'_> {
     }
 
     fn authority(&self, field: &str) -> Ev {
-        for a in self.rules.authorities.iter().filter(|a| a.entity_type == self.entity_type && a.field == field && a.status == "approved") {
-            // Instants, not strings. An unparsable bound never makes an authority applicable.
-            let from = a.valid_from.as_deref().map(parse_instant);
-            let to = a.valid_to.as_deref().map(parse_instant);
-            if matches!(from, Some(None)) || matches!(to, Some(None)) {
-                continue;
-            }
-            if from.flatten().is_some_and(|f| f > self.cutoff) || to.flatten().is_some_and(|t| t <= self.cutoff) {
-                continue;
-            }
-            let Some(st) = self.sources.get(&a.source).filter(|s| s.present) else { continue };
-            if let Some(lc) = &a.lifecycle {
-                let state = st.fields.get(&lc.field).and_then(|v| v.as_text().map(str::to_string));
-                if !state.is_some_and(|s| lc.in_.contains(&s)) {
-                    continue;
-                }
-            }
+        if let Some(a) = applicable_authorities(self.rules, self.entity_type, field, self.sources, self.cutoff).into_iter().next() {
+            let st = &self.sources[&a.source];
             *self.used_authority.borrow_mut() = Some((a.source.clone(), a.version));
             return Ev::Val(st.fields.get(field).cloned().unwrap_or(Value::Absent), Some((a.source.clone(), field.into())));
         }
         Ev::Unknown(Unknown::NoAuthority { field: field.into() })
+    }
+}
+
+/// Approved authorities for `field` of `entity_type` that are valid at `cutoff`, whose source
+/// has a present record and whose lifecycle condition (if any) holds, in rule order. The
+/// evaluator uses the first; more than one source here means the authority is ambiguous.
+pub fn applicable_authorities<'r>(rules: &'r RuleSpec, entity_type: &str, field: &str, sources: &BTreeMap<String, SourceState>, cutoff: DateTime<Utc>) -> Vec<&'r Authority> {
+    rules
+        .authorities
+        .iter()
+        .filter(|a| a.entity_type == entity_type && a.field == field && a.status == "approved")
+        .filter(|a| {
+            // Instants, not strings. An unparsable bound never makes an authority applicable.
+            let from = a.valid_from.as_deref().map(parse_instant);
+            let to = a.valid_to.as_deref().map(parse_instant);
+            if matches!(from, Some(None)) || matches!(to, Some(None)) {
+                return false;
+            }
+            !(from.flatten().is_some_and(|f| f > cutoff) || to.flatten().is_some_and(|t| t <= cutoff))
+        })
+        .filter(|a| {
+            let Some(st) = sources.get(&a.source).filter(|s| s.present) else { return false };
+            match &a.lifecycle {
+                Some(lc) => st.fields.get(&lc.field).and_then(|v| v.as_text().map(str::to_string)).is_some_and(|s| lc.in_.contains(&s)),
+                None => true,
+            }
+        })
+        .collect()
+}
+
+/// Authority field names referenced by an expression (recursively).
+pub fn authority_fields(e: &Expr, out: &mut Vec<String>) {
+    match e {
+        Expr::Authority { authority } => out.push(authority.clone()),
+        Expr::Op { args, .. } => args.iter().for_each(|a| authority_fields(a, out)),
+        _ => {}
     }
 }
 

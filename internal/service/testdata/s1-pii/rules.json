@@ -1,0 +1,37 @@
+{
+  "name": "erp-warehouse",
+  "entityTypes": {
+    "order_line": {
+      "key": ["order_no", "line"],
+      "sources": {
+        "erp": {"entityType": "order_line", "fieldMap": {"quantity": "qty"}},
+        "warehouse": {"entityType": "reservation", "fieldMap": {"order_no": "external_order_id", "line": "line_no", "reserved": "reserved_qty"}}
+      }
+    }
+  },
+  "authorities": [
+    {"entityType": "order_line", "field": "quantity", "source": "erp", "version": 1, "lifecycle": {"field": "status", "in": ["APPROVED"]}}
+  ],
+  "invariants": [
+    {"id": "warehouse-reserved-eq-erp-qty", "version": 1, "entityType": "order_line", "status": "approved",
+     "statement": {"op": "eq", "args": [{"field": "reserved", "source": "warehouse"}, {"authority": "quantity"}]},
+     "lagSeconds": 120, "requires": ["erp", "warehouse"], "severity": "high"}
+  ],
+  "catalog": {
+    "version": 1,
+    "actions": [
+      {"kind": "replay_event", "adapter": "warehouse.replay-reservation@1", "description": "Replay the approved ERP order event into the warehouse handler (idempotent by key)",
+       "status": "approved", "idempotency": "keyed", "reversible": true, "side_effects": ["lab_state_change", "lab_ack_ledger", "mocked_outbound"],
+       "max_entities": 1000, "target_source": "warehouse", "lab_profile": "compose-demo@1",
+       "effect": {"op": "reconcile_to_authority", "source": "warehouse", "field": "reserved", "authority_source": "erp", "authority_field": "quantity"}},
+      {"kind": "compensating_event", "adapter": "warehouse.naive-redelivery@1", "description": "Re-deliver the full order event without an idempotency key",
+       "status": "approved", "idempotency": "unknown", "reversible": false, "side_effects": ["lab_state_change"],
+       "max_entities": 1000, "target_source": "warehouse",
+       "effect": {"op": "add_param", "source": "warehouse", "field": "reserved", "param": "qty"}},
+      {"kind": "manual_correction", "adapter": "warehouse.direct-set@1", "description": "Directly overwrite the reserved quantity",
+       "status": "approved", "idempotency": "natural", "reversible": false, "side_effects": ["lab_state_change"], "direct_mutation": true,
+       "max_entities": 1000, "target_source": "warehouse",
+       "effect": {"op": "set_param", "source": "warehouse", "field": "reserved", "param": "expected"}}
+    ]
+  }
+}

@@ -6,34 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
-	"github.com/stateforensics/stateforensics/internal/cas"
 	"github.com/stateforensics/stateforensics/internal/domain"
-	"github.com/stateforensics/stateforensics/internal/engine"
 	"github.com/stateforensics/stateforensics/internal/service"
-	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
 // Shared fixtures for the completeness, reconciliation-job and validation tests.
 
 const s1ERP = "order_no,line,qty,status,updated_at\n10482,1,10,APPROVED,2026-12-19T10:00:00Z\n10483,1,5,APPROVED,2026-12-19T10:00:00Z\n"
-
-func newSvcAt(t *testing.T, importRoot string) *service.Service {
-	t.Helper()
-	if os.Getenv("SF_ENGINE_BIN") == "" {
-		t.Skip("SF_ENGINE_BIN not set (build the engine: just engine)")
-	}
-	dir := t.TempDir()
-	st, err := storage.NewFileStore(dir + "/meta")
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir, ImportRoot: importRoot})
-	svc.Now = func() time.Time { return fixed }
-	svc.Jobs.Inline = true
-	return svc
-}
 
 func put(t *testing.T, dir, name, body string) {
 	t.Helper()

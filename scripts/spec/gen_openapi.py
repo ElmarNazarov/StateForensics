@@ -22,7 +22,7 @@ ROUTES = [
     ("get", "/v1/jobs/{job}", "jobs", "Job state, attempts, result and error code", None, 200, "Job", ""),
     ("post", "/v1/jobs/{job}/cancel", "jobs", "Cancel a queued or running job (idempotent)", None, 200, "Job", ""),
     ("get", "/v1/jobs/{job}/events", "jobs", "Ordered job events as Server-Sent Events; resumes after Last-Event-ID", None, 200, None, "S"),
-    ("post", "/v1/bundles/replay", "bundles", "Verify and replay an uploaded case bundle (zip body); optional trusted_key query", "Zip", 200, "ReplayResult", ""),
+    ("post", "/v1/bundles/replay", "bundles", "Verify and replay an uploaded case bundle (zip body); optional trusted_key query (accepts that signer for integrity only; trusted stays false unless the deployment key signed it)", "Zip", 200, "ReplayResult", ""),
     ("get", "/v1/plugins", "plugins", "List registered plugin manifests", None, 200, "Page", ""),
     ("post", "/v1/plugins", "plugins", "Register a signed plugin manifest (digest, SPDX licence, capabilities)", "Object", 201, "Object", "A"),
     ("post", "/v1/plugins/{plugin}/approve", "plugins", "Approve a plugin after conformance tests", "Object", 200, "Object", "A"),
@@ -87,7 +87,7 @@ ROUTES = [
     ("get", "/v1/projects/{project}/recovery-plans/{plan}/trials", "recovery", "Model and lab trials with checks", None, 200, "Page", ""),
     ("get", "/v1/projects/{project}/recovery-plans/{plan}/effects", "recovery", "Mocked/lab effects recorded per trial", None, 200, "Page", ""),
     ("post", "/v1/projects/{project}/recovery-plans/{plan}/export", "bundles", "Export a signed case bundle including plan, trials and limitations", None, 201, "Bundle", ""),
-    ("post", "/v1/projects/{project}/recovery-plans/{plan}/verify-current-state", "recovery", "Read-only re-reconciliation: RESOLVED, STILL_MISMATCHED or INCONCLUSIVE", None, 200, "Object", ""),
+    ("post", "/v1/projects/{project}/recovery-plans/{plan}/verify-current-state", "recovery", "Re-reads the plan's approved sources (read-only snapshot pull; callers without ingest permission need snapshots newer than the plan) and re-reconciles: RESOLVED, STILL_MISMATCHED or INCONCLUSIVE", None, 200, "Object", ""),
     ("get", "/v1/projects/{project}/bundles/{bundle}", "bundles", "Bundle metadata", None, 200, "Bundle", ""),
     ("get", "/v1/projects/{project}/bundles/{bundle}/download", "bundles", "Download the bundle zip", None, 200, None, "Z"),
     ("post", "/v1/projects/{project}/bundles/{bundle}/replay", "bundles", "Replay a stored bundle", None, 200, "ReplayResult", ""),
@@ -139,7 +139,7 @@ SCHEMAS = {
         "scope": {"type": "string", "enum": ["lab_rehearsal", "export"], "default": "lab_rehearsal"}, "comment": {"type": "string"}}},
     "RehearseRequest": {"type": "object", "properties": {"profile": {"type": "string", "default": "compose-demo@1"}, "seed": {"type": "integer"}}},
     "Bundle": OBJ,
-    "ReplayResult": {"type": "object", "properties": {"case_id": {"type": "string"}, "valid": {"type": "boolean"}, "trusted": {"type": "boolean"},
+    "ReplayResult": {"type": "object", "properties": {"case_id": {"type": "string"}, "valid": {"type": "boolean"}, "trusted": {"type": "boolean"}, "signer_matches_supplied_key": {"type": "boolean"},
         "finding_reproduced": {"type": "boolean"}, "graph_digest_match": {"type": "boolean"}, "notes": {"type": "array", "items": {"type": "string"}}}},
     "ScheduleRequest": {"type": "object", "required": ["ruleset_id"], "properties": {"ruleset_id": {"type": "string"}, "interval_seconds": {"type": "integer", "minimum": 300},
         "budget_runs": {"type": "integer", "minimum": 1}}},
@@ -181,8 +181,8 @@ def build() -> dict:
         else:
             ok = {"description": "OK", "content": {"application/json": {"schema": ref(resp)}}}
         op["responses"] = {str(status): ok, "400": problem("invalid input"), "401": problem("unauthenticated"),
-                           "403": problem("policy denied" + (" (global admin required)" if "A" in flags else "")),
-                           "404": problem("not found or not visible to the caller"), "409": problem("conflict / approval required / stale")}
+                           "403": problem("policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)" + (" (global admin required)" if "A" in flags else "")),
+                           "404": problem("not found or not visible to the caller"), "409": problem("conflict / stale / inconclusive")}
         paths.setdefault(path, {})[method] = op
     return {
         "openapi": "3.1.0",
