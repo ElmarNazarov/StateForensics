@@ -15,10 +15,48 @@ import (
 )
 
 // Runner rehearses plans against lab profiles reachable over HTTP. Each profile is an
-// isolated fixture deployment; the runner refuses non-loopback/non-lab hosts unless listed.
+// isolated fixture deployment; the runner refuses hosts that are neither loopback nor on the
+// explicit lab allowlist, never follows redirects, and requires the endpoint to declare an
+// isolated network before any action is sent.
 type Runner struct {
 	Profiles_ map[string]string // profile → base URL
 	HTTP      *http.Client
+	// AllowHosts lists lab hostnames (exact, case-insensitive; SF_LAB_ALLOW_HOSTS) accepted
+	// besides loopback.
+	AllowHosts []string
+}
+
+// isolatedHost reports whether base targets loopback or an allowlisted lab host. It parses
+// the URL and matches the hostname exactly: a substring such as "lab" is not isolation.
+func (r *Runner) isolatedHost(base string) bool {
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Host == "" {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	for _, a := range r.AllowHosts {
+		if a = strings.ToLower(strings.TrimSpace(a)); a != "" && a == h {
+			return true
+		}
+	}
+	return false
+}
+
+// client returns the lab HTTP client with redirects disabled, so an allowlisted endpoint
+// cannot forward typed actions to another host.
+func (r *Runner) client() *http.Client {
+	c := http.Client{}
+	if r.HTTP != nil {
+		c = *r.HTTP
+	}
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &c
 }
 
 // StartInProcess serves the compose-demo@1 fixture on a loopback port (local mode) and
@@ -53,7 +91,7 @@ func (r *Runner) call(ctx context.Context, method, base, path string, body any, 
 		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.HTTP.Do(req)
+	resp, err := r.client().Do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -109,8 +147,17 @@ func (r *Runner) Rehearse(ctx context.Context, req service.LabRequest) (service.
 	if !ok {
 		return service.LabResult{}, service.Invalid("unknown lab profile %q", req.Profile)
 	}
-	if !strings.HasPrefix(base, "http://127.0.0.1") && !strings.HasPrefix(base, "http://localhost") && !strings.Contains(base, "lab") {
-		return service.LabResult{}, service.Denied("lab profile endpoint is not an isolated lab host")
+	if !r.isolatedHost(base) {
+		return service.LabResult{}, service.Denied("lab profile endpoint %q is neither loopback nor an allowlisted lab host (SF_LAB_ALLOW_HOSTS)", base)
+	}
+	// Handshake: the endpoint must identify as this profile on an isolated network.
+	var prof struct {
+		Profile string `json:"profile"`
+		Network string `json:"network"`
+	}
+	code, err := r.call(ctx, http.MethodGet, base, "/v1/lab/profile", nil, &prof)
+	if err != nil || code != 200 || prof.Network != "isolated" || prof.Profile != req.Profile {
+		return service.LabResult{}, service.Denied("lab endpoint for %q did not confirm an isolated lab profile (HTTP %d, profile %q, network %q)", req.Profile, code, prof.Profile, prof.Network)
 	}
 	res := service.LabResult{Profile: req.Profile}
 	reset := func(run string) error {

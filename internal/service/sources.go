@@ -345,10 +345,15 @@ type IngestResult struct {
 // Ingest pulls a snapshot (or the next stream pages) from an approved source and appends
 // canonical events to the ledger. Checkpoints advance only after the durable append (§8.1);
 // rejected records are quarantined by digest and never silently dropped.
-func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) (res IngestResult, err error) {
+func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) (IngestResult, error) {
 	if _, err := s.authorize(ctx, project, auth.SourceIngest); err != nil {
 		return IngestResult{}, err
 	}
+	return s.ingest(ctx, project, id, maxPages)
+}
+
+// ingest is Ingest after authorization (read-only towards the source; appends to the ledger).
+func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) (res IngestResult, err error) {
 	var src domain.Source
 	if err := s.Store.Get(ctx, storage.KSource, project, id, &src); err != nil {
 		return IngestResult{}, err

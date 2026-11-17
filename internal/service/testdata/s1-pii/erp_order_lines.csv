@@ -1,0 +1,4 @@
+order_no,line,qty,status,customer_email,updated_at
+10482,1,10,APPROVED,buyer-one@example.test,2026-12-19T10:00:00Z
+10483,1,5,APPROVED,buyer-two@example.test,2026-12-19T10:00:00Z
+10484,1,7,DRAFT,buyer-three@example.test,2026-12-19T10:00:00Z

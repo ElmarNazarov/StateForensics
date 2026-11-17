@@ -324,11 +324,8 @@ func (s *Service) StartRehearsal(ctx context.Context, project string, req Rehear
 	if err := s.Store.Get(ctx, storage.KPlan, project, req.PlanID, &plan); err != nil {
 		return domain.Job{}, err
 	}
-	if plan.Selected == "" {
-		return domain.Job{}, errf(CodePolicyDenied, 403, "plan has no safe candidate")
-	}
-	if !s.validApproval(ctx, project, plan, "lab_rehearsal") {
-		return domain.Job{}, &Error{Code: CodeApprovalRequired, Status: 403, Message: "lab rehearsal requires a valid reviewer approval of this plan"}
+	if err := s.rehearsable(ctx, project, plan); err != nil {
+		return domain.Job{}, err
 	}
 	if req.Profile == "" {
 		req.Profile = s.Cfg.LabProfile
@@ -339,19 +336,48 @@ func (s *Service) StartRehearsal(ctx context.Context, project string, req Rehear
 	return s.Jobs.Submit(ctx, project, "rehearse", req, idemKey)
 }
 
+// rehearsable checks everything a lab rehearsal needs, both when it is queued and again
+// when the job runs: a reviewer may reject, or the plan or approval may expire, meanwhile.
+func (s *Service) rehearsable(ctx context.Context, project string, plan domain.RecoveryPlan) error {
+	if plan.Selected == "" {
+		return errf(CodePolicyDenied, 403, "plan has no safe candidate")
+	}
+	if s.Now().After(plan.ExpiresAt) {
+		return Conflict("plan expired; create a new plan")
+	}
+	switch plan.State {
+	case "REJECTED":
+		return &Error{Code: CodeApprovalRequired, Status: 403, Message: "the plan was rejected by a reviewer"}
+	case "STALE":
+		return Conflict("precondition changed since the plan was created; re-plan")
+	}
+	if !s.validApproval(ctx, project, plan, "lab_rehearsal") {
+		return &Error{Code: CodeApprovalRequired, Status: 403, Message: "lab rehearsal requires a valid reviewer approval of this plan"}
+	}
+	return nil
+}
+
 func (s *Service) runRehearsal(ctx context.Context, job *domain.Job, req RehearseRequest) (any, error) {
 	project := job.ProjectID
 	var plan domain.RecoveryPlan
 	if err := s.Store.Get(ctx, storage.KPlan, project, req.PlanID, &plan); err != nil {
 		return nil, err
 	}
+	if err := s.rehearsable(ctx, project, plan); err != nil {
+		return nil, err
+	}
 	in, err := s.planInputs(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
-	// Stale-precondition guard: the case must still look like it did at plan time.
+	// Stale-precondition guard: the case must still look like it did at plan time. It fails
+	// closed: a case that cannot be rebuilt cannot be confirmed unchanged.
 	sctx := s.systemCtx(ctx, job)
-	if c, err := s.loadCase(sctx, project, plan.FindingIDs[0], ""); err == nil && hashJSON(c.Views) != plan.PreconditionHash {
+	c, err := s.loadCase(sctx, project, plan.FindingIDs[0], "")
+	if err != nil {
+		return nil, errf(CodeInconclusive, 409, "cannot confirm the plan precondition: %s", AsError(err).Message)
+	}
+	if hashJSON(c.Views) != plan.PreconditionHash {
 		_ = s.Store.Update(ctx, storage.KPlan, project, plan.ID, &plan, func() error { plan.State = "STALE"; return nil })
 		return nil, Conflict("precondition changed since the plan was created; re-plan")
 	}
@@ -386,13 +412,74 @@ func (s *Service) runRehearsal(ctx context.Context, job *domain.Job, req Rehears
 	if err := s.Store.Create(ctx, storage.KTrial, project, trial.ID, trial); err != nil {
 		return nil, err
 	}
-	_ = s.Store.Update(ctx, storage.KPlan, project, plan.ID, &plan, func() error {
+	// Re-check before recording the verdict on the plan: a rejection or expiry during the
+	// lab run keeps the trial on record but must not be overwritten by REHEARSED.
+	var cur domain.RecoveryPlan
+	if err := s.Store.Get(ctx, storage.KPlan, project, plan.ID, &cur); err != nil {
+		return nil, err
+	}
+	if err := s.rehearsable(ctx, project, cur); err != nil {
+		return nil, err
+	}
+	err = s.Store.Update(ctx, storage.KPlan, project, plan.ID, &plan, func() error {
+		if plan.State == "REJECTED" || plan.State == "STALE" {
+			return &Error{Code: CodeApprovalRequired, Status: 403, Message: "the plan was rejected or became stale during the rehearsal"}
+		}
 		plan.Verdict = v.Verdict
 		plan.State = "REHEARSED"
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 	s.audit(ctx, project, "plan.rehearse", plan.ID, map[string]any{"trial": trial.ID, "verdict": v.Verdict, "profile": req.Profile})
 	return map[string]any{"trial_id": trial.ID, "verdict": v.Verdict, "plan_id": plan.ID}, nil
+}
+
+// freshSnapshots makes sure the verification reads the sources' current state. With ingest
+// permission it pulls a fresh read-only snapshot of every source of the plan's case;
+// otherwise it requires that each source was already snapshotted after the plan was created.
+// It returns source → batch used, and whether a re-read happened.
+func (s *Service) freshSnapshots(ctx context.Context, project string, plan domain.RecoveryPlan) (map[string]string, bool, error) {
+	var f domain.FindingRecord
+	if err := s.Store.Get(ctx, storage.KFinding, project, plan.FindingIDs[0], &f); err != nil {
+		return nil, false, err
+	}
+	var rec domain.Reconciliation
+	if err := s.Store.Get(ctx, storage.KReconciliation, project, f.ReconciliationID, &rec); err != nil {
+		return nil, false, err
+	}
+	_, ingestErr := s.authorize(ctx, project, auth.SourceIngest)
+	out := map[string]string{}
+	for _, name := range rec.Sources {
+		src, err := s.sourceByName(ctx, project, name)
+		if err != nil {
+			return nil, false, errf(CodeInconclusive, 409, "source %s of the plan is no longer registered: %s", name, AsError(err).Message)
+		}
+		if ingestErr == nil {
+			r, err := s.ingest(ctx, project, src.ID, 0)
+			if err != nil {
+				return nil, false, errf(CodeInconclusive, 409, "cannot re-read source %s: %s", name, AsError(err).Message)
+			}
+			out[name] = r.Batch.ID
+			continue
+		}
+		var bs []domain.IngestBatch
+		if err := listAll(ctx, s.Store, storage.KBatch, project, map[string]any{"source_id": src.ID}, &bs); err != nil {
+			return nil, false, err
+		}
+		var latest *domain.IngestBatch
+		for i := range bs {
+			if bs[i].CreatedAt.After(plan.CreatedAt) && (latest == nil || bs[i].CreatedAt.After(latest.CreatedAt)) {
+				latest = &bs[i]
+			}
+		}
+		if latest == nil {
+			return nil, false, errf(CodeInconclusive, 409, "source %s has no snapshot newer than the plan; pull fresh snapshots first (requires ingest permission)", name)
+		}
+		out[name] = latest.ID
+	}
+	return out, ingestErr == nil, nil
 }
 
 func nonNilMap(m map[string]int) map[string]int {
@@ -422,8 +509,10 @@ func (s *Service) ListTrials(ctx context.Context, project, planID string) ([]dom
 	return out, listAll(ctx, s.Store, storage.KTrial, project, map[string]any{"plan_id": planID}, &out)
 }
 
-// VerifyCurrentState re-reconciles the plan's targets against the CURRENT ledger (read-only)
-// and reports whether the mismatch still exists, was resolved, or cannot be determined.
+// VerifyCurrentState re-reads the plan's approved sources (read-only snapshot pull), then
+// re-reconciles the plan's targets against that fresh state and reports whether the mismatch
+// still exists, was resolved, or cannot be determined (SF-FR-32). A caller without ingest
+// permission gets an answer only when every source was snapshotted after the plan.
 func (s *Service) VerifyCurrentState(ctx context.Context, project, planID string) (domain.VerificationResult, error) {
 	if _, err := s.authorize(ctx, project, auth.VerifyCurrent); err != nil {
 		return domain.VerificationResult{}, err
@@ -433,6 +522,10 @@ func (s *Service) VerifyCurrentState(ctx context.Context, project, planID string
 		return domain.VerificationResult{}, err
 	}
 	in, err := s.planInputs(ctx, plan)
+	if err != nil {
+		return domain.VerificationResult{}, err
+	}
+	batches, reread, err := s.freshSnapshots(ctx, project, plan)
 	if err != nil {
 		return domain.VerificationResult{}, err
 	}
@@ -466,8 +559,12 @@ func (s *Service) VerifyCurrentState(ctx context.Context, project, planID string
 		}
 	}
 	d, _ := json.Marshal(details)
-	vr := domain.VerificationResult{ID: domain.NewID("ver"), ProjectID: project, PlanID: planID, Status: status, Details: d, SnapshotDigest: hashJSON(c.Views), CreatedAt: s.Now(),
-		Note: "read-only re-reconciliation against the current ledger; no source was modified"}
+	note := "read-only re-read of the plan's approved sources, then re-reconciliation; no source was modified"
+	if !reread {
+		note = "re-reconciliation against snapshots taken after the plan (caller may not ingest); no source was modified"
+	}
+	vr := domain.VerificationResult{ID: domain.NewID("ver"), ProjectID: project, PlanID: planID, Status: status, Details: d, SnapshotDigest: hashJSON(c.Views),
+		SourceBatches: batches, CreatedAt: s.Now(), Note: note}
 	if err := s.Store.Create(ctx, storage.KVerification, project, vr.ID, vr); err != nil {
 		return vr, err
 	}

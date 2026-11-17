@@ -3,8 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 use sf_diff::RuleSpec;
+use sf_diff::dsl::{applicable_authorities, authority_fields};
 use sf_diff::reconcile::{Category, Completeness, EntityView, Finding, ReconcileInput, reconcile};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -94,6 +95,32 @@ fn cat_of(fs: &[Finding], t: &Target) -> Option<Category> {
     fs.iter().find(|f| f.logical_id == t.logical_id && f.rule_id == t.rule_id).map(|f| f.category)
 }
 
+/// Targets whose invariant reads an authority field for which approved, valid authorities
+/// from more than one source apply to the entity's before state.
+fn ambiguous_authorities(input: &VerifyInput) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in &input.targets {
+        let (Some(view), Some(inv)) = (input.before.iter().find(|v| v.logical_id == t.logical_id), input.rules.invariants.iter().find(|i| i.id == t.rule_id)) else { continue };
+        let mut fields = Vec::new();
+        for e in [Some(&inv.statement), inv.precondition.as_ref(), inv.expected_difference.as_ref()].into_iter().flatten() {
+            authority_fields(e, &mut fields);
+        }
+        fields.sort();
+        fields.dedup();
+        let Some(cutoff) = sf_canonical::parse_instant(&input.cutoff) else {
+            out.push(format!("{} {}: cutoff {:?} is not an instant", t.logical_id, t.rule_id, input.cutoff));
+            continue;
+        };
+        for f in fields {
+            let srcs: BTreeSet<&str> = applicable_authorities(&input.rules, &view.entity_type, &f, &view.sources, cutoff).iter().map(|a| a.source.as_str()).collect();
+            if srcs.len() > 1 {
+                out.push(format!("{} {}: authority for {f} from {:?}", t.logical_id, t.rule_id, srcs));
+            }
+        }
+    }
+    out
+}
+
 fn state_eq(a: &[EntityView], b: &[EntityView]) -> bool {
     let key = |v: &[EntityView]| v.iter().map(|e| (e.logical_id.clone(), e.sources.iter().map(|(s, st)| (s.clone(), st.present, st.fields.clone())).collect::<Vec<_>>())).collect::<BTreeMap<_, _>>();
     key(a) == key(b)
@@ -160,11 +187,21 @@ pub fn verify(input: &VerifyInput) -> VerifyOutput {
     );
     let lab = input.mode == "lab" && input.lab_profile.is_some();
     add("actual_lab_adapter", lab, "lab", input.lab_profile.clone().unwrap_or_else(|| "model only".into()));
+    // Authority ambiguity is derived here from the rules and the before state; a caller can
+    // only add to it (authority_ambiguous), never clear it.
+    let ambiguous = ambiguous_authorities(input);
+    let authority_ambiguous = input.authority_ambiguous || !ambiguous.is_empty();
+    add(
+        "authority_unambiguous",
+        !authority_ambiguous,
+        "any",
+        if ambiguous.is_empty() { if input.authority_ambiguous { "flagged ambiguous by the caller".into() } else { "one applicable authority per target field".into() } } else { ambiguous.join("; ") },
+    );
 
     let failed_any = checks.iter().filter(|c| c.required_for == "any" && c.name != "baseline_mismatch_observed").any(|c| !c.passed);
     let verdict = if !input.policy_rejections.is_empty() {
         Verdict::PolicyDenied
-    } else if input.authority_ambiguous {
+    } else if authority_ambiguous {
         Verdict::NeedsReview
     } else if !baseline || input.targets.is_empty() {
         Verdict::Unknown

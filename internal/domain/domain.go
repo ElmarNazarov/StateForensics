@@ -412,8 +412,11 @@ type VerificationResult struct {
 	Status         string          `json:"status"`
 	Details        json.RawMessage `json:"details"`
 	SnapshotDigest string          `json:"snapshot_digest"`
-	CreatedAt      time.Time       `json:"created_at"`
-	Note           string          `json:"note"`
+	// SourceBatches maps each source of the plan to the ingest batch (snapshot) the
+	// verification read: the fresh re-read, or the latest batch taken after the plan.
+	SourceBatches map[string]string `json:"source_batches,omitempty"`
+	CreatedAt     time.Time         `json:"created_at"`
+	Note          string            `json:"note"`
 }
 
 type Bundle struct {
