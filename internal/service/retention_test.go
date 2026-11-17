@@ -1,12 +1,15 @@
 package service_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/service"
+	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
 // TestRetentionPurgeNeverCreatesConfirmedMismatch: once retention removes ledger events of a
@@ -67,5 +70,53 @@ func TestRetentionPurgeNeverCreatesConfirmedMismatch(t *testing.T) {
 	fs, _ := must2(svc.ListFindings(alice, prj.ID, service.FindingFilter{Category: "CONFIRMED_MISMATCH"}))
 	if len(fs) != 0 {
 		t.Fatalf("purged ledger data must not yield CONFIRMED_MISMATCH, got %+v", fs)
+	}
+}
+
+// TestSharedCASObjectSurvivesOtherProjects: CAS objects are content-addressed across all
+// projects, so expiring or deleting one project's artifact must not remove bytes another
+// project (here under legal hold) still references.
+func TestSharedCASObjectSurvivesOtherProjects(t *testing.T) {
+	svc := newSvc(t)
+	alice := as("alice")
+	ctx := context.Background()
+	a := m(svc.CreateProject(alice, service.CreateProject{Name: "a"}))
+	b := m(svc.CreateProject(alice, service.CreateProject{Name: "b"}))
+	var pb domain.Project
+	if err := svc.Store.Update(ctx, storage.KProject, b.ID, b.ID, &pb, func() error { pb.Retention.LegalHold = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	blob := []byte(`{"findings":[]}`)
+	put := func(project, id string, exp time.Time) string {
+		d, err := svc.CAS.Put(ctx, "sanitized", blob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		art := domain.Artifact{ID: id, ProjectID: project, Digest: d, Classification: "sanitized", Kind: "findings", CreatedAt: fixed, ExpiresAt: exp}
+		if err := svc.Store.Create(ctx, storage.KArtifact, project, id, art); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	d := put(a.ID, "art-a", fixed.Add(-time.Hour)) // expired
+	put(b.ID, "art-b", fixed.Add(-time.Hour))      // expired too, but the project is on hold
+	svc.PurgeExpired(ctx)
+	if _, err := svc.CAS.Get(ctx, "sanitized", d); err != nil {
+		t.Fatalf("purge of project A removed bytes held by project B: %v", err)
+	}
+	put(a.ID, "art-a2", fixed.Add(time.Hour))
+	if err := svc.DeleteProject(alice, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CAS.Get(ctx, "sanitized", d); err != nil {
+		t.Fatalf("deleting project A removed bytes held by project B: %v", err)
+	}
+	// Once nobody references the object, retention may reclaim it.
+	if err := svc.Store.Update(ctx, storage.KProject, b.ID, b.ID, &pb, func() error { pb.Retention.LegalHold = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	svc.PurgeExpired(ctx)
+	if _, err := svc.CAS.Get(ctx, "sanitized", d); err == nil {
+		t.Fatal("unreferenced expired object must be deleted")
 	}
 }
