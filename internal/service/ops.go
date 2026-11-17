@@ -158,19 +158,11 @@ func (s *Service) PurgeExpired(ctx context.Context) map[string]int {
 		}
 		var arts []domain.Artifact
 		_ = listAll(ctx, s.Store, storage.KArtifact, pr.ID, nil, &arts)
-		live := map[string]bool{}
-		for _, a := range arts {
-			if !a.ExpiresAt.Before(s.Now()) {
-				live[a.Classification+a.Digest] = true
-			}
-		}
 		for _, a := range arts {
 			if a.ExpiresAt.Before(s.Now()) {
-				if !live[a.Classification+a.Digest] { // content-addressed: keep while referenced
-					_ = s.CAS.Delete(ctx, a.Classification, a.Digest)
-				}
 				if s.Store.Delete(ctx, storage.KArtifact, pr.ID, a.ID) == nil {
 					out["artifacts"]++
+					s.deleteUnreferencedObject(ctx, a.Classification, a.Digest)
 				}
 			}
 		}
@@ -188,6 +180,18 @@ func (s *Service) PurgeExpired(ctx context.Context) map[string]int {
 		}
 	}
 	return out
+}
+
+// deleteUnreferencedObject removes a CAS object only when no artifact record of any project
+// still references it. The CAS is content-addressed across projects, so identical bytes of
+// another project (possibly under legal hold) share the object. Call it after the artifact
+// record that referenced the object has been deleted.
+func (s *Service) deleteUnreferencedObject(ctx context.Context, class, digest string) {
+	var refs []domain.Artifact
+	if err := listAll(ctx, s.Store, storage.KArtifact, "*", map[string]any{"classification": class, "digest": digest}, &refs); err != nil || len(refs) > 0 {
+		return
+	}
+	_ = s.CAS.Delete(ctx, class, digest)
 }
 
 // retentionGapReason marks the gap opened when retention removes ledger events of a source.

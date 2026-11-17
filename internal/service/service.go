@@ -403,15 +403,19 @@ func (s *Service) DeleteProject(ctx context.Context, project string) error {
 		return Denied("project is under legal hold")
 	}
 	var arts []domain.Artifact
-	_, _ = s.Store.List(ctx, storage.KArtifact, project, storage.ListQuery{Limit: 100000}, &arts)
-	for _, a := range arts {
-		_ = s.CAS.Delete(ctx, a.Classification, a.Digest)
+	if err := listAll(ctx, s.Store, storage.KArtifact, project, nil, &arts); err != nil {
+		return err
 	}
 	var ms []domain.Membership
 	_, _ = s.Store.List(ctx, storage.KMembership, project, storage.ListQuery{Limit: 10000}, &ms)
 	s.audit(ctx, project, "project.delete", project, nil)
 	if err := s.Store.DeleteProject(ctx, project); err != nil {
 		return err
+	}
+	// Metadata first, then bytes: CAS objects are shared by content across projects, so an
+	// object is removed only when no other project still references it.
+	for _, a := range arts {
+		s.deleteUnreferencedObject(ctx, a.Classification, a.Digest)
 	}
 	for _, m := range ms {
 		_ = s.indexMember(ctx, m.Subject, project, false)
