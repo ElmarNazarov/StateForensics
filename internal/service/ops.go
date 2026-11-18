@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"regexp"
 	"runtime"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stateforensics/stateforensics/internal/auth"
+	"github.com/stateforensics/stateforensics/internal/cas"
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
@@ -306,11 +309,53 @@ func (s *Service) Backup(ctx context.Context, w io.Writer) error {
 	return s.Store.Backup(ctx, w)
 }
 
+// Restore replaces the metadata store with a backup. The backup must be well-formed and its
+// audit trail an unbroken hash chain. Restore replaces the audit trail too, so the replaced
+// chain is first archived in CAS (restricted) and an ops.restore event, chained after the
+// restored head, records the backup digest, the replaced head and the archive digest.
 func (s *Service) Restore(ctx context.Context, r io.Reader) error {
 	if err := s.requireAdmin(ctx); err != nil {
 		return err
 	}
-	return s.Store.Restore(ctx, r)
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	var current []domain.AuditEvent
+	var after int64
+	for {
+		page, err := s.Store.ListAudit(ctx, "*", after, 1000)
+		if err != nil {
+			return err
+		}
+		current = append(current, page...)
+		if len(page) < 1000 {
+			break
+		}
+		after = page[len(page)-1].Seq
+	}
+	detail := map[string]any{"backup_digest": cas.Digest(b), "backup_bytes": len(b), "replaced_events": len(current)}
+	if n := len(current); n > 0 {
+		var arch bytes.Buffer
+		for _, e := range current {
+			line, _ := json.Marshal(e)
+			arch.Write(line)
+			arch.WriteByte('\n')
+		}
+		d, err := s.CAS.Put(ctx, "restricted", arch.Bytes())
+		if err != nil {
+			return err
+		}
+		detail["replaced_head_seq"], detail["replaced_head_hash"], detail["replaced_audit_archive"] = current[n-1].Seq, current[n-1].Hash, d
+	}
+	if err := s.Store.Restore(ctx, bytes.NewReader(b)); err != nil {
+		if errors.Is(err, storage.ErrInvalidBackup) {
+			return Invalid("%v", err)
+		}
+		return err
+	}
+	s.audit(ctx, storage.GlobalProject, "ops.restore", cas.Digest(b), detail)
+	return nil
 }
 
 // IssueToken lets a principal mint a scoped token for itself (or admin for a service).
