@@ -51,24 +51,38 @@ func Worker(ctx context.Context, svc *service.Service, owner string, concurrency
 // Connector submits an ingest job for every source in the STREAMING state each interval.
 // Idempotency keys are bucketed per interval so restarts do not double-submit.
 func Connector(ctx context.Context, svc *service.Service, interval time.Duration) {
-	every(ctx, interval, func() {
-		var all []domain.Source
-		if _, err := svc.Store.List(ctx, storage.KSource, "*", storage.ListQuery{Limit: 1000}, &all); err != nil {
+	every(ctx, interval, func() { pollStreaming(ctx, svc, interval) })
+}
+
+// pollStreaming submits one ingest job per approved STREAMING source across all projects,
+// paging through the whole source list. It returns the ids of the sources it polled.
+func pollStreaming(ctx context.Context, svc *service.Service, interval time.Duration) []string {
+	var polled []string
+	bucket := time.Now().Unix() / int64(interval.Seconds())
+	q := storage.ListQuery{Where: map[string]any{"state": domain.SrcStreaming, "approved": true}, Limit: 1000}
+	for {
+		var page []domain.Source
+		next, err := svc.Store.List(ctx, storage.KSource, "*", q, &page)
+		if err != nil {
 			slog.Error("list sources", "err", err)
-			return
+			return polled
 		}
-		bucket := time.Now().Unix() / int64(interval.Seconds())
-		for _, src := range all {
-			if src.State != domain.SrcStreaming || !src.Approved {
+		for _, src := range page {
+			if src.State != domain.SrcStreaming || !src.Approved || src.Revoked {
 				continue
 			}
+			polled = append(polled, src.ID)
 			actor := auth.With(ctx, &auth.Principal{Subject: orDefault(src.ApprovedBy, "svc:connector"), Kind: "service"})
 			key := fmt.Sprintf("stream-%s-%d", src.ID, bucket)
 			if _, err := svc.Jobs.Submit(actor, src.ProjectID, "ingest", map[string]any{"source_id": src.ID, "max_pages": 16}, key); err != nil {
 				slog.Warn("stream poll", "source", src.ID, "err", service.AsError(err).Message)
 			}
 		}
-	})
+		if next == "" {
+			return polled
+		}
+		q.After = next
+	}
 }
 
 func orDefault(s, d string) string {
