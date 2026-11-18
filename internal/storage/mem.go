@@ -577,6 +577,8 @@ type backupDoc struct {
 	Events  []domain.LedgerEvent `json:"events"`
 	Audit   []domain.AuditEvent  `json:"audit"`
 	Idem    map[string][2]string `json:"idempotency"`
+	// IdemRows carries idempotency records with scope and key separated (PostgreSQL).
+	IdemRows []idemRow `json:"idempotency_rows,omitempty"`
 }
 
 func (s *FileStore) Backup(_ context.Context, w io.Writer) error {
@@ -595,12 +597,9 @@ func (s *FileStore) Backup(_ context.Context, w io.Writer) error {
 }
 
 func (s *FileStore) Restore(_ context.Context, r io.Reader) error {
-	var d backupDoc
-	if err := json.NewDecoder(r).Decode(&d); err != nil {
+	d, err := decodeBackup(r)
+	if err != nil {
 		return err
-	}
-	if d.Version != 1 {
-		return fmt.Errorf("unsupported backup version %d", d.Version)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -616,8 +615,12 @@ func (s *FileStore) Restore(_ context.Context, r io.Reader) error {
 		s.indexEvent(e)
 	}
 	s.audit = d.Audit
-	if d.Idem != nil {
-		s.idem = d.Idem
+	s.idem = map[string][2]string{}
+	for k, v := range d.Idem {
+		s.idem[k] = v
+	}
+	for _, row := range d.IdemRows {
+		s.idem[row.Scope+"|"+row.Key] = [2]string{row.InputHash, row.JobID}
 	}
 	if s.dir != "" {
 		if err := s.rewriteEvents(); err != nil {

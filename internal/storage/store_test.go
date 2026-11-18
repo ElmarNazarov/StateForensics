@@ -3,7 +3,10 @@ package storage
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,7 +117,13 @@ func storeSuite(t *testing.T, s Store) {
 		t.Fatal("same key different body must conflict")
 	}
 
-	// Backup / restore round trip.
+	// Backup / restore round trip, with more audit events than one ListAudit page.
+	for i := 0; i < 1100; i++ {
+		if _, err := s.AppendAudit(ctx, domain.AuditEvent{ProjectID: "p2", Actor: "u", Action: "bulk"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	auditBefore := allAudit(t, s)
 	var buf bytes.Buffer
 	if err := s.Backup(ctx, &buf); err != nil {
 		t.Fatal(err)
@@ -128,6 +137,50 @@ func storeSuite(t *testing.T, s Store) {
 	}
 	if evs, _ := s.ListEvents(ctx, "p1", EventFilter{}); len(evs) != 2 {
 		t.Fatalf("events after restore: %d", len(evs))
+	}
+	if after := allAudit(t, s); len(after) != len(auditBefore) || after[len(after)-1].Hash != auditBefore[len(auditBefore)-1].Hash {
+		t.Fatalf("restore lost audit events: %d -> %d", len(auditBefore), len(after))
+	}
+	if j, err := s.ClaimIdempotency(ctx, "p1", "k", "h1", "job-z"); err != nil || j != "job-a" {
+		t.Fatalf("restore lost idempotency keys: %q %v", j, err)
+	}
+
+	// Malformed or tampered backups are invalid input and leave the store untouched.
+	var good bytes.Buffer
+	if err := s.Backup(ctx, &good); err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]json.RawMessage
+	_ = json.Unmarshal(good.Bytes(), &doc)
+	var audit []map[string]any
+	_ = json.Unmarshal(doc["audit"], &audit)
+	tampered := append(append([]map[string]any{}, audit[:3]...), audit[4:]...) // drop one entry
+	doc["audit"], _ = json.Marshal(tampered)
+	tb, _ := json.Marshal(doc)
+	for name, in := range map[string]string{"not json": "{", "version": `{"version":7}`, "chain": string(tb)} {
+		if err := s.Restore(ctx, strings.NewReader(in)); !errors.Is(err, ErrInvalidBackup) {
+			t.Fatalf("%s: want ErrInvalidBackup, got %v", name, err)
+		}
+	}
+	if after := allAudit(t, s); len(after) != len(auditBefore) {
+		t.Fatalf("rejected restore changed the audit trail: %d", len(after))
+	}
+}
+
+func allAudit(t *testing.T, s Store) []domain.AuditEvent {
+	t.Helper()
+	var out []domain.AuditEvent
+	var after int64
+	for {
+		page, err := s.ListAudit(context.Background(), "*", after, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, page...)
+		if len(page) < 1000 {
+			return out
+		}
+		after = page[len(page)-1].Seq
 	}
 }
 
