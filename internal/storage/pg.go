@@ -438,16 +438,47 @@ func (s *PGStore) Backup(ctx context.Context, w io.Writer) error {
 		}
 		d.Events = append(d.Events, evs...)
 	}
-	if d.Audit, err = s.ListAudit(ctx, "*", 0, 1000000); err != nil {
+	// ListAudit returns at most 1000 events per call: page through the whole chain.
+	var after int64
+	for {
+		page, err := s.ListAudit(ctx, "*", after, 1000)
+		if err != nil {
+			return err
+		}
+		d.Audit = append(d.Audit, page...)
+		if len(page) < 1000 {
+			break
+		}
+		after = page[len(page)-1].Seq
+	}
+	irows, err := s.pool.Query(ctx, `SELECT scope, key, input_hash, job_id FROM idempotency ORDER BY scope, key`)
+	if err != nil {
+		return err
+	}
+	for irows.Next() {
+		var r idemRow
+		if err := irows.Scan(&r.Scope, &r.Key, &r.InputHash, &r.JobID); err != nil {
+			irows.Close()
+			return err
+		}
+		d.IdemRows = append(d.IdemRows, r)
+	}
+	irows.Close()
+	if err := irows.Err(); err != nil {
 		return err
 	}
 	return json.NewEncoder(w).Encode(d)
 }
 
 func (s *PGStore) Restore(ctx context.Context, r io.Reader) error {
-	var d backupDoc
-	if err := json.NewDecoder(r).Decode(&d); err != nil {
+	d, err := decodeBackup(r)
+	if err != nil {
 		return err
+	}
+	rows := d.IdemRows
+	for k, v := range d.Idem { // FileStore backups keep scope and key joined
+		scope, key := splitIdemKey(k)
+		rows = append(rows, idemRow{Scope: scope, Key: key, InputHash: v[0], JobID: v[1]})
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		for _, t := range []string{"objects", "events", "audit_events", "idempotency", "leases"} {
@@ -473,6 +504,11 @@ func (s *PGStore) Restore(ctx context.Context, r io.Reader) error {
 		for _, a := range d.Audit {
 			b, _ := json.Marshal(a)
 			if _, err := tx.Exec(ctx, `INSERT INTO audit_events(seq, project_id, doc, hash) VALUES ($1,$2,$3,$4)`, a.Seq, a.ProjectID, b, a.Hash); err != nil {
+				return err
+			}
+		}
+		for _, row := range rows {
+			if _, err := tx.Exec(ctx, `INSERT INTO idempotency(scope, key, input_hash, job_id) VALUES ($1,$2,$3,$4) ON CONFLICT (scope, key) DO NOTHING`, row.Scope, row.Key, row.InputHash, row.JobID); err != nil {
 				return err
 			}
 		}
