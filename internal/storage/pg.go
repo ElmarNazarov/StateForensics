@@ -146,32 +146,52 @@ func (s *PGStore) List(ctx context.Context, kind, project string, q ListQuery, o
 	if q.Desc {
 		order, cmp = "DESC", "<"
 	}
+	// A cross-project listing is ordered by (project_id, id) and paged by that composite key
+	// ("project\x00id"), matching FileStore; ids are only unique within a project.
+	orderBy := "id " + order
+	if project == "*" {
+		orderBy = "project_id " + order + ", id " + order
+	}
 	if q.After != "" {
-		args = append(args, q.After)
-		where = append(where, fmt.Sprintf("id %s $%d", cmp, len(args)))
+		if p, id, ok := strings.Cut(q.After, "\x00"); ok && project == "*" {
+			args = append(args, p, id)
+			where = append(where, fmt.Sprintf("(project_id, id) %s ($%d, $%d)", cmp, len(args)-1, len(args)))
+		} else {
+			args = append(args, q.After)
+			where = append(where, fmt.Sprintf("id %s $%d", cmp, len(args)))
+		}
 	}
 	limit := q.Limit
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
 	}
 	args = append(args, limit+1)
-	rows, err := s.pool.Query(ctx, fmt.Sprintf(`SELECT doc FROM objects WHERE %s ORDER BY id %s LIMIT $%d`, strings.Join(where, " AND "), order, len(args)), args...)
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`SELECT project_id, id, doc FROM objects WHERE %s ORDER BY %s LIMIT $%d`, strings.Join(where, " AND "), orderBy, len(args)), args...)
 	if err != nil {
 		return "", err
 	}
 	defer rows.Close()
 	var raws []json.RawMessage
+	var keys []string
 	for rows.Next() {
 		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
+		var pid, id string
+		if err := rows.Scan(&pid, &id, &raw); err != nil {
 			return "", err
 		}
 		raws = append(raws, raw)
+		if project == "*" {
+			id = pid + "\x00" + id
+		}
+		keys = append(keys, id)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
 	}
 	next := ""
 	if len(raws) > limit {
 		raws = raws[:limit]
-		next = idOf(raws[limit-1])
+		next = keys[limit-1]
 	}
 	return next, json.Unmarshal([]byte("["+joinRaw(raws)+"]"), out)
 }

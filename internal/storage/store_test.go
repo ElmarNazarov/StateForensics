@@ -47,6 +47,8 @@ func storeSuite(t *testing.T, s Store) {
 		t.Fatal("update not applied")
 	}
 
+	crossProjectPaging(t, s)
+
 	// Ledger: duplicates, redelivery, conflicts.
 	ev := func(id, off, cd string) domain.LedgerEvent {
 		return domain.LedgerEvent{Source: "wms", Partition: "p0", Offset: off, EventID: id, ContentDigest: cd, Digest: "d" + off, EntityType: "r", ObservedTime: "2026-12-20T00:00:00Z", Event: []byte(`{}`)}
@@ -166,4 +168,45 @@ func TestPGStoreContract(t *testing.T) {
 	defer s.Close()
 	_ = s.Restore(context.Background(), bytes.NewBufferString(`{"version":1}`))
 	storeSuite(t, s)
+}
+
+// listEverything pages through a cross-project listing the way listAll does.
+func listEverything(t *testing.T, s Store, kind string, desc bool) []string {
+	t.Helper()
+	type obj struct {
+		ID string `json:"id"`
+	}
+	var ids []string
+	after := ""
+	for i := 0; i < 100; i++ {
+		var page []obj
+		next, err := s.List(context.Background(), kind, "*", ListQuery{After: after, Limit: 1, Desc: desc}, &page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range page {
+			ids = append(ids, o.ID)
+		}
+		if next == "" {
+			return ids
+		}
+		after = next
+	}
+	t.Fatal("pagination did not terminate")
+	return nil
+}
+
+// crossProjectPaging: a "*" listing (schedules, retention, connector polling) must visit
+// every object even when a later project's id sorts below the page cursor.
+func crossProjectPaging(t *testing.T, s Store) {
+	t.Helper()
+	ctx := context.Background()
+	for _, o := range [][2]string{{"p1", "b"}, {"p1", "c"}, {"p2", "a"}, {"p2", "d"}} {
+		_ = s.Put(ctx, KSchedule, o[0], o[1], map[string]string{"id": o[1]})
+	}
+	for _, desc := range []bool{false, true} {
+		if got := listEverything(t, s, KSchedule, desc); len(got) != 4 {
+			t.Fatalf("desc=%v: cross-project pagination skipped objects: %v", desc, got)
+		}
+	}
 }
