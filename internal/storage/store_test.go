@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -195,10 +196,12 @@ func TestFileStorePersistsAcrossRestart(t *testing.T) {
 	ctx := context.Background()
 	_ = s.Put(ctx, KProject, "p", "p", map[string]string{"id": "p"})
 	_, _ = s.AppendEvents(ctx, "p", []domain.LedgerEvent{{Source: "a", Partition: "0", Offset: "1", EventID: "e", ContentDigest: "c", Event: []byte(`{}`)}})
+	_ = s.Close()
 	s2, err := NewFileStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s2.Close()
 	var m map[string]string
 	if err := s2.Get(ctx, KProject, "p", "p", &m); err != nil {
 		t.Fatal(err)
@@ -206,6 +209,77 @@ func TestFileStorePersistsAcrossRestart(t *testing.T) {
 	r, _ := s2.AppendEvents(ctx, "p", []domain.LedgerEvent{{Source: "a", Partition: "0", Offset: "1", EventID: "e", ContentDigest: "c", Event: []byte(`{}`)}})
 	if r.Duplicates != 1 {
 		t.Fatal("restart must not re-accept an already durable event")
+	}
+}
+
+// TestFileStoreDirectoryIsExclusive: two processes on one data directory would each rewrite
+// objects.json from a stale snapshot (losing approvals) and reuse event/audit seq numbers,
+// so a second open fails fast until the first store is closed.
+func TestFileStoreDirectoryIsExclusive(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFileStore(dir); !errors.Is(err, ErrStoreLocked) {
+		t.Fatalf("second open of a locked data directory: want ErrStoreLocked, got %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("open after close: %v", err)
+	}
+	_ = s2.Close()
+}
+
+// TestFileStoreToleratesTornTail: a crash during an append leaves a partial last JSONL line;
+// the store must still open, keep every complete record and drop only the torn one.
+func TestFileStoreToleratesTornTail(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := NewFileStore(dir)
+	ctx := context.Background()
+	_, _ = s.AppendEvents(ctx, "p", []domain.LedgerEvent{{Source: "a", Partition: "0", Offset: "1", EventID: "e1", ContentDigest: "c", Event: []byte(`{}`)}})
+	_, _ = s.AppendAudit(ctx, domain.AuditEvent{ProjectID: "p", Actor: "u", Action: "x"})
+	_ = s.Close()
+	for _, f := range []string{"events.jsonl", "audit.jsonl"} {
+		fh, err := os.OpenFile(filepath.Join(dir, f), os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fh.WriteString(`{"seq":2,"project_id":"p","sour`)
+		_ = fh.Close()
+	}
+	s2, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("torn tail must not make the store unloadable: %v", err)
+	}
+	if evs, _ := s2.ListEvents(ctx, "p", EventFilter{}); len(evs) != 1 {
+		t.Fatalf("events after torn tail: %d", len(evs))
+	}
+	if a, _ := s2.ListAudit(ctx, "*", 0, 0); len(a) != 1 {
+		t.Fatalf("audit after torn tail: %d", len(a))
+	}
+	// New appends land on a clean line.
+	r, _ := s2.AppendEvents(ctx, "p", []domain.LedgerEvent{{Source: "a", Partition: "0", Offset: "2", EventID: "e2", ContentDigest: "c2", Event: []byte(`{}`)}})
+	if len(r.Inserted) != 1 {
+		t.Fatal("append after recovery")
+	}
+	_ = s2.Close()
+	s3, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("reopen after recovery: %v", err)
+	}
+	if evs, _ := s3.ListEvents(ctx, "p", EventFilter{}); len(evs) != 2 {
+		t.Fatalf("events after recovery and append: %d", len(evs))
+	}
+	_ = s3.Close()
+
+	// Corruption that is not a torn final line is still an error.
+	_ = os.WriteFile(filepath.Join(dir, "audit.jsonl"), []byte("garbage\n{\"seq\":1}\n"), 0o600)
+	if _, err := NewFileStore(dir); err == nil {
+		t.Fatal("corruption before the last line must be reported")
 	}
 }
 
