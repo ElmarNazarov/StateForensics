@@ -283,18 +283,25 @@ func (s *FileStore) List(_ context.Context, kind, project string, q ListQuery, o
 		limit = 1000
 	}
 	var raws []json.RawMessage
-	next := ""
+	next, last := "", ""
 	for _, pid := range ids {
 		parts := strings.SplitN(pid, "\x00", 2)
 		id := parts[1]
-		if q.After != "" && ((!q.Desc && id <= q.After) || (q.Desc && id >= q.After)) {
+		// A cross-project listing is ordered by project then id, so its cursor is the
+		// composite key; comparing the bare id would skip later projects' smaller ids.
+		cur := id
+		if project == "*" {
+			cur = pid
+		}
+		if q.After != "" && ((!q.Desc && cur <= q.After) || (q.Desc && cur >= q.After)) {
 			continue
 		}
 		if len(raws) == limit {
-			next = idOf(raws[len(raws)-1])
+			next = last
 			break
 		}
 		raws = append(raws, s.objects[objKey{kind, parts[0], id}])
+		last = cur
 	}
 	s.mu.RUnlock()
 	arr := "[" + joinRaw(raws) + "]"
@@ -302,14 +309,6 @@ func (s *FileStore) List(_ context.Context, kind, project string, q ListQuery, o
 		return "", err
 	}
 	return next, nil
-}
-
-func idOf(raw json.RawMessage) string {
-	var m struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(raw, &m)
-	return m.ID
 }
 
 func joinRaw(r []json.RawMessage) string {
