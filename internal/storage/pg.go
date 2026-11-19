@@ -146,32 +146,52 @@ func (s *PGStore) List(ctx context.Context, kind, project string, q ListQuery, o
 	if q.Desc {
 		order, cmp = "DESC", "<"
 	}
+	// A cross-project listing is ordered by (project_id, id) and paged by that composite key
+	// ("project\x00id"), matching FileStore; ids are only unique within a project.
+	orderBy := "id " + order
+	if project == "*" {
+		orderBy = "project_id " + order + ", id " + order
+	}
 	if q.After != "" {
-		args = append(args, q.After)
-		where = append(where, fmt.Sprintf("id %s $%d", cmp, len(args)))
+		if p, id, ok := strings.Cut(q.After, "\x00"); ok && project == "*" {
+			args = append(args, p, id)
+			where = append(where, fmt.Sprintf("(project_id, id) %s ($%d, $%d)", cmp, len(args)-1, len(args)))
+		} else {
+			args = append(args, q.After)
+			where = append(where, fmt.Sprintf("id %s $%d", cmp, len(args)))
+		}
 	}
 	limit := q.Limit
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
 	}
 	args = append(args, limit+1)
-	rows, err := s.pool.Query(ctx, fmt.Sprintf(`SELECT doc FROM objects WHERE %s ORDER BY id %s LIMIT $%d`, strings.Join(where, " AND "), order, len(args)), args...)
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`SELECT project_id, id, doc FROM objects WHERE %s ORDER BY %s LIMIT $%d`, strings.Join(where, " AND "), orderBy, len(args)), args...)
 	if err != nil {
 		return "", err
 	}
 	defer rows.Close()
 	var raws []json.RawMessage
+	var keys []string
 	for rows.Next() {
 		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
+		var pid, id string
+		if err := rows.Scan(&pid, &id, &raw); err != nil {
 			return "", err
 		}
 		raws = append(raws, raw)
+		if project == "*" {
+			id = pid + "\x00" + id
+		}
+		keys = append(keys, id)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
 	}
 	next := ""
 	if len(raws) > limit {
 		raws = raws[:limit]
-		next = idOf(raws[limit-1])
+		next = keys[limit-1]
 	}
 	return next, json.Unmarshal([]byte("["+joinRaw(raws)+"]"), out)
 }
@@ -418,16 +438,47 @@ func (s *PGStore) Backup(ctx context.Context, w io.Writer) error {
 		}
 		d.Events = append(d.Events, evs...)
 	}
-	if d.Audit, err = s.ListAudit(ctx, "*", 0, 1000000); err != nil {
+	// ListAudit returns at most 1000 events per call: page through the whole chain.
+	var after int64
+	for {
+		page, err := s.ListAudit(ctx, "*", after, 1000)
+		if err != nil {
+			return err
+		}
+		d.Audit = append(d.Audit, page...)
+		if len(page) < 1000 {
+			break
+		}
+		after = page[len(page)-1].Seq
+	}
+	irows, err := s.pool.Query(ctx, `SELECT scope, key, input_hash, job_id FROM idempotency ORDER BY scope, key`)
+	if err != nil {
+		return err
+	}
+	for irows.Next() {
+		var r idemRow
+		if err := irows.Scan(&r.Scope, &r.Key, &r.InputHash, &r.JobID); err != nil {
+			irows.Close()
+			return err
+		}
+		d.IdemRows = append(d.IdemRows, r)
+	}
+	irows.Close()
+	if err := irows.Err(); err != nil {
 		return err
 	}
 	return json.NewEncoder(w).Encode(d)
 }
 
 func (s *PGStore) Restore(ctx context.Context, r io.Reader) error {
-	var d backupDoc
-	if err := json.NewDecoder(r).Decode(&d); err != nil {
+	d, err := decodeBackup(r)
+	if err != nil {
 		return err
+	}
+	rows := d.IdemRows
+	for k, v := range d.Idem { // FileStore backups keep scope and key joined
+		scope, key := splitIdemKey(k)
+		rows = append(rows, idemRow{Scope: scope, Key: key, InputHash: v[0], JobID: v[1]})
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		for _, t := range []string{"objects", "events", "audit_events", "idempotency", "leases"} {
@@ -453,6 +504,11 @@ func (s *PGStore) Restore(ctx context.Context, r io.Reader) error {
 		for _, a := range d.Audit {
 			b, _ := json.Marshal(a)
 			if _, err := tx.Exec(ctx, `INSERT INTO audit_events(seq, project_id, doc, hash) VALUES ($1,$2,$3,$4)`, a.Seq, a.ProjectID, b, a.Hash); err != nil {
+				return err
+			}
+		}
+		for _, row := range rows {
+			if _, err := tx.Exec(ctx, `INSERT INTO idempotency(scope, key, input_hash, job_id) VALUES ($1,$2,$3,$4) ON CONFLICT (scope, key) DO NOTHING`, row.Scope, row.Key, row.InputHash, row.JobID); err != nil {
 				return err
 			}
 		}

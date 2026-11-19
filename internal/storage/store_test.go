@@ -3,7 +3,11 @@ package storage
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +50,8 @@ func storeSuite(t *testing.T, s Store) {
 	if got.State != "DONE" {
 		t.Fatal("update not applied")
 	}
+
+	crossProjectPaging(t, s)
 
 	// Ledger: duplicates, redelivery, conflicts.
 	ev := func(id, off, cd string) domain.LedgerEvent {
@@ -112,7 +118,13 @@ func storeSuite(t *testing.T, s Store) {
 		t.Fatal("same key different body must conflict")
 	}
 
-	// Backup / restore round trip.
+	// Backup / restore round trip, with more audit events than one ListAudit page.
+	for i := 0; i < 1100; i++ {
+		if _, err := s.AppendAudit(ctx, domain.AuditEvent{ProjectID: "p2", Actor: "u", Action: "bulk"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	auditBefore := allAudit(t, s)
 	var buf bytes.Buffer
 	if err := s.Backup(ctx, &buf); err != nil {
 		t.Fatal(err)
@@ -127,6 +139,50 @@ func storeSuite(t *testing.T, s Store) {
 	if evs, _ := s.ListEvents(ctx, "p1", EventFilter{}); len(evs) != 2 {
 		t.Fatalf("events after restore: %d", len(evs))
 	}
+	if after := allAudit(t, s); len(after) != len(auditBefore) || after[len(after)-1].Hash != auditBefore[len(auditBefore)-1].Hash {
+		t.Fatalf("restore lost audit events: %d -> %d", len(auditBefore), len(after))
+	}
+	if j, err := s.ClaimIdempotency(ctx, "p1", "k", "h1", "job-z"); err != nil || j != "job-a" {
+		t.Fatalf("restore lost idempotency keys: %q %v", j, err)
+	}
+
+	// Malformed or tampered backups are invalid input and leave the store untouched.
+	var good bytes.Buffer
+	if err := s.Backup(ctx, &good); err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]json.RawMessage
+	_ = json.Unmarshal(good.Bytes(), &doc)
+	var audit []map[string]any
+	_ = json.Unmarshal(doc["audit"], &audit)
+	tampered := append(append([]map[string]any{}, audit[:3]...), audit[4:]...) // drop one entry
+	doc["audit"], _ = json.Marshal(tampered)
+	tb, _ := json.Marshal(doc)
+	for name, in := range map[string]string{"not json": "{", "version": `{"version":7}`, "chain": string(tb)} {
+		if err := s.Restore(ctx, strings.NewReader(in)); !errors.Is(err, ErrInvalidBackup) {
+			t.Fatalf("%s: want ErrInvalidBackup, got %v", name, err)
+		}
+	}
+	if after := allAudit(t, s); len(after) != len(auditBefore) {
+		t.Fatalf("rejected restore changed the audit trail: %d", len(after))
+	}
+}
+
+func allAudit(t *testing.T, s Store) []domain.AuditEvent {
+	t.Helper()
+	var out []domain.AuditEvent
+	var after int64
+	for {
+		page, err := s.ListAudit(context.Background(), "*", after, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, page...)
+		if len(page) < 1000 {
+			return out
+		}
+		after = page[len(page)-1].Seq
+	}
 }
 
 func TestFileStoreContract(t *testing.T) {
@@ -140,10 +196,12 @@ func TestFileStorePersistsAcrossRestart(t *testing.T) {
 	ctx := context.Background()
 	_ = s.Put(ctx, KProject, "p", "p", map[string]string{"id": "p"})
 	_, _ = s.AppendEvents(ctx, "p", []domain.LedgerEvent{{Source: "a", Partition: "0", Offset: "1", EventID: "e", ContentDigest: "c", Event: []byte(`{}`)}})
+	_ = s.Close()
 	s2, err := NewFileStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s2.Close()
 	var m map[string]string
 	if err := s2.Get(ctx, KProject, "p", "p", &m); err != nil {
 		t.Fatal(err)
@@ -151,6 +209,77 @@ func TestFileStorePersistsAcrossRestart(t *testing.T) {
 	r, _ := s2.AppendEvents(ctx, "p", []domain.LedgerEvent{{Source: "a", Partition: "0", Offset: "1", EventID: "e", ContentDigest: "c", Event: []byte(`{}`)}})
 	if r.Duplicates != 1 {
 		t.Fatal("restart must not re-accept an already durable event")
+	}
+}
+
+// TestFileStoreDirectoryIsExclusive: two processes on one data directory would each rewrite
+// objects.json from a stale snapshot (losing approvals) and reuse event/audit seq numbers,
+// so a second open fails fast until the first store is closed.
+func TestFileStoreDirectoryIsExclusive(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFileStore(dir); !errors.Is(err, ErrStoreLocked) {
+		t.Fatalf("second open of a locked data directory: want ErrStoreLocked, got %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("open after close: %v", err)
+	}
+	_ = s2.Close()
+}
+
+// TestFileStoreToleratesTornTail: a crash during an append leaves a partial last JSONL line;
+// the store must still open, keep every complete record and drop only the torn one.
+func TestFileStoreToleratesTornTail(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := NewFileStore(dir)
+	ctx := context.Background()
+	_, _ = s.AppendEvents(ctx, "p", []domain.LedgerEvent{{Source: "a", Partition: "0", Offset: "1", EventID: "e1", ContentDigest: "c", Event: []byte(`{}`)}})
+	_, _ = s.AppendAudit(ctx, domain.AuditEvent{ProjectID: "p", Actor: "u", Action: "x"})
+	_ = s.Close()
+	for _, f := range []string{"events.jsonl", "audit.jsonl"} {
+		fh, err := os.OpenFile(filepath.Join(dir, f), os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fh.WriteString(`{"seq":2,"project_id":"p","sour`)
+		_ = fh.Close()
+	}
+	s2, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("torn tail must not make the store unloadable: %v", err)
+	}
+	if evs, _ := s2.ListEvents(ctx, "p", EventFilter{}); len(evs) != 1 {
+		t.Fatalf("events after torn tail: %d", len(evs))
+	}
+	if a, _ := s2.ListAudit(ctx, "*", 0, 0); len(a) != 1 {
+		t.Fatalf("audit after torn tail: %d", len(a))
+	}
+	// New appends land on a clean line.
+	r, _ := s2.AppendEvents(ctx, "p", []domain.LedgerEvent{{Source: "a", Partition: "0", Offset: "2", EventID: "e2", ContentDigest: "c2", Event: []byte(`{}`)}})
+	if len(r.Inserted) != 1 {
+		t.Fatal("append after recovery")
+	}
+	_ = s2.Close()
+	s3, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("reopen after recovery: %v", err)
+	}
+	if evs, _ := s3.ListEvents(ctx, "p", EventFilter{}); len(evs) != 2 {
+		t.Fatalf("events after recovery and append: %d", len(evs))
+	}
+	_ = s3.Close()
+
+	// Corruption that is not a torn final line is still an error.
+	_ = os.WriteFile(filepath.Join(dir, "audit.jsonl"), []byte("garbage\n{\"seq\":1}\n"), 0o600)
+	if _, err := NewFileStore(dir); err == nil {
+		t.Fatal("corruption before the last line must be reported")
 	}
 }
 
@@ -166,4 +295,45 @@ func TestPGStoreContract(t *testing.T) {
 	defer s.Close()
 	_ = s.Restore(context.Background(), bytes.NewBufferString(`{"version":1}`))
 	storeSuite(t, s)
+}
+
+// listEverything pages through a cross-project listing the way listAll does.
+func listEverything(t *testing.T, s Store, kind string, desc bool) []string {
+	t.Helper()
+	type obj struct {
+		ID string `json:"id"`
+	}
+	var ids []string
+	after := ""
+	for i := 0; i < 100; i++ {
+		var page []obj
+		next, err := s.List(context.Background(), kind, "*", ListQuery{After: after, Limit: 1, Desc: desc}, &page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range page {
+			ids = append(ids, o.ID)
+		}
+		if next == "" {
+			return ids
+		}
+		after = next
+	}
+	t.Fatal("pagination did not terminate")
+	return nil
+}
+
+// crossProjectPaging: a "*" listing (schedules, retention, connector polling) must visit
+// every object even when a later project's id sorts below the page cursor.
+func crossProjectPaging(t *testing.T, s Store) {
+	t.Helper()
+	ctx := context.Background()
+	for _, o := range [][2]string{{"p1", "b"}, {"p1", "c"}, {"p2", "a"}, {"p2", "d"}} {
+		_ = s.Put(ctx, KSchedule, o[0], o[1], map[string]string{"id": o[1]})
+	}
+	for _, desc := range []bool{false, true} {
+		if got := listEverything(t, s, KSchedule, desc); len(got) != 4 {
+			t.Fatalf("desc=%v: cross-project pagination skipped objects: %v", desc, got)
+		}
+	}
 }

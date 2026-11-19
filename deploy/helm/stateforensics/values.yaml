@@ -8,8 +8,9 @@ image:
 # SF_S3_SECRET_KEY.
 existingSecret: stateforensics
 
-# Several pods share content-addressed artifacts, so use S3-compatible storage
-# (or a ReadWriteMany volume via persistence.existingClaim).
+# API pods and workers all run jobs and read each other's content-addressed artifacts, so
+# they need shared storage: S3-compatible storage, or a ReadWriteMany volume via
+# persistence.existingClaim (mounted at /data in every pod). Rendering fails without one.
 s3:
   enabled: false
   endpoint: ""
@@ -21,9 +22,18 @@ persistence:
 imports:
   existingClaim: ""
 
+# Every pod must sign evidence bundles with the same Ed25519 key. Without a shared /data
+# volume, name a Secret holding SF_BUNDLE_SIGNING_KEY and SF_BUNDLE_PUBLIC_KEY (from
+# `sf-engine keygen`); rendering fails if neither is set.
+bundleSigning:
+  existingSecret: ""
+
 api:
   replicas: 2
-  bootstrapAdmin: ""        # subject for a one-time admin token file (first install only)
+  # Subject for a one-time admin token. It is issued once per installation (recorded in the
+  # database) and written to /data/bootstrap-admin.token of the API pod that issued it; with
+  # no persistence.existingClaim that file is lost when that pod restarts.
+  bootstrapAdmin: ""
   oidc:
     issuer: ""
     clientId: ""

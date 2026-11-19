@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/stateforensics/stateforensics/internal/domain"
@@ -18,6 +20,8 @@ import (
 var (
 	ErrNotFound = errors.New("not found")
 	ErrConflict = errors.New("conflict")
+	// ErrInvalidBackup wraps every reason a backup document is rejected before restore.
+	ErrInvalidBackup = errors.New("invalid backup")
 )
 
 // Object kinds.
@@ -48,6 +52,7 @@ const (
 	KWebhookNonce   = "webhook_nonce"
 	// KSnapshotMembers holds, per snapshot source, the entity keys of its latest complete snapshot.
 	KSnapshotMembers = "snapshot_members"
+	KBootstrap       = "bootstrap" // one-time installation markers (global project)
 )
 
 // GlobalProject is the pseudo project for global objects (tokens, plugins).
@@ -116,4 +121,43 @@ func AuditHash(prev string, e domain.AuditEvent) string {
 	b, _ := json.Marshal(e)
 	h := sha256.Sum256(append([]byte(prev), b...))
 	return hex.EncodeToString(h[:])
+}
+
+// decodeBackup parses and validates a backup document before anything is replaced: the
+// version must be supported and the audit events must form an unbroken hash chain (strictly
+// increasing seq, each prev_hash equal to the previous hash), so a backup with removed or
+// reordered audit entries is refused.
+func decodeBackup(r io.Reader) (backupDoc, error) {
+	var d backupDoc
+	if err := json.NewDecoder(r).Decode(&d); err != nil {
+		return d, fmt.Errorf("%w: %v", ErrInvalidBackup, err)
+	}
+	if d.Version != 1 {
+		return d, fmt.Errorf("%w: unsupported backup version %d", ErrInvalidBackup, d.Version)
+	}
+	for i := 1; i < len(d.Audit); i++ {
+		prev, cur := d.Audit[i-1], d.Audit[i]
+		if cur.Seq <= prev.Seq || cur.PrevHash != prev.Hash {
+			return d, fmt.Errorf("%w: audit hash chain broken at seq %d", ErrInvalidBackup, cur.Seq)
+		}
+	}
+	return d, nil
+}
+
+// idemRow is one idempotency record with scope and key kept apart (PostgreSQL backups).
+type idemRow struct {
+	Scope     string `json:"scope"`
+	Key       string `json:"key"`
+	InputHash string `json:"input_hash"`
+	JobID     string `json:"job_id"`
+}
+
+// splitIdemKey splits a FileStore idempotency key "project|kind|actor|key" into the scope
+// used by the job service (project|kind|actor) and the client key.
+func splitIdemKey(k string) (scope, key string) {
+	parts := strings.SplitN(k, "|", 4)
+	if len(parts) < 4 {
+		return k, ""
+	}
+	return strings.Join(parts[:3], "|"), parts[3]
 }

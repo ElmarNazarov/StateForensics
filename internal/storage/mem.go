@@ -33,6 +33,7 @@ type FileStore struct {
 	audit    []domain.AuditEvent
 	leases   map[string]lease
 	idem     map[string][2]string
+	lock     *os.File // exclusive inter-process lock on dir (nil in memory mode)
 }
 
 type lease struct {
@@ -48,7 +49,16 @@ func NewFileStore(dir string) (*FileStore, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	// The store keeps its state in memory and rewrites objects.json from that snapshot, so
+	// a second process on the same directory would silently overwrite this one's writes and
+	// reuse ledger/audit sequence numbers. Hold an exclusive OS lock for the store's life.
+	l, err := lockDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	s.lock = l
 	if err := s.load(); err != nil {
+		_ = s.Close()
 		return nil, err
 	}
 	return s, nil
@@ -106,6 +116,9 @@ func (s *FileStore) load() error {
 	})
 }
 
+// readJSONL calls fn for every record. A final line without a terminating newline is a write
+// torn by a crash: if it does not parse it is dropped and the file is truncated to the last
+// complete record. Any other unparsable line is corruption and is reported.
 func readJSONL(path string, fn func([]byte) error) error {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
@@ -114,18 +127,30 @@ func readJSONL(path string, fn func([]byte) error) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 64<<20)
-	for sc.Scan() {
-		if len(strings.TrimSpace(sc.Text())) == 0 {
-			continue
+	r := bufio.NewReaderSize(f, 1<<20)
+	var off int64
+	for {
+		line, rerr := r.ReadBytes('\n')
+		if rerr != nil && rerr != io.EOF {
+			f.Close()
+			return rerr
 		}
-		if err := fn(sc.Bytes()); err != nil {
-			return err
+		torn := rerr == io.EOF
+		if len(strings.TrimSpace(string(line))) > 0 {
+			if err := fn(line); err != nil {
+				if !torn {
+					f.Close()
+					return fmt.Errorf("%s: record at byte %d: %w", filepath.Base(path), off, err)
+				}
+				f.Close()
+				return os.Truncate(path, off)
+			}
+		}
+		off += int64(len(line))
+		if torn {
+			return f.Close()
 		}
 	}
-	return sc.Err()
 }
 
 func (s *FileStore) indexEvent(e domain.LedgerEvent) {
@@ -158,19 +183,47 @@ func (s *FileStore) persist() error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(s.dir, "objects.json.tmp")
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	return replaceFile(filepath.Join(s.dir, "objects.json"), func(f *os.File) error {
+		_, err := f.Write(b)
 		return err
-	}
-	return os.Rename(tmp, filepath.Join(s.dir, "objects.json"))
+	})
 }
 
-func appendJSONL(path string, items ...any) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+// replaceFile atomically replaces path: write to a temp file, fsync it, rename it over path
+// and fsync the directory, so a crash leaves either the old or the new complete file.
+func replaceFile(path string, write func(*os.File) error) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	if err := write(f); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	syncDir(filepath.Dir(path))
+	return nil
+}
+
+// syncDir makes a rename durable. Not supported on every platform (Windows), so best effort.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+}
+
+func writeJSONL(f *os.File, items ...any) error {
 	w := bufio.NewWriter(f)
 	for _, it := range items {
 		b, err := json.Marshal(it)
@@ -180,10 +233,30 @@ func appendJSONL(path string, items ...any) error {
 		w.Write(b)
 		w.WriteByte('\n')
 	}
-	if err := w.Flush(); err != nil {
+	return w.Flush()
+}
+
+// appendJSONL appends records and fsyncs. On failure the file is cut back to its previous
+// length so a partial record never sits in front of later appends.
+func appendJSONL(path string, items ...any) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
 		return err
 	}
-	return f.Sync()
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if err := writeJSONL(f, items...); err != nil {
+		_ = f.Truncate(st.Size())
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Truncate(st.Size())
+		return err
+	}
+	return nil
 }
 
 func (s *FileStore) Create(_ context.Context, kind, project, id string, v any) error {
@@ -283,18 +356,25 @@ func (s *FileStore) List(_ context.Context, kind, project string, q ListQuery, o
 		limit = 1000
 	}
 	var raws []json.RawMessage
-	next := ""
+	next, last := "", ""
 	for _, pid := range ids {
 		parts := strings.SplitN(pid, "\x00", 2)
 		id := parts[1]
-		if q.After != "" && ((!q.Desc && id <= q.After) || (q.Desc && id >= q.After)) {
+		// A cross-project listing is ordered by project then id, so its cursor is the
+		// composite key; comparing the bare id would skip later projects' smaller ids.
+		cur := id
+		if project == "*" {
+			cur = pid
+		}
+		if q.After != "" && ((!q.Desc && cur <= q.After) || (q.Desc && cur >= q.After)) {
 			continue
 		}
 		if len(raws) == limit {
-			next = idOf(raws[len(raws)-1])
+			next = last
 			break
 		}
 		raws = append(raws, s.objects[objKey{kind, parts[0], id}])
+		last = cur
 	}
 	s.mu.RUnlock()
 	arr := "[" + joinRaw(raws) + "]"
@@ -302,14 +382,6 @@ func (s *FileStore) List(_ context.Context, kind, project string, q ListQuery, o
 		return "", err
 	}
 	return next, nil
-}
-
-func idOf(raw json.RawMessage) string {
-	var m struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(raw, &m)
-	return m.ID
 }
 
 func joinRaw(r []json.RawMessage) string {
@@ -360,18 +432,13 @@ func (s *FileStore) rewriteEvents() error {
 	if s.dir == "" {
 		return nil
 	}
-	tmp := filepath.Join(s.dir, "events.jsonl.tmp")
-	_ = os.Remove(tmp)
 	var all []any
 	for _, evs := range s.events {
 		for _, e := range evs {
 			all = append(all, e)
 		}
 	}
-	if err := appendJSONL(tmp, all...); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(s.dir, "events.jsonl"))
+	return replaceFile(filepath.Join(s.dir, "events.jsonl"), func(f *os.File) error { return writeJSONL(f, all...) })
 }
 
 func (s *FileStore) AppendEvents(_ context.Context, project string, evs []domain.LedgerEvent) (LedgerResult, error) {
@@ -578,6 +645,8 @@ type backupDoc struct {
 	Events  []domain.LedgerEvent `json:"events"`
 	Audit   []domain.AuditEvent  `json:"audit"`
 	Idem    map[string][2]string `json:"idempotency"`
+	// IdemRows carries idempotency records with scope and key separated (PostgreSQL).
+	IdemRows []idemRow `json:"idempotency_rows,omitempty"`
 }
 
 func (s *FileStore) Backup(_ context.Context, w io.Writer) error {
@@ -596,12 +665,9 @@ func (s *FileStore) Backup(_ context.Context, w io.Writer) error {
 }
 
 func (s *FileStore) Restore(_ context.Context, r io.Reader) error {
-	var d backupDoc
-	if err := json.NewDecoder(r).Decode(&d); err != nil {
+	d, err := decodeBackup(r)
+	if err != nil {
 		return err
-	}
-	if d.Version != 1 {
-		return fmt.Errorf("unsupported backup version %d", d.Version)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -617,29 +683,41 @@ func (s *FileStore) Restore(_ context.Context, r io.Reader) error {
 		s.indexEvent(e)
 	}
 	s.audit = d.Audit
-	if d.Idem != nil {
-		s.idem = d.Idem
+	s.idem = map[string][2]string{}
+	for k, v := range d.Idem {
+		s.idem[k] = v
+	}
+	for _, row := range d.IdemRows {
+		s.idem[row.Scope+"|"+row.Key] = [2]string{row.InputHash, row.JobID}
 	}
 	if s.dir != "" {
 		if err := s.rewriteEvents(); err != nil {
 			return err
 		}
-		_ = os.Remove(filepath.Join(s.dir, "audit.jsonl"))
 		items := make([]any, len(s.audit))
 		for i, a := range s.audit {
 			items[i] = a
 		}
-		if len(items) > 0 {
-			if err := appendJSONL(filepath.Join(s.dir, "audit.jsonl"), items...); err != nil {
-				return err
-			}
+		if err := replaceFile(filepath.Join(s.dir, "audit.jsonl"), func(f *os.File) error { return writeJSONL(f, items...) }); err != nil {
+			return err
 		}
 	}
 	return s.persist()
 }
 
 func (s *FileStore) Ping(context.Context) error { return nil }
-func (s *FileStore) Close() error               { return nil }
+
+// Close releases the data directory lock. The store must not be used afterwards.
+func (s *FileStore) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lock == nil {
+		return nil
+	}
+	err := unlockDir(s.lock)
+	s.lock = nil
+	return err
+}
 
 // ensure slice pointer for List
 var _ = reflect.TypeOf

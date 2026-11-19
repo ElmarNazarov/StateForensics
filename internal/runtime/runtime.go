@@ -202,7 +202,10 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 	eng := engine.New()
 	eng.Bin = EngineBin()
 	cfg := service.Config{DataDir: o.DataDir, ImportRoot: o.ImportRoot, AllowSelfApproval: (o.Local && o.DatabaseURL == "") || os.Getenv("SF_ALLOW_SELF_APPROVAL") == "true",
-		LabProfile: env("SF_LAB_PROFILE", lab.Profile)}
+		LabProfile: env("SF_LAB_PROFILE", lab.Profile),
+		// Shared bundle signing key (with SF_BUNDLE_PUBLIC_KEY), e.g. from a Kubernetes Secret, so
+		// every replica signs alike; otherwise a key is generated under DataDir/keys.
+		SigningKey: os.Getenv("SF_BUNDLE_SIGNING_KEY")}
 	if hs := os.Getenv("SF_ALLOW_HOSTS"); hs != "" {
 		cfg.AllowHosts = strings.Split(hs, ",")
 	}
