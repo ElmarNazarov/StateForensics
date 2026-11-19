@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -39,5 +41,29 @@ func TestConnectorPollsEveryStreamingSource(t *testing.T) {
 	polled := pollStreaming(ctx, svc, time.Minute)
 	if len(polled) != 1001 {
 		t.Fatalf("streaming source beyond the first page was not polled: %d of 1001", len(polled))
+	}
+}
+
+// TestBootstrapAdminIssuesOnlyOnce: pods with their own (emptyDir) data directory share one
+// metadata store; restarts and replicas must not each mint another 90-day admin token.
+func TestBootstrapAdminIssuesOnlyOnce(t *testing.T) {
+	svc := newSvc(t)
+	ctx := context.Background()
+	pod1, pod2 := t.TempDir(), t.TempDir()
+	for _, dir := range []string{pod1, pod2, pod1} {
+		if err := BootstrapAdmin(ctx, svc, dir, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(filepath.Join(pod1, "bootstrap-admin.token")) // emptyDir lost on restart
+	}
+	var toks []domain.APIToken
+	if _, err := svc.Store.List(ctx, storage.KToken, storage.GlobalProject, storage.ListQuery{}, &toks); err != nil {
+		t.Fatal(err)
+	}
+	if len(toks) != 1 {
+		t.Fatalf("bootstrap must issue exactly one admin token, got %d", len(toks))
+	}
+	if _, err := os.Stat(filepath.Join(pod2, "bootstrap-admin.token")); err == nil {
+		t.Fatal("a pod that did not issue the token must not write a token file")
 	}
 }

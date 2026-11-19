@@ -50,6 +50,7 @@ const (
 	KToken          = "token"
 	KPlugin         = "plugin"
 	KWebhookNonce   = "webhook_nonce"
+	KBootstrap      = "bootstrap" // one-time installation markers (global project)
 )
 
 // GlobalProject is the pseudo project for global objects (tokens, plugins).

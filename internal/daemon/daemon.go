@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -106,8 +107,20 @@ func every(ctx context.Context, d time.Duration, f func()) {
 	}
 }
 
+// bootstrapMarker records, in the shared metadata store, that the bootstrap admin token was
+// issued. Replicas and restarts (each pod may have its own ephemeral data directory) consult
+// it instead of the local token file, so the token is minted exactly once per installation.
+type bootstrapMarker struct {
+	ID       string    `json:"id"`
+	Subject  string    `json:"subject"`
+	TokenID  string    `json:"token_id"`
+	IssuedAt time.Time `json:"issued_at"`
+}
+
+const bootstrapMarkerID = "admin-token"
+
 // BootstrapAdmin issues a one-time admin token into DataDir/bootstrap-admin.token (0600)
-// when the file does not exist yet. The token is never logged.
+// unless one was already issued for this installation. The token is never logged.
 func BootstrapAdmin(ctx context.Context, svc *service.Service, dataDir, subject string) error {
 	if subject == "" {
 		return nil
@@ -116,13 +129,26 @@ func BootstrapAdmin(ctx context.Context, svc *service.Service, dataDir, subject 
 	if _, err := os.Stat(p); err == nil {
 		return nil
 	}
-	tok, _, err := auth.IssueToken(ctx, svc.Store, subject, []string{"admin"}, nil, 90*24*time.Hour)
-	if err != nil {
+	m := bootstrapMarker{ID: bootstrapMarkerID, Subject: subject, IssuedAt: time.Now().UTC()}
+	if err := svc.Store.Create(ctx, storage.KBootstrap, storage.GlobalProject, bootstrapMarkerID, m); err != nil {
+		if errors.Is(err, storage.ErrConflict) {
+			var cur bootstrapMarker
+			_ = svc.Store.Get(ctx, storage.KBootstrap, storage.GlobalProject, bootstrapMarkerID, &cur)
+			slog.Info("bootstrap admin token already issued; if its file is lost, revoke it and issue a new admin token", "subject", cur.Subject, "token_id", cur.TokenID)
+			return nil
+		}
 		return err
 	}
+	tok, t, err := auth.IssueToken(ctx, svc.Store, subject, []string{"admin"}, nil, 90*24*time.Hour)
+	if err != nil {
+		_ = svc.Store.Delete(ctx, storage.KBootstrap, storage.GlobalProject, bootstrapMarkerID)
+		return err
+	}
+	var cur bootstrapMarker
+	_ = svc.Store.Update(ctx, storage.KBootstrap, storage.GlobalProject, bootstrapMarkerID, &cur, func() error { cur.TokenID = t.ID; return nil })
 	if err := os.WriteFile(p, []byte(tok+"\n"), 0o600); err != nil {
 		return err
 	}
-	slog.Info("bootstrap admin token written", "subject", subject, "file", p)
+	slog.Info("bootstrap admin token written", "subject", subject, "file", p, "token_id", t.ID)
 	return nil
 }
