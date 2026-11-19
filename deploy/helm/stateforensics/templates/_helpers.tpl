@@ -4,6 +4,17 @@ app.kubernetes.io/name: stateforensics
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end -}}
+{{- define "sf.validate" -}}
+{{- if not (or .Values.s3.enabled .Values.persistence.existingClaim) }}
+{{- fail "stateforensics: API and worker pods share content-addressed artifacts; set s3.enabled=true (with s3.endpoint) or persistence.existingClaim (ReadWriteMany)" }}
+{{- end }}
+{{- if and .Values.s3.enabled (not .Values.s3.endpoint) }}
+{{- fail "stateforensics: s3.enabled=true requires s3.endpoint" }}
+{{- end }}
+{{- if not (or .Values.persistence.existingClaim .Values.bundleSigning.existingSecret) }}
+{{- fail "stateforensics: pods would each generate their own bundle signing key; set bundleSigning.existingSecret (SF_BUNDLE_SIGNING_KEY, SF_BUNDLE_PUBLIC_KEY) or persistence.existingClaim" }}
+{{- end }}
+{{- end -}}
 {{- define "sf.env" -}}
 - name: SF_DATA_DIR
   value: /data
@@ -30,6 +41,10 @@ containers:
     envFrom:
       - secretRef:
           name: {{ .root.Values.existingSecret }}
+      {{- with .root.Values.bundleSigning.existingSecret }}
+      - secretRef:
+          name: {{ . }}
+      {{- end }}
     env: {{- include "sf.env" .root | nindent 6 }}
       {{- with .extraEnv }}{{ toYaml . | nindent 6 }}{{ end }}
     {{- with .ports }}
