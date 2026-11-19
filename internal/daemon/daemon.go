@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -51,24 +52,38 @@ func Worker(ctx context.Context, svc *service.Service, owner string, concurrency
 // Connector submits an ingest job for every source in the STREAMING state each interval.
 // Idempotency keys are bucketed per interval so restarts do not double-submit.
 func Connector(ctx context.Context, svc *service.Service, interval time.Duration) {
-	every(ctx, interval, func() {
-		var all []domain.Source
-		if _, err := svc.Store.List(ctx, storage.KSource, "*", storage.ListQuery{Limit: 1000}, &all); err != nil {
+	every(ctx, interval, func() { pollStreaming(ctx, svc, interval) })
+}
+
+// pollStreaming submits one ingest job per approved STREAMING source across all projects,
+// paging through the whole source list. It returns the ids of the sources it polled.
+func pollStreaming(ctx context.Context, svc *service.Service, interval time.Duration) []string {
+	var polled []string
+	bucket := time.Now().Unix() / int64(interval.Seconds())
+	q := storage.ListQuery{Where: map[string]any{"state": domain.SrcStreaming, "approved": true}, Limit: 1000}
+	for {
+		var page []domain.Source
+		next, err := svc.Store.List(ctx, storage.KSource, "*", q, &page)
+		if err != nil {
 			slog.Error("list sources", "err", err)
-			return
+			return polled
 		}
-		bucket := time.Now().Unix() / int64(interval.Seconds())
-		for _, src := range all {
-			if src.State != domain.SrcStreaming || !src.Approved {
+		for _, src := range page {
+			if src.State != domain.SrcStreaming || !src.Approved || src.Revoked {
 				continue
 			}
+			polled = append(polled, src.ID)
 			actor := auth.With(ctx, &auth.Principal{Subject: orDefault(src.ApprovedBy, "svc:connector"), Kind: "service"})
 			key := fmt.Sprintf("stream-%s-%d", src.ID, bucket)
 			if _, err := svc.Jobs.Submit(actor, src.ProjectID, "ingest", map[string]any{"source_id": src.ID, "max_pages": 16}, key); err != nil {
 				slog.Warn("stream poll", "source", src.ID, "err", service.AsError(err).Message)
 			}
 		}
-	})
+		if next == "" {
+			return polled
+		}
+		q.After = next
+	}
 }
 
 func orDefault(s, d string) string {
@@ -92,8 +107,20 @@ func every(ctx context.Context, d time.Duration, f func()) {
 	}
 }
 
+// bootstrapMarker records, in the shared metadata store, that the bootstrap admin token was
+// issued. Replicas and restarts (each pod may have its own ephemeral data directory) consult
+// it instead of the local token file, so the token is minted exactly once per installation.
+type bootstrapMarker struct {
+	ID       string    `json:"id"`
+	Subject  string    `json:"subject"`
+	TokenID  string    `json:"token_id"`
+	IssuedAt time.Time `json:"issued_at"`
+}
+
+const bootstrapMarkerID = "admin-token"
+
 // BootstrapAdmin issues a one-time admin token into DataDir/bootstrap-admin.token (0600)
-// when the file does not exist yet. The token is never logged.
+// unless one was already issued for this installation. The token is never logged.
 func BootstrapAdmin(ctx context.Context, svc *service.Service, dataDir, subject string) error {
 	if subject == "" {
 		return nil
@@ -102,13 +129,26 @@ func BootstrapAdmin(ctx context.Context, svc *service.Service, dataDir, subject 
 	if _, err := os.Stat(p); err == nil {
 		return nil
 	}
-	tok, _, err := auth.IssueToken(ctx, svc.Store, subject, []string{"admin"}, nil, 90*24*time.Hour)
-	if err != nil {
+	m := bootstrapMarker{ID: bootstrapMarkerID, Subject: subject, IssuedAt: time.Now().UTC()}
+	if err := svc.Store.Create(ctx, storage.KBootstrap, storage.GlobalProject, bootstrapMarkerID, m); err != nil {
+		if errors.Is(err, storage.ErrConflict) {
+			var cur bootstrapMarker
+			_ = svc.Store.Get(ctx, storage.KBootstrap, storage.GlobalProject, bootstrapMarkerID, &cur)
+			slog.Info("bootstrap admin token already issued; if its file is lost, revoke it and issue a new admin token", "subject", cur.Subject, "token_id", cur.TokenID)
+			return nil
+		}
 		return err
 	}
+	tok, t, err := auth.IssueToken(ctx, svc.Store, subject, []string{"admin"}, nil, 90*24*time.Hour)
+	if err != nil {
+		_ = svc.Store.Delete(ctx, storage.KBootstrap, storage.GlobalProject, bootstrapMarkerID)
+		return err
+	}
+	var cur bootstrapMarker
+	_ = svc.Store.Update(ctx, storage.KBootstrap, storage.GlobalProject, bootstrapMarkerID, &cur, func() error { cur.TokenID = t.ID; return nil })
 	if err := os.WriteFile(p, []byte(tok+"\n"), 0o600); err != nil {
 		return err
 	}
-	slog.Info("bootstrap admin token written", "subject", subject, "file", p)
+	slog.Info("bootstrap admin token written", "subject", subject, "file", p, "token_id", t.ID)
 	return nil
 }

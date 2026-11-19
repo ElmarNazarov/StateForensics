@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"regexp"
 	"runtime"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stateforensics/stateforensics/internal/auth"
+	"github.com/stateforensics/stateforensics/internal/cas"
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
@@ -209,19 +212,11 @@ func (s *Service) PurgeExpired(ctx context.Context) map[string]int {
 		}
 		var arts []domain.Artifact
 		_ = listAll(ctx, s.Store, storage.KArtifact, pr.ID, nil, &arts)
-		live := map[string]bool{}
-		for _, a := range arts {
-			if !a.ExpiresAt.Before(s.Now()) {
-				live[a.Classification+a.Digest] = true
-			}
-		}
 		for _, a := range arts {
 			if a.ExpiresAt.Before(s.Now()) {
-				if !live[a.Classification+a.Digest] { // content-addressed: keep while referenced
-					_ = s.CAS.Delete(ctx, a.Classification, a.Digest)
-				}
 				if s.Store.Delete(ctx, storage.KArtifact, pr.ID, a.ID) == nil {
 					out["artifacts"]++
+					s.deleteUnreferencedObject(ctx, a.Classification, a.Digest)
 				}
 			}
 		}
@@ -232,10 +227,48 @@ func (s *Service) PurgeExpired(ctx context.Context) map[string]int {
 			for _, src := range srcs {
 				n, _ := s.Store.PurgeEvents(ctx, pr.ID, src.Spec.SourceID, cut)
 				out["events"] += n
+				if n > 0 {
+					s.recordRetentionGap(ctx, pr.ID, src, cut)
+				}
 			}
 		}
 	}
 	return out
+}
+
+// deleteUnreferencedObject removes a CAS object only when no artifact record of any project
+// still references it. The CAS is content-addressed across projects, so identical bytes of
+// another project (possibly under legal hold) share the object. Call it after the artifact
+// record that referenced the object has been deleted.
+func (s *Service) deleteUnreferencedObject(ctx context.Context, class, digest string) {
+	var refs []domain.Artifact
+	if err := listAll(ctx, s.Store, storage.KArtifact, "*", map[string]any{"classification": class, "digest": digest}, &refs); err != nil || len(refs) > 0 {
+		return
+	}
+	_ = s.CAS.Delete(ctx, class, digest)
+}
+
+// retentionGapReason marks the gap opened when retention removes ledger events of a source.
+const retentionGapReason = "retention purged ledger events observed before the cutoff"
+
+// recordRetentionGap keeps absence honest after a ledger purge: the purged events may be the
+// only record of entities that still exist in the source, so the source is no longer complete
+// and reconciliation must report SOURCE_GAP instead of a confirmed missing record (§8.3).
+// One open retention gap per source is kept and extended; a human resolves it after the
+// source has been re-ingested in full.
+func (s *Service) recordRetentionGap(ctx context.Context, project string, src domain.Source, cut time.Time) {
+	to := cut.UTC().Format(time.RFC3339Nano)
+	var gaps []domain.Gap
+	_ = listAll(ctx, s.Store, storage.KGap, project, map[string]any{"source_id": src.ID, "resolved": false, "reason": retentionGapReason}, &gaps)
+	if len(gaps) > 0 {
+		var g domain.Gap
+		_ = s.Store.Update(ctx, storage.KGap, project, gaps[0].ID, &g, func() error { g.To = to; return nil })
+		return
+	}
+	g := domain.Gap{ID: domain.NewID("gap"), SourceID: src.ID, Source: src.Spec.SourceID, To: to, Reason: retentionGapReason, DetectedAt: s.Now()}
+	if s.Store.Create(ctx, storage.KGap, project, g.ID, g) == nil {
+		s.audit(ctx, project, "retention.gap", g.ID, map[string]string{"source": src.Spec.SourceID, "purged_before": to})
+	}
 }
 
 // ---------------------------------------------------------------- ops / capabilities
@@ -327,11 +360,53 @@ func (s *Service) Backup(ctx context.Context, w io.Writer) error {
 	return s.Store.Backup(ctx, w)
 }
 
+// Restore replaces the metadata store with a backup. The backup must be well-formed and its
+// audit trail an unbroken hash chain. Restore replaces the audit trail too, so the replaced
+// chain is first archived in CAS (restricted) and an ops.restore event, chained after the
+// restored head, records the backup digest, the replaced head and the archive digest.
 func (s *Service) Restore(ctx context.Context, r io.Reader) error {
 	if err := s.requireAdmin(ctx); err != nil {
 		return err
 	}
-	return s.Store.Restore(ctx, r)
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	var current []domain.AuditEvent
+	var after int64
+	for {
+		page, err := s.Store.ListAudit(ctx, "*", after, 1000)
+		if err != nil {
+			return err
+		}
+		current = append(current, page...)
+		if len(page) < 1000 {
+			break
+		}
+		after = page[len(page)-1].Seq
+	}
+	detail := map[string]any{"backup_digest": cas.Digest(b), "backup_bytes": len(b), "replaced_events": len(current)}
+	if n := len(current); n > 0 {
+		var arch bytes.Buffer
+		for _, e := range current {
+			line, _ := json.Marshal(e)
+			arch.Write(line)
+			arch.WriteByte('\n')
+		}
+		d, err := s.CAS.Put(ctx, "restricted", arch.Bytes())
+		if err != nil {
+			return err
+		}
+		detail["replaced_head_seq"], detail["replaced_head_hash"], detail["replaced_audit_archive"] = current[n-1].Seq, current[n-1].Hash, d
+	}
+	if err := s.Store.Restore(ctx, bytes.NewReader(b)); err != nil {
+		if errors.Is(err, storage.ErrInvalidBackup) {
+			return Invalid("%v", err)
+		}
+		return err
+	}
+	s.audit(ctx, storage.GlobalProject, "ops.restore", cas.Digest(b), detail)
+	return nil
 }
 
 // IssueToken lets a principal mint a scoped token for itself (or admin for a service). A
