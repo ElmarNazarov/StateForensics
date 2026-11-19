@@ -35,6 +35,9 @@ func ValidRole(r Role) bool {
 	return false
 }
 
+// Retention is per-project. AuditDays is recorded but not enforced: audit events form one
+// hash chain across all projects and are kept indefinitely, since deleting entries would
+// break chain verification.
 type Retention struct {
 	SanitizedDays int  `json:"sanitized_days"`
 	RawDays       int  `json:"raw_days"`
