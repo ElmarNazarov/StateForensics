@@ -29,3 +29,19 @@ func TestCommandAIForwardsOnlyAllowlistedEnvAndParsesTypedOutput(t *testing.T) {
 		t.Fatal("untyped output must be rejected")
 	}
 }
+
+// TestBundleSigningKeyFromEnvironment: replicas must sign with one key from a Secret instead
+// of each generating its own under an ephemeral data directory.
+func TestBundleSigningKeyFromEnvironment(t *testing.T) {
+	t.Setenv("SF_DATABASE_URL", "")
+	t.Setenv("SF_S3_ENDPOINT", "")
+	t.Setenv("SF_BUNDLE_SIGNING_KEY", "c2VlZA==")
+	rt, err := Open(context.Background(), Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	if rt.Svc.Cfg.SigningKey != "c2VlZA==" {
+		t.Fatalf("SF_BUNDLE_SIGNING_KEY not wired into the service config: %q", rt.Svc.Cfg.SigningKey)
+	}
+}
