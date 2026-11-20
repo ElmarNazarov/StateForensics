@@ -4,6 +4,7 @@ import { en, ru } from "./dict.ts";
 import { CATEGORIES, meta, typedValue, short } from "./status.ts";
 import { layout, edgeStrength } from "./timeline.ts";
 import { ApiError, fetchBlob } from "./http.ts";
+import { chainCheck } from "./audit.ts";
 
 test("Russian dictionary has exactly the English keys, none empty", () => {
   assert.deepEqual(Object.keys(ru).sort(), Object.keys(en).sort());
@@ -60,6 +61,21 @@ test("missing events become hollow nodes after the last observed layer", () => {
   const maxObserved = Math.max(...l.nodes.filter((n) => !n.missing).map((n) => n.x));
   assert.ok(m!.x > maxObserved);
   assert.equal(edgeStrength("identity"), null);
+});
+
+// The audit hash chain is global (all projects share one sequence); a project view only
+// sees its own entries, so a link can be checked only where the sequence is contiguous.
+test("audit chain: only globally consecutive entries are checked; gaps are not called breaks", () => {
+  const items = [
+    { seq: 3, hash: "h3", prev_hash: "h2" },
+    { seq: 4, hash: "h4", prev_hash: "h3" },
+    { seq: 7, hash: "h7", prev_hash: "h6" }, // seq 5-6 belong to another project or _global
+    { seq: 8, hash: "h8", prev_hash: "tampered" },
+  ];
+  const c = chainCheck(items);
+  assert.deepEqual([...c.broken], [8]);
+  assert.deepEqual([...c.unverifiable], [7]);
+  assert.equal(c.broken.has(7), false, "a gap from another project's entries is not a tamper alarm");
 });
 
 test("bundle download uses the API base, sends the token and surfaces HTTP errors", async () => {
