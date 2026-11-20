@@ -21,7 +21,16 @@ export interface Finding {
   reconciliation_id: string; finding?: Record<string, unknown>;
 }
 export interface Hypothesis { id: string; kind: string; statement: string; evidence_class: string; origin: string; supporting_refs: string[]; missing_evidence: string[] }
-export interface RecoveryPlan { id: string; finding_id: string; verdict: string; state: string; selected?: string; candidates?: unknown[]; rejected?: unknown[] }
+export interface RecoveryPlan {
+  id: string; project_id?: string; finding_ids: string[]; verdict: string; state: string; selected?: string;
+  candidates?: unknown[]; rejected?: unknown[]; expires_at?: string;
+}
+/** UNKNOWN: no verification target was evaluated, so nothing can be said about the current state. */
+export type VerifyStatus = "RESOLVED" | "STILL_MISMATCHED" | "INCONCLUSIVE" | "UNKNOWN";
+export interface VerificationResult {
+  id: string; project_id?: string; plan_id: string; status: VerifyStatus; snapshot_digest?: string; created_at?: string; note: string;
+  details: { logical_id: string; rule_id: string; category: string }[];
+}
 export interface ReplayResult { case_id: string; valid: boolean; trusted: boolean; finding_reproduced: boolean; graph_digest_match: boolean; notes?: string[] }
 
 export class APIError extends Error {
@@ -121,7 +130,7 @@ export class Client {
   }
   async trials(project: string, plan: string) { return (await this.request<Page<Record<string, unknown>>>("GET", this.p(project, "recovery-plans", plan, "trials"))).items; }
   verifyCurrentState(project: string, plan: string) {
-    return this.request<{ status: "RESOLVED" | "STILL_MISMATCHED" | "INCONCLUSIVE" }>("POST", this.p(project, "recovery-plans", plan, "verify-current-state"));
+    return this.request<VerificationResult>("POST", this.p(project, "recovery-plans", plan, "verify-current-state"));
   }
   exportPlan(project: string, plan: string) { return this.request<Record<string, unknown>>("POST", this.p(project, "recovery-plans", plan, "export")); }
   downloadBundle(project: string, bundle: string) { return this.request<Uint8Array>("GET", this.p(project, "bundles", bundle, "download")); }
