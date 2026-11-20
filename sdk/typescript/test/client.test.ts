@@ -49,3 +49,26 @@ test("no live execution surface", () => {
   const names = Object.getOwnPropertyNames(Client.prototype);
   assert.ok(!names.some((n) => /execute|apply/i.test(n)));
 });
+
+test("plan and verification types match the API (finding_ids, UNKNOWN status)", async () => {
+  const { f } = fake({
+    "POST /v1/projects/p/findings/f1/recovery-plans": () =>
+      json({ id: "plan_1", project_id: "p", finding_ids: ["f1", "f2"], verdict: "NEEDS_REVIEW", state: "PROPOSED", selected: "" }, 201),
+    "POST /v1/projects/p/recovery-plans/plan_1/verify-current-state": () =>
+      json({ id: "ver_1", plan_id: "plan_1", status: "UNKNOWN", details: [], note: "read-only" }),
+  });
+  const c = new Client("http://sf", "t", { fetch: f });
+  const plan = await c.proposePlan("p", "f1");
+  assert.deepEqual(plan.finding_ids, ["f1", "f2"]);
+  const v = await c.verifyCurrentState("p", "plan_1");
+  // Exhaustive over the statuses the API can return; UNKNOWN means no target was evaluated.
+  const label = (s: typeof v.status): string => {
+    switch (s) {
+      case "RESOLVED": return "resolved";
+      case "STILL_MISMATCHED": return "still";
+      case "INCONCLUSIVE": return "inconclusive";
+      case "UNKNOWN": return "unknown";
+    }
+  };
+  assert.equal(label(v.status), "unknown");
+});
