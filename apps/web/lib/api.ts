@@ -2,21 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-// Same-origin by default: the Go API serves this bundle. NEXT_PUBLIC_SF_API is for `next dev`.
-const BASE = (process.env.NEXT_PUBLIC_SF_API ?? "").replace(/\/+$/, "");
-const KEY = "sf_token";
+import { ApiError, BASE, fetchBlob, problem } from "./http";
 
-export class ApiError extends Error {
-  constructor(
-    public status: number,
-    public code: string,
-    public detail: string,
-    public requestId = "",
-    public fields: Record<string, string> = {},
-  ) {
-    super(`${code}: ${detail}`);
-  }
-}
+export { ApiError };
+const KEY = "sf_token";
 
 export function getToken(): string {
   if (typeof window === "undefined") return "";
@@ -35,17 +24,14 @@ export async function call<T>(method: string, path: string, body?: unknown, sign
   if (tok) h.Authorization = `Bearer ${tok}`;
   if (body !== undefined) h["Content-Type"] = "application/json";
   const res = await fetch(BASE + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), signal, credentials: "omit" });
-  if (!res.ok) {
-    let p: { code?: string; detail?: string; request_id?: string; fields?: Record<string, string> } = {};
-    try {
-      p = await res.json();
-    } catch {
-      /* not JSON */
-    }
-    throw new ApiError(res.status, p.code ?? "INTERNAL_ERROR", p.detail ?? res.statusText, p.request_id ?? "", p.fields ?? {});
-  }
+  if (!res.ok) throw await problem(res);
   const text = await res.text();
   return (text ? JSON.parse(text) : undefined) as T;
+}
+
+/** GET a binary body (e.g. a bundle zip) from the API base; throws ApiError on failure. */
+export function download(path: string): Promise<Blob> {
+  return fetchBlob(path, getToken());
 }
 
 export const enc = encodeURIComponent;
