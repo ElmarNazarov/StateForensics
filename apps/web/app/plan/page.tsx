@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Suspense, useState } from "react";
-import { ApiError, call, proj, useGet } from "@/lib/api";
+import { ApiError, call, download, proj, useGet } from "@/lib/api";
 import { fmtTime, useI18n } from "@/lib/i18n";
 import { ProjectPage, qs } from "@/components/ProjectPage";
 import { ConfirmAction, Empty, ErrorNote, Id, JobButton, KV, Load, Section, Status } from "@/components/ui";
@@ -320,26 +320,35 @@ function PlanView({ p, id }: { p: string; id: string }) {
   );
 }
 
-/** Downloads through fetch so the bearer token never appears in a URL. */
+/** Downloads through fetch so the bearer token never appears in a URL; HTTP errors are shown, never saved. */
 function BundleDownload({ p, id }: { p: string; id: string }) {
   const { t } = useI18n();
+  const [err, setErr] = useState<ApiError | null>(null);
   return (
-    <button
-      type="button"
-      className="btn btn-link"
-      onClick={async () => {
-        const { getToken } = await import("@/lib/api");
-        const res = await fetch(proj(p, "bundles", id, "download"), { headers: { Authorization: `Bearer ${getToken()}` } });
-        const blob = await res.blob();
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `${id}.zip`;
-        a.click();
-        URL.revokeObjectURL(a.href);
-      }}
-    >
-      {t("download")}
-    </button>
+    <>
+      <button
+        type="button"
+        className="btn btn-link"
+        onClick={async () => {
+          setErr(null);
+          let blob: Blob;
+          try {
+            blob = await download(proj(p, "bundles", id, "download"));
+          } catch (e) {
+            setErr(e instanceof ApiError ? e : new ApiError(0, "NETWORK", String(e)));
+            return;
+          }
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `${id}.zip`;
+          a.click();
+          URL.revokeObjectURL(a.href);
+        }}
+      >
+        {t("download")}
+      </button>
+      {err ? <ErrorNote error={err} /> : null}
+    </>
   );
 }
 
