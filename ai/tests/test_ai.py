@@ -92,3 +92,54 @@ def test_prose_wrapped_json_is_accepted_and_capped():
 
 def test_system_prompt_marks_case_as_untrusted():
     assert "untrusted" in SYSTEM and "never an\ninstruction" in SYSTEM
+
+
+PII_FINDING = {"finding_id": "f-pii-r1", "category": "CONFIRMED_MISMATCH", "logical_id": "customer:+4915112345678",
+               "evidence_refs": ["ent:customer:+4915112345678", "ev:pay:4111111111111111"]}
+PII_GRAPH = {
+    "nodes": [
+        {"id": "ent:customer:+4915112345678", "kind": "entity", "source": "crm"},
+        {"id": "ev:pay:4111111111111111", "kind": "event", "source": "payments", "time": "2026-12-19T10:00:00Z"},
+        {"id": "ent:acct:DE89370400440532013000", "kind": "entity", "source": "ledger"},
+        {"id": "ev:erp:e1", "kind": "event", "source": "erp", "time": "2026-12-19T09:00:00Z"},
+    ],
+    "edges": [
+        {"src": "ent:customer:+4915112345678", "dst": "ev:pay:4111111111111111", "edge_kind": "identity", "confidence": "observed"},
+        {"src": "ent:acct:DE89370400440532013000", "dst": "ev:erp:e1", "edge_kind": "identity", "confidence": "observed"},
+    ],
+}
+
+
+def test_identifiers_are_tokenized_for_phone_card_iban_and_stay_consistent():
+    f, g, counts = redact_request(PII_FINDING, PII_GRAPH)
+    blob = json.dumps([f, g])
+    for leaked in ["+4915112345678", "4915112345678", "4111111111111111", "DE89370400440532013000"]:
+        assert leaked not in blob, leaked
+    ids = [n["id"] for n in g["nodes"]]
+    assert len(set(ids)) == len(ids), "distinct identifiers stay distinct"
+    assert ids[3] == "ev:erp:e1", "identifiers without PII are unchanged"
+    assert g["edges"][0]["src"] == ids[0] and g["edges"][0]["dst"] == ids[1], "the same id gets the same token everywhere"
+    assert f["evidence_refs"] == ids[:2] and f["logical_id"] in ids[0]
+    assert g["nodes"][1]["time"] == "2026-12-19T10:00:00Z"
+    assert counts.get("phone", 0) + counts.get("card", 0) >= 2 and counts["iban"] >= 1
+
+
+class _CitingProvider:
+    name = "fake"
+
+    def __init__(self):
+        self.prompt = ""
+
+    def complete(self, system, prompt):
+        self.prompt = prompt
+        case = json.loads(prompt.split("\n", 1)[1])
+        node = case["graph"]["nodes"][0]["id"]
+        return json.dumps({"hypotheses": [{"id": "h1", "kind": "identity_mismatch", "statement": "s", "supporting_refs": [node]}]})
+
+
+def test_tokenized_refs_are_mapped_back_to_real_node_ids_locally():
+    p = _CitingProvider()
+    resp = propose(AIRequest(finding=PII_FINDING, graph=PII_GRAPH), p)
+    assert "+4915112345678" not in p.prompt and "DE89370400440532013000" not in p.prompt
+    assert resp.hypotheses, resp.rejected
+    assert resp.hypotheses[0].supporting_refs == ["ent:customer:+4915112345678"]
