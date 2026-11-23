@@ -5,6 +5,7 @@ import { CATEGORIES, meta, typedValue, short } from "./status.ts";
 import { layout, edgeStrength } from "./timeline.ts";
 import { ApiError, fetchBlob } from "./http.ts";
 import { chainCheck } from "./audit.ts";
+import { aiToggleBody } from "./ai.ts";
 
 test("Russian dictionary has exactly the English keys, none empty", () => {
   assert.deepEqual(Object.keys(ru).sort(), Object.keys(en).sort());
@@ -76,6 +77,14 @@ test("audit chain: only globally consecutive entries are checked; gaps are not c
   assert.deepEqual([...c.broken], [8]);
   assert.deepEqual([...c.unverifiable], [7]);
   assert.equal(c.broken.has(7), false, "a gap from another project's entries is not a tamper alarm");
+});
+
+test("AI toggle always sends a provider the API accepts", () => {
+  assert.deepEqual(aiToggleBody({ ai_enabled: false }), { enabled: true, provider: "local" });
+  assert.deepEqual(aiToggleBody({ ai_enabled: false, ai_provider: "off" }), { enabled: true, provider: "local" });
+  assert.deepEqual(aiToggleBody({ ai_enabled: false, ai_provider: "anthropic" }), { enabled: true, provider: "anthropic" });
+  assert.deepEqual(aiToggleBody({ ai_enabled: true, ai_provider: "openai" }), { enabled: false, provider: "off" });
+  assert.deepEqual(aiToggleBody({ ai_enabled: false, ai_provider: "bogus" }), { enabled: true, provider: "local" });
 });
 
 test("bundle download uses the API base, sends the token and surfaces HTTP errors", async () => {
