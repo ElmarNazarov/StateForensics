@@ -276,5 +276,6 @@ func New(c *client.Client) *mcp.Server {
 			}
 			return result(v)
 		})
+	addResources(s, c)
 	return s
 }

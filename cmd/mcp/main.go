@@ -1,12 +1,18 @@
-// Command stateforensics-mcp is the MCP server (stdio). With SF_SERVER/SF_TOKEN it is a thin
-// client of a running API; otherwise it serves the local data directory in-process. It never
-// approves plans or executes anything outside the lab.
+// Command stateforensics-mcp is the MCP server. By default it speaks stdio; with -http (or
+// SF_MCP_HTTP) it serves Streamable HTTP, where every caller authenticates with its own
+// StateForensics bearer token and acts with that token's project scopes. With
+// SF_SERVER/SF_TOKEN it is a thin client of a running API; otherwise it serves the local
+// data directory in-process. It never approves plans or executes anything outside the lab.
 package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"time"
@@ -21,35 +27,82 @@ import (
 )
 
 func main() {
-	// stdout carries the protocol: logs go to stderr only.
+	httpAddr := flag.String("http", os.Getenv("SF_MCP_HTTP"), "serve Streamable HTTP on this address (loopback unless -tls-cert/-tls-key are set); default stdio")
+	certFile := flag.String("tls-cert", os.Getenv("SF_MCP_TLS_CERT"), "TLS certificate for -http")
+	keyFile := flag.String("tls-key", os.Getenv("SF_MCP_TLS_KEY"), "TLS key for -http")
+	flag.Parse()
+	// stdout carries the stdio protocol: logs go to stderr only.
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	var c *client.Client
+
+	// newClient returns an API client acting with the given token.
+	var newClient func(tok string) *client.Client
 	if srv := os.Getenv("SF_SERVER"); srv != "" {
-		c = client.New(srv, os.Getenv("SF_TOKEN"))
+		newClient = func(tok string) *client.Client { return client.New(srv, tok) }
 	} else {
-		// Local mode: same API in-process; the agent gets a non-admin token limited to the
-		// scopes an investigation needs (no approvals exist as tools anyway).
 		rt, err := sfrt.Open(ctx, sfrt.Options{InlineJobs: true, Local: false})
 		if err != nil {
 			fail(err)
 		}
 		defer rt.Close()
-		subject := os.Getenv("SF_MCP_SUBJECT")
-		if subject == "" {
-			subject = "svc:mcp-agent"
+		h := api.New(rt.Svc).Handler()
+		newClient = func(tok string) *client.Client { return client.InProcess(h, tok) }
+		if *httpAddr == "" {
+			// Local stdio mode: the agent gets a non-admin token limited to the scopes an
+			// investigation needs (no approvals exist as tools anyway).
+			subject := os.Getenv("SF_MCP_SUBJECT")
+			if subject == "" {
+				subject = "svc:mcp-agent"
+			}
+			tok, _, err := auth.IssueToken(ctx, rt.Svc.Store, subject, []string{"read", "reconcile", "lab", "export"}, nil, 12*time.Hour)
+			if err != nil {
+				fail(err)
+			}
+			slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if err := mcpserver.New(newClient(tok)).Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
+				fail(err)
+			}
+			return
 		}
-		tok, _, err := auth.IssueToken(ctx, rt.Svc.Store, subject, []string{"read", "reconcile", "lab", "export"}, nil, 12*time.Hour)
-		if err != nil {
+	}
+	if *httpAddr == "" {
+		if err := mcpserver.New(newClient(os.Getenv("SF_TOKEN"))).Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 			fail(err)
 		}
-		slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-		c = client.InProcess(api.New(rt.Svc).Handler(), tok)
+		return
 	}
-	if err := mcpserver.New(c).Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
+	if err := serveHTTP(ctx, *httpAddr, *certFile, *keyFile, mcpserver.HTTPHandler(newClient)); err != nil {
 		fail(err)
 	}
+}
+
+// serveHTTP refuses to expose the endpoint beyond loopback without TLS.
+func serveHTTP(ctx context.Context, addr, cert, key string, h http.Handler) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	tls := cert != "" && key != ""
+	if ip := net.ParseIP(host); !tls && host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return errors.New("-http on a non-loopback address requires -tls-cert and -tls-key")
+	}
+	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	if tls {
+		err = srv.ListenAndServeTLS(cert, key)
+	} else {
+		err = srv.ListenAndServe()
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
 }
 
 func fail(err error) {
