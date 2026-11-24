@@ -36,6 +36,7 @@ type caseResult struct {
 	Variant       string            `json:"variant"`
 	Got           map[string]string `json:"got"`
 	Want          map[string]string `json:"want"`
+	Unexpected    map[string]string `json:"unexpected,omitempty"` // findings on entities outside the truth set
 	Baseline      map[string]string `json:"baseline"`
 	CauseWant     string            `json:"cause_want,omitempty"`
 	CauseGot      string            `json:"cause_got,omitempty"`
@@ -198,26 +199,48 @@ func runCase(s *Scenario, runner *lab.Runner) (res caseResult) {
 		}
 		return fail("reconcile", err)
 	}
-	fs, _, err := svc.ListFindings(ctx, prj.ID, service.FindingFilter{Limit: 1000})
+	// Score from the complete findings artifact (include_matched): MATCHED only where the
+	// engine evaluated the entity and said so, never by default.
+	var jr struct {
+		ReconciliationID string `json:"reconciliation_id"`
+	}
+	_ = json.Unmarshal(job.Result, &jr)
+	rec, err := svc.GetReconciliation(ctx, prj.ID, jr.ReconciliationID)
 	if err != nil {
-		return fail("findings", err)
+		return fail("reconciliation", err)
 	}
+	raw, err := svc.CAS.Get(ctx, "sanitized", rec.Parameters["findings_artifact"])
+	if err != nil {
+		return fail("findings artifact", err)
+	}
+	var all []engineFinding
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var f engineFinding
+		if err := json.Unmarshal([]byte(line), &f); err != nil {
+			return fail("findings artifact", err)
+		}
+		all = append(all, f)
+	}
+	res.Got, res.Unexpected, res.ExactCategory = scoreCase(s.Truth.Categories, all)
+	// Stored (non-matching) finding records, for investigation and recovery of the focus line.
 	byLid := map[string]domain.FindingRecord{}
-	for _, f := range fs {
-		res.Got[f.LogicalID] = f.Category
-		byLid[f.LogicalID] = f
-	}
-	// The engine persists only non-matching findings; an evaluated entity without one matched.
-	for k := range s.Truth.Categories {
-		if _, ok := res.Got[k]; !ok {
-			res.Got[k] = "MATCHED"
+	for cursor := ""; ; {
+		fs, next, err := svc.ListFindings(ctx, prj.ID, service.FindingFilter{Limit: 1000, After: cursor})
+		if err != nil {
+			return fail("findings", err)
 		}
-	}
-	res.ExactCategory = true
-	for k, v := range s.Truth.Categories {
-		if res.Got[k] != v {
-			res.ExactCategory = false
+		for _, f := range fs {
+			if cur, ok := byLid[f.LogicalID]; !ok || rank(f.Category) < rank(cur.Category) {
+				byLid[f.LogicalID] = f
+			}
 		}
+		if next == "" {
+			break
+		}
+		cursor = next
 	}
 	focus, ok := byLid[s.FocusLine]
 	if s.Truth.Cause != "" && ok {
@@ -272,6 +295,65 @@ func runCase(s *Scenario, runner *lab.Runner) (res caseResult) {
 		}
 	}
 	return res
+}
+
+// engineFinding is one line of the reconciliation's findings artifact.
+type engineFinding struct {
+	LogicalID string `json:"logical_id"`
+	RuleID    string `json:"rule_id"`
+	Category  string `json:"category"`
+}
+
+// notEvaluated marks a truth entity for which the engine produced no finding at all.
+const notEvaluated = "NOT_EVALUATED"
+
+// precedence orders categories when several rules evaluate one entity: any non-MATCHED
+// outcome wins over MATCHED, and a confirmed mismatch over everything else.
+var precedence = []string{"CONFIRMED_MISMATCH", "INFRA_ERROR", "AMBIGUOUS_IDENTITY", "SOURCE_GAP", "UNKNOWN_RULE", "PENDING_WINDOW",
+	"POSSIBLE_MISMATCH", "EXPECTED_DIFFERENCE", "MATCHED"}
+
+func rank(c string) int {
+	for i, x := range precedence {
+		if x == c {
+			return i
+		}
+	}
+	return len(precedence) - 1 // unknown categories rank just above MATCHED-only
+}
+
+func isVerdict(c string) bool { return c == "CONFIRMED_MISMATCH" || c == "MATCHED" }
+
+// scoreCase compares the engine's findings (all of them, MATCHED included) with the truth.
+// A truth entity without any finding is NOT_EVALUATED (an error, never MATCHED). Findings on
+// entities outside the truth set are returned as unexpected; an unexpected verdict
+// (CONFIRMED_MISMATCH or MATCHED) makes the case inexact.
+func scoreCase(truth map[string]string, fs []engineFinding) (got, unexpected map[string]string, exact bool) {
+	per := map[string]string{}
+	for _, f := range fs {
+		if cur, ok := per[f.LogicalID]; !ok || rank(f.Category) < rank(cur) {
+			per[f.LogicalID] = f.Category
+		}
+	}
+	got, unexpected, exact = map[string]string{}, map[string]string{}, true
+	for k, want := range truth {
+		g, ok := per[k]
+		if !ok {
+			g = notEvaluated
+		}
+		got[k] = g
+		if g != want {
+			exact = false
+		}
+	}
+	for k, c := range per {
+		if _, ok := truth[k]; !ok {
+			unexpected[k] = c
+			if isVerdict(c) {
+				exact = false
+			}
+		}
+	}
+	return got, unexpected, exact
 }
 
 // baseline is the naive comparison many teams start with: exact key join of the latest
@@ -329,6 +411,8 @@ type Summary struct {
 	MatchedPrecision           float64            `json:"matched_precision"`
 	MatchedRecall              float64            `json:"matched_recall"`
 	FalseConfirmedOnIncomplete int                `json:"false_confirmed_on_incomplete_or_ambiguous"`
+	NotEvaluated               int                `json:"not_evaluated"`
+	UnexpectedFindings         int                `json:"unexpected_findings"`
 	CauseEligible              int                `json:"cause_eligible"`
 	CauseCorrect               int                `json:"cause_correct"`
 	CauseAccuracy              float64            `json:"cause_accuracy_on_supported"`
@@ -386,6 +470,21 @@ func summarize(rs []caseResult, total time.Duration) Summary {
 				if bgot == "CONFIRMED_MISMATCH" {
 					s.BaselineFalseConfirmed++
 				}
+			}
+		}
+		for _, got := range r.Got {
+			if got == notEvaluated {
+				s.NotEvaluated++
+			}
+		}
+		// Findings on entities outside the truth set: every verdict there is a false positive.
+		for _, got := range r.Unexpected {
+			s.UnexpectedFindings++
+			switch got {
+			case "CONFIRMED_MISMATCH":
+				conf.FP++
+			case "MATCHED":
+				match.FP++
 			}
 		}
 		if supportedCauses[r.CauseWant] {
@@ -446,6 +545,7 @@ func markdown(s Summary, split string) string {
 	fmt.Fprintf(&b, "## sfbench (%s) — MEASURED\n\n", split)
 	fmt.Fprintf(&b, "| Metric | StateForensics | Naive key-join baseline | Target |\n|---|---|---|---|\n")
 	fmt.Fprintf(&b, "| Cases / errors | %d / %d | | |\n", s.Cases, s.Errors)
+	fmt.Fprintf(&b, "| Truth entities not evaluated / findings outside truth (verdicts there count as FP) | %d / %d | | 0 / n/a |\n", s.NotEvaluated, s.UnexpectedFindings)
 	fmt.Fprintf(&b, "| Exact category agreement | %.1f%% | | |\n", 100*s.ExactCategoryRate)
 	fmt.Fprintf(&b, "| Confirmed mismatch precision | %.3f | %.3f | |\n", s.ConfirmedPrecision, s.BaselineConfirmedPrecision)
 	fmt.Fprintf(&b, "| Confirmed mismatch recall | %.3f | %.3f | |\n", s.ConfirmedRecall, s.BaselineConfirmedRecall)
