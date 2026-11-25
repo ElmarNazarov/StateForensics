@@ -259,7 +259,13 @@ fn ambiguous_authority_needs_review() {
         mode: "lab".into(),
         rules,
         cutoff: "2026-12-21T00:00:00Z".into(),
-        completeness: completeness(),
+        // Every source an authority of a target field may come from must have known
+        // completeness; otherwise the baseline is a source gap, not a mismatch.
+        completeness: {
+            let mut c = completeness();
+            c.insert("planning".into(), Completeness { status: CompletenessStatus::Complete, watermark: None, clock_uncertainty_ms: 0, note: None });
+            c
+        },
         before: with_planning(views()),
         after: after.clone(),
         idempotent_after: Some(after.clone()),
