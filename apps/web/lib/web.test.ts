@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { en, ru } from "./dict.ts";
 import { CATEGORIES, meta, typedValue, short } from "./status.ts";
 import { layout, edgeStrength } from "./timeline.ts";
+import { ApiError, fetchBlob } from "./http.ts";
+import { chainCheck } from "./audit.ts";
+import { aiToggleBody } from "./ai.ts";
 
 test("Russian dictionary has exactly the English keys, none empty", () => {
   assert.deepEqual(Object.keys(ru).sort(), Object.keys(en).sort());
@@ -59,4 +62,47 @@ test("missing events become hollow nodes after the last observed layer", () => {
   const maxObserved = Math.max(...l.nodes.filter((n) => !n.missing).map((n) => n.x));
   assert.ok(m!.x > maxObserved);
   assert.equal(edgeStrength("identity"), null);
+});
+
+// The audit hash chain is global (all projects share one sequence); a project view only
+// sees its own entries, so a link can be checked only where the sequence is contiguous.
+test("audit chain: only globally consecutive entries are checked; gaps are not called breaks", () => {
+  const items = [
+    { seq: 3, hash: "h3", prev_hash: "h2" },
+    { seq: 4, hash: "h4", prev_hash: "h3" },
+    { seq: 7, hash: "h7", prev_hash: "h6" }, // seq 5-6 belong to another project or _global
+    { seq: 8, hash: "h8", prev_hash: "tampered" },
+  ];
+  const c = chainCheck(items);
+  assert.deepEqual([...c.broken], [8]);
+  assert.deepEqual([...c.unverifiable], [7]);
+  assert.equal(c.broken.has(7), false, "a gap from another project's entries is not a tamper alarm");
+});
+
+test("AI toggle always sends a provider the API accepts", () => {
+  assert.deepEqual(aiToggleBody({ ai_enabled: false }), { enabled: true, provider: "local" });
+  assert.deepEqual(aiToggleBody({ ai_enabled: false, ai_provider: "off" }), { enabled: true, provider: "local" });
+  assert.deepEqual(aiToggleBody({ ai_enabled: false, ai_provider: "anthropic" }), { enabled: true, provider: "anthropic" });
+  assert.deepEqual(aiToggleBody({ ai_enabled: true, ai_provider: "openai" }), { enabled: false, provider: "off" });
+  assert.deepEqual(aiToggleBody({ ai_enabled: false, ai_provider: "bogus" }), { enabled: true, provider: "local" });
+});
+
+test("bundle download uses the API base, sends the token and surfaces HTTP errors", async () => {
+  const seen: { url: string; init: RequestInit }[] = [];
+  const ok = (async (url: string | URL, init: RequestInit = {}) => {
+    seen.push({ url: String(url), init });
+    return new Response(new Uint8Array([80, 75, 3, 4]), { status: 200, headers: { "content-type": "application/zip" } });
+  }) as typeof fetch;
+  const blob = await fetchBlob("/v1/projects/p/bundles/b1/download", "sf_t", ok, "http://api:8080");
+  assert.equal(blob.size, 4);
+  assert.equal(seen[0].url, "http://api:8080/v1/projects/p/bundles/b1/download");
+  assert.equal((seen[0].init.headers as Record<string, string>).Authorization, "Bearer sf_t");
+  const gone = (async () =>
+    new Response(JSON.stringify({ code: "NOT_FOUND", detail: "bundle expired", request_id: "req_9" }), {
+      status: 404,
+      headers: { "content-type": "application/problem+json" },
+    })) as typeof fetch;
+  await assert.rejects(fetchBlob("/v1/x", "t", gone, ""), (e: unknown) => e instanceof ApiError && e.code === "NOT_FOUND" && e.requestId === "req_9");
+  const html = (async () => new Response("<html>bad gateway</html>", { status: 502, statusText: "Bad Gateway" })) as typeof fetch;
+  await assert.rejects(fetchBlob("/v1/x", "t", html, ""), (e: unknown) => e instanceof ApiError && e.status === 502);
 });

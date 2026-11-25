@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from .redact import redact_request
+from .redact import redact_case
 from .schema import AIRequest, Hypothesis, ProposalResponse, Rejection
 
 SYSTEM = """You assist a deterministic data-forensics engine. You receive one REDACTED case:
@@ -86,8 +86,12 @@ def parse(text: str, node_ids: set[str]) -> tuple[list[Hypothesis], list[Rejecti
 
 
 def propose(req: AIRequest, provider) -> ProposalResponse:
-    finding, graph, counts = redact_request(req.finding, req.graph)
+    finding, graph, counts, reverse = redact_case(req.finding, req.graph)
     node_ids = {str(n.get("id")) for n in graph.get("nodes", []) if isinstance(n, dict)}
     text = provider.complete(SYSTEM, build_prompt(finding, graph))
     hyps, rejected = parse(text, node_ids)
+    # Refs were validated against the redacted ids; translate tokens back to real node ids
+    # locally so the engine can ground them.
+    hyps = [h.model_copy(update={"supporting_refs": [reverse.get(r, r) for r in h.supporting_refs],
+                                 "conflicting_refs": [reverse.get(r, r) for r in h.conflicting_refs]}) for h in hyps]
     return ProposalResponse(provider=provider.name, hypotheses=hyps, rejected=rejected, redaction=counts)
