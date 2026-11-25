@@ -7,12 +7,18 @@ Policy (SF-NFR privacy, §14): providers see structure, not payloads.
   this also neutralizes prompt-injection text planted in source data.
 * Anything that still looks like PII or a secret (emails, phones, cards, IBANs, tokens,
   IPs) is masked as a last line of defence.
+* Identifiers (node ids, logical ids, refs) can embed business keys such as a phone number
+  or an IBAN. In them every PII pattern is replaced by a stable token keyed with a
+  per-request random salt (equal ids stay equal and citable, values are not recoverable by
+  the provider); the token-to-id map stays local so cited refs are translated back.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
+import secrets
 from collections import Counter
 from typing import Any
 
@@ -36,6 +42,10 @@ SAFE_KEYS = {
 # On structural values only identity-revealing patterns are masked, so timestamps,
 # offsets and digests stay intact and remain citable.
 STRUCTURAL_PATTERNS = ("email", "secret")
+# Identifier keys: every PII pattern applies, replaced by a reversible salted token.
+ID_KEYS = {"id", "finding_id", "logical_id", "src", "dst", "refs", "evidence_refs", "supporting_refs", "conflicting_refs"}
+# Token digest alphabet: letters only, so a token never matches a digit-based pattern again.
+_LETTERS = str.maketrans("0123456789abcdef", "ghijklmnopabcdef")
 # Keys whose values are business data and must be replaced with typed placeholders.
 VALUE_KEYS = {"expected", "actual", "value", "values", "before", "after", "fields", "payload", "attrs"}
 # Free-text keys: removed entirely.
@@ -52,6 +62,29 @@ def _mask(s: str, counts: Counter[str], structural: bool = False) -> str:
     return s
 
 
+class _Ids:
+    """Salted, stable tokens for PII inside identifiers, with the local reverse map."""
+
+    def __init__(self, salt: bytes) -> None:
+        self.salt = salt
+        self.reverse: dict[str, str] = {}
+
+    def token(self, name: str, value: str) -> str:
+        d = hmac.new(self.salt, f"{name}:{value}".encode(), hashlib.sha256).hexdigest()[:12]
+        # Only characters a citable evidence reference may contain (schema._REF).
+        return f"#{name}-{d.translate(_LETTERS)}#"
+
+    def mask(self, s: str, counts: Counter[str]) -> str:
+        out = s
+        for name, pat in PATTERNS.items():
+            out, n = pat.subn(lambda m, name=name: self.token(name, m.group(0)), out)
+            if n:
+                counts[name] += n
+        if out != s:
+            self.reverse[out] = s
+        return out
+
+
 def _placeholder(v: Any, counts: Counter[str]) -> Any:
     counts["value"] += 1
     if isinstance(v, dict) and set(v) <= {"t", "v"}:
@@ -66,7 +99,7 @@ def _placeholder(v: Any, counts: Counter[str]) -> Any:
     return f"<{type(v).__name__}:{digest}>"
 
 
-def _walk(v: Any, counts: Counter[str], key: str | None = None) -> Any:
+def _walk(v: Any, counts: Counter[str], ids: _Ids, key: str | None = None) -> Any:
     if isinstance(v, dict):
         out: dict[str, Any] = {}
         for k, x in v.items():
@@ -76,25 +109,39 @@ def _walk(v: Any, counts: Counter[str], key: str | None = None) -> Any:
             if k in VALUE_KEYS:
                 out[k] = _placeholder(x, counts)
                 continue
-            out[k] = _walk(x, counts, k)
+            out[k] = _walk(x, counts, ids, k)
         return out
     if isinstance(v, list):
-        return [_walk(x, counts, key) for x in v]
+        return [_walk(x, counts, ids, key) for x in v]
     if isinstance(v, str):
         if len(v) > 200:
             counts["truncated"] += 1
             v = v[:200]
+        if key in ID_KEYS:
+            return ids.mask(v, counts)
         return _mask(v, counts, structural=key in SAFE_KEYS)
     return v
 
 
-def redact_request(finding: dict[str, Any], graph: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
-    """Return (finding, graph, counts) safe to send to an external provider."""
+def redact_case(finding: dict[str, Any], graph: dict[str, Any], salt: bytes | None = None
+                ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int], dict[str, str]]:
+    """Return (finding, graph, counts, reverse) safe to send to an external provider.
+
+    reverse maps every tokenized identifier back to the original; it never leaves the
+    process and is used to translate the refs a provider cites.
+    """
     counts: Counter[str] = Counter()
-    f = _walk(finding, counts)
-    g = _walk(graph, counts)
+    ids = _Ids(salt if salt is not None else secrets.token_bytes(16))
+    f = _walk(finding, counts, ids)
+    g = _walk(graph, counts, ids)
     # Nodes keep id/kind/source/time so proposals can cite them; give each a neutral label.
     for n in g.get("nodes", []) if isinstance(g, dict) else []:
         if isinstance(n, dict):
             n["label"] = f"{n.get('kind', 'node')}@{n.get('source') or '-'}"
-    return f, g, dict(counts)
+    return f, g, dict(counts), dict(ids.reverse)
+
+
+def redact_request(finding: dict[str, Any], graph: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
+    """Return (finding, graph, counts) safe to send to an external provider."""
+    f, g, counts, _ = redact_case(finding, graph)
+    return f, g, counts

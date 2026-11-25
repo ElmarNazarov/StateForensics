@@ -2,6 +2,7 @@
 
 import { Suspense } from "react";
 import { proj, useGet } from "@/lib/api";
+import { chainCheck } from "@/lib/audit";
 import { fmtTime, useI18n } from "@/lib/i18n";
 import { ProjectPage } from "@/components/ProjectPage";
 import { Empty, Id, Load } from "@/components/ui";
@@ -28,8 +29,9 @@ function Audit({ p }: { p: string }) {
       <Load q={q}>
         {(d) => {
           if (!d.items.length) return <Empty>{t("empty")}</Empty>;
-          // Each entry carries the previous hash: a break in the chain is shown, not hidden.
-          const broken = new Set(d.items.filter((e, i) => i > 0 && e.prev_hash !== d.items[i - 1].hash).map((e) => e.seq));
+          // Each entry carries the previous hash of the global chain. A break is shown, not hidden;
+          // where the predecessor belongs to another project the link is marked as not checkable here.
+          const { broken, unverifiable } = chainCheck(d.items);
           return (
             <div className="table-wrap">
               <table className="table">
@@ -62,6 +64,12 @@ function Audit({ p }: { p: string }) {
                       <td>
                         <Id v={e.hash} />
                         {broken.has(e.seq) ? <strong className="tone-bad"> ✕ chain</strong> : null}
+                        {unverifiable.has(e.seq) ? (
+                          <span className="dim" title={t("chainGapHelp")}>
+                            {" "}
+                            ⋯ {t("chainGap")}
+                          </span>
+                        ) : null}
                       </td>
                     </tr>
                   ))}
