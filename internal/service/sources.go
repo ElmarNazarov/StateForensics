@@ -368,9 +368,18 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	if err != nil {
 		return IngestResult{}, err
 	}
+	// A streaming source stays STREAMING whatever one run finds: the connector daemon keeps
+	// polling it, a failed run is recorded as last error with unknown completeness and a
+	// quarantined record as an open gap, and the next good read recovers. A snapshot source
+	// whose read fails is FAILED until it is read again.
+	streaming := IsStreamingAdapter(src.Spec.Adapter) || src.State == domain.SrcStreaming
+	failState := domain.SrcFailed
+	if streaming {
+		failState = domain.SrcStreaming
+	}
 	conn, err := sources.Open(src.Spec, s.sourceEnv(project))
 	if err != nil {
-		s.markSource(ctx, project, id, domain.SrcFailed, err.Error(), "", "")
+		s.markSource(ctx, project, id, failState, err.Error(), "", "")
 		return IngestResult{}, Invalid("open source: %v", err)
 	}
 	defer conn.Close()
@@ -379,7 +388,7 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	// completeness described data this run may have partly replaced (§8.3).
 	defer func() {
 		if err != nil {
-			s.markSource(context.WithoutCancel(ctx), project, id, domain.SrcFailed, err.Error(), "", "")
+			s.markSource(context.WithoutCancel(ctx), project, id, failState, err.Error(), "", "")
 		}
 	}()
 
@@ -466,9 +475,9 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	sort.Strings(digests)
 	batch.InputDigest = hashJSON(digests)
 	batch.Completeness = completeness
-	var prev []domain.IngestBatch
-	_, _ = s.Store.List(ctx, storage.KBatch, project, storage.ListQuery{Where: map[string]any{"source_id": id}, Limit: 100000}, &prev)
-	batch.Revision = len(prev) + 1
+	if batch.Revision, err = s.nextBatchRevision(ctx, project, id); err != nil {
+		return res, err
+	}
 	if err := s.Store.Create(ctx, storage.KBatch, project, batch.ID, batch); err != nil {
 		return res, err
 	}
@@ -486,10 +495,10 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 		}
 	}
 	state := domain.SrcCreated
-	if strings.Contains(src.Spec.Adapter, "debezium") || strings.Contains(src.Spec.Adapter, "kafka") || strings.Contains(src.Spec.Adapter, "rabbit") {
+	switch {
+	case streaming:
 		state = domain.SrcStreaming
-	}
-	if len(res.Gaps) > 0 {
+	case len(res.Gaps) > 0:
 		state = domain.SrcGapDetected
 	}
 	s.markSource(ctx, project, id, state, "", completeness, watermark)
@@ -498,15 +507,50 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	return res, nil
 }
 
-// markSource records the source state. A failed read sets completeness to unknown; a
-// finished read records its completeness and the connector-reported watermark (the time
-// of the read when the connector reports none).
+// IsStreamingAdapter reports whether an adapter reads a continuous stream (CDC, Kafka,
+// RabbitMQ mirror) that the connector daemon polls.
+func IsStreamingAdapter(adapter string) bool {
+	return strings.Contains(adapter, "debezium") || strings.Contains(adapter, "kafka") || strings.Contains(adapter, "rabbit")
+}
+
+// nextBatchRevision returns the next revision of a source's ingest batches from a monotonic
+// per-source counter (updated atomically on the source record). A source without a counter
+// yet continues after the highest revision of its existing batches.
+func (s *Service) nextBatchRevision(ctx context.Context, project, id string) (int, error) {
+	var src domain.Source
+	if err := s.Store.Get(ctx, storage.KSource, project, id, &src); err != nil {
+		return 0, err
+	}
+	floor := 0
+	if src.BatchRevision == 0 {
+		var prev []domain.IngestBatch
+		if err := listAll(ctx, s.Store, storage.KBatch, project, map[string]any{"source_id": id}, &prev); err != nil {
+			return 0, err
+		}
+		floor = len(prev)
+		for _, b := range prev {
+			floor = max(floor, b.Revision)
+		}
+	}
+	rev := 0
+	err := s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
+		src.BatchRevision = max(src.BatchRevision, floor) + 1
+		rev = src.BatchRevision
+		return nil
+	})
+	return rev, err
+}
+
+// markSource records the source state. A failed read (state FAILED, or a last error on a
+// streaming source that stays STREAMING) sets completeness to unknown; a finished read
+// records its completeness and the connector-reported watermark (the time of the read when
+// the connector reports none).
 func (s *Service) markSource(ctx context.Context, project, id, state, lastErr, completeness, watermark string) {
 	var src domain.Source
 	_ = s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
 		src.State, src.LastError, src.UpdatedAt = state, lastErr, s.Now()
 		switch {
-		case state == domain.SrcFailed:
+		case state == domain.SrcFailed || lastErr != "":
 			src.Completeness = "unknown"
 		case completeness != "":
 			src.Completeness = completeness
