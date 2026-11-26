@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -61,5 +62,32 @@ func TestWebhookReplayAcrossReplicasAndProjectScopedSecrets(t *testing.T) {
 	restarted := mk()
 	if _, err := restarted.ReceiveWebhook(ctx, pb.ID, srcB.ID, sigB, "", payload); code(err) != service.CodeConflict {
 		t.Fatalf("replay after restart must be a conflict, got %v", err)
+	}
+}
+
+// the replay key of a delivery whose ingest failed after verification is released, so
+// the sender's retry of the same signed body is accepted; once a delivery has been ingested a
+// replay is still refused.
+func TestWebhookRetryAfterFailedIngestIsAccepted(t *testing.T) {
+	svc := newSvc(t)
+	ctx := as("alice")
+	t.Setenv("SF_SECRET_WH_RETRY", "whsec-retry")
+	prj := m(svc.CreateProject(ctx, service.CreateProject{Name: "wh"}))
+	src := m(svc.CreateSource(ctx, prj.ID, webhookSpec("env://SF_SECRET_WH_RETRY")))
+	m(svc.ApproveSource(ctx, prj.ID, src.ID))
+	payload := []byte(`{"event_id":"e-1","order_id":"A1"}`)
+	sig := sources.SignWebhook([]byte("whsec-retry"), fixed, payload)
+	// The ingest fails after the signature was verified (here: the request is cancelled while
+	// the engine normalizes the records).
+	failing, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := svc.ReceiveWebhook(failing, prj.ID, src.ID, sig, "n-1", payload); err == nil {
+		t.Fatal("expected the cancelled delivery to fail")
+	}
+	if n, err := svc.ReceiveWebhook(ctx, prj.ID, src.ID, sig, "n-1", payload); err != nil || n != 1 {
+		t.Fatalf("retry after a failed ingest: n=%d err=%v", n, err)
+	}
+	if _, err := svc.ReceiveWebhook(ctx, prj.ID, src.ID, sig, "n-2", payload); code(err) != service.CodeConflict {
+		t.Fatalf("replay of an ingested delivery must be a conflict, got %v", err)
 	}
 }

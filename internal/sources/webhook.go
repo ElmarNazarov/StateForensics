@@ -35,6 +35,8 @@ func (w webhookConnector) Close() error { return nil }
 type NonceStore interface {
 	// Seen records key and reports whether it had already been recorded within ttl.
 	Seen(ctx context.Context, key string, ttl time.Duration, now time.Time) (bool, error)
+	// Release forgets a key recorded by Seen, for a delivery that was not ingested.
+	Release(ctx context.Context, key string) error
 }
 
 // MemNonces is an in-process NonceStore.
@@ -59,6 +61,39 @@ func (n *MemNonces) Seen(_ context.Context, key string, ttl time.Duration, now t
 	}
 	n.m[key] = now
 	return false, nil
+}
+
+func (n *MemNonces) Release(_ context.Context, key string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.m, key)
+	return nil
+}
+
+// parseWebhookSignature splits an X-SF-Signature header into its timestamp and signature.
+func parseWebhookSignature(sigHeader string) (ts, sig string) {
+	for _, part := range strings.Split(sigHeader, ",") {
+		k, v, _ := strings.Cut(strings.TrimSpace(part), "=")
+		switch k {
+		case "t":
+			ts = v
+		case "v1":
+			sig = v
+		}
+	}
+	return ts, sig
+}
+
+// WebhookReplayKeys are the replay-protection keys VerifyWebhook records for a delivery: the
+// signature and, when given, the nonce. A receiver releases them when it could not ingest a
+// verified delivery, so the sender's retry is not refused as a replay.
+func WebhookReplayKeys(spec domain.SourceSpec, sigHeader, nonce string) []string {
+	_, sig := parseWebhookSignature(sigHeader)
+	keys := []string{spec.SourceID + "|s|" + strings.ToLower(sig)}
+	if nonce != "" {
+		keys = append(keys, spec.SourceID+"|n|"+nonce)
+	}
+	return keys
 }
 
 var (
@@ -87,16 +122,7 @@ func VerifyWebhook(ctx context.Context, spec domain.SourceSpec, secret []byte, s
 	if len(secret) == 0 {
 		return nil, ErrWebhookSignature
 	}
-	var ts, sig string
-	for _, part := range strings.Split(sigHeader, ",") {
-		k, v, _ := strings.Cut(strings.TrimSpace(part), "=")
-		switch k {
-		case "t":
-			ts = v
-		case "v1":
-			sig = v
-		}
-	}
+	ts, sig := parseWebhookSignature(sigHeader)
 	sec, err := strconv.ParseInt(ts, 10, 64)
 	if err != nil || sig == "" {
 		return nil, ErrWebhookSignature
@@ -111,18 +137,25 @@ func VerifyWebhook(ctx context.Context, spec domain.SourceSpec, secret []byte, s
 	if nonces == nil {
 		return nil, errors.New("webhook replay store unavailable")
 	}
-	keys := []string{spec.SourceID + "|s|" + strings.ToLower(sig)}
-	if nonce != "" {
-		keys = append(keys, spec.SourceID+"|n|"+nonce)
+	// Keys recorded by this call are released again when a later key turns out to be a
+	// replay (or the store fails), so a refused request leaves nothing behind.
+	var recorded []string
+	undo := func() {
+		for _, k := range recorded {
+			_ = nonces.Release(context.WithoutCancel(ctx), k)
+		}
 	}
-	for _, key := range keys {
+	for _, key := range WebhookReplayKeys(spec, sigHeader, nonce) {
 		seen, err := nonces.Seen(ctx, key, 2*WebhookTolerance, now)
 		if err != nil {
+			undo()
 			return nil, fmt.Errorf("webhook replay store: %w", err)
 		}
 		if seen {
+			undo()
 			return nil, ErrWebhookReplay
 		}
+		recorded = append(recorded, key)
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
