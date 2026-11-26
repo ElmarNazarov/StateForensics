@@ -2,11 +2,14 @@ package sources
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -23,6 +26,7 @@ type sqlConnector struct {
 	driver string
 	secret string
 	loaded bool
+	readID string
 	rows   []row
 	tables []string
 	bound  map[string]string
@@ -204,33 +208,79 @@ func (c *sqlConnector) snapshot(ctx context.Context) error {
 // takeSnapshot is the snapshot read (a variable so tests can substitute the database).
 var takeSnapshot = (*sqlConnector).snapshot
 
+// SetSQLSnapshotForTest replaces the database read of every SQL connector with fixed rows
+// and boundary values (tests of the service layer; it never touches a database). It returns
+// a function that restores the real read.
+func SetSQLSnapshotForTest(read func() (rows []map[string]*string, boundary map[string]string)) (restore func()) {
+	orig := takeSnapshot
+	takeSnapshot = func(c *sqlConnector, _ context.Context) error {
+		rs, b := read()
+		c.bound = map[string]string{"isolation": "repeatable-read", "read_only": "true"}
+		for k, v := range b {
+			c.bound[k] = v
+		}
+		for _, f := range rs {
+			cp := make(map[string]*string, len(f)+1)
+			for k, v := range f {
+				cp[k] = v
+			}
+			c.rows = append(c.rows, row{fields: cp})
+		}
+		c.loaded = true
+		return nil
+	}
+	return func() { takeSnapshot = orig }
+}
+
 // ReadPage pages through one REPEATABLE READ snapshot. Each connector instance takes a new
 // snapshot and reads it from the first row: a cursor stored by an earlier snapshot indexes
 // different rows and is ignored, so a re-ingest never resumes into a stale position.
+//
+// Ledger identity is scoped to the read: records carry the partition "snapshot:<read id>"
+// with the row position as offset, and (without a declared event id field) the event id
+// "snap:<read id>:<n>". A re-snapshot is therefore a new set of observations of the same
+// entities, never a conflicting redelivery of the earlier snapshot's positions (row order and
+// row count change between snapshots); the newest observation is the current state.
 func (c *sqlConnector) ReadPage(ctx context.Context, cursor map[string]string, limit int) (Page, error) {
-	part := "snapshot"
+	const cursorKey = "snapshot"
 	start := 0
 	if c.loaded {
-		start, _ = strconv.Atoi(cursor[part])
-	} else if err := takeSnapshot(c, ctx); err != nil {
-		return Page{}, err
+		start, _ = strconv.Atoi(cursor[cursorKey])
+	} else {
+		if err := takeSnapshot(c, ctx); err != nil {
+			return Page{}, err
+		}
+		c.readID = snapshotReadID(c.bound, c.env.Now())
+		c.bound["snapshot_id"] = c.readID
 	}
 	if limit <= 0 {
 		limit = 5000
 	}
+	part := "snapshot:" + c.readID
 	end := min(start+limit, len(c.rows))
-	pg := Page{Next: map[string]string{part: strconv.Itoa(end)}, Done: end >= len(c.rows), Completeness: "snapshot-boundary", Method: "sql-repeatable-read", Boundary: c.bound, Fresh: start == 0}
+	pg := Page{Next: map[string]string{cursorKey: strconv.Itoa(end)}, Done: end >= len(c.rows), Completeness: "snapshot-boundary", Method: "sql-repeatable-read", Boundary: c.bound, Fresh: start == 0}
 	now := c.env.Now()
 	for i := start; i < end; i++ {
 		f := c.rows[i].fields
 		delete(f, "_table")
 		rec := buildRecord(c.spec, part, strconv.Itoa(i+1), f, now)
 		if rec.EventID == nil {
-			rec.EventID = sp(fmt.Sprintf("snap:%s:%d", c.bound["pg_snapshot"]+c.bound["gtid_executed"], i+1))
+			rec.EventID = sp(fmt.Sprintf("snap:%s:%d", c.readID, i+1))
 		}
 		pg.Records = append(pg.Records, rec)
 	}
 	return pg, nil
+}
+
+// snapshotReadID identifies one snapshot read: the read time (fixed width, so partitions of
+// later reads sort after earlier ones when event times tie) and a digest of the database
+// snapshot position plus random bytes, so two reads never share ledger positions even when
+// the database snapshot id is unchanged or unavailable (MySQL without GTID).
+func snapshotReadID(bound map[string]string, now time.Time) string {
+	nonce := make([]byte, 8)
+	_, _ = rand.Read(nonce)
+	d := digest([]byte(bound["pg_snapshot"] + "|" + bound["gtid_executed"] + "|" + hex.EncodeToString(nonce)))
+	return fmt.Sprintf("%019d-%s", now.UTC().UnixNano(), d[7:19])
 }
 
 func (c *sqlConnector) Close() error { return c.db.Close() }
