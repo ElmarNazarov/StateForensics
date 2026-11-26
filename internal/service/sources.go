@@ -332,6 +332,7 @@ type eventHead struct {
 	Offset       *string `json:"offset"`
 	EntityType   string  `json:"entity_type"`
 	ObservedTime string  `json:"observed_time"`
+	EventTime    *string `json:"event_time"`
 	Digest       string  `json:"digest"`
 }
 
@@ -719,11 +720,36 @@ func (s *Service) ResolveGap(ctx context.Context, project, gapID, note string) (
 		return domain.Gap{}, err
 	}
 	var g domain.Gap
+	if err := s.Store.Get(ctx, storage.KGap, project, gapID, &g); err != nil {
+		return domain.Gap{}, err
+	}
+	if g.Reason == legacyRetentionGapReason && !g.Resolved && !s.freshCompleteReadAfter(ctx, project, g.SourceID, g.DetectedAt) {
+		return domain.Gap{}, Conflict("retention purged ledger events of this source: the gap can be resolved only after a fresh complete read of the source taken after %s", g.DetectedAt.UTC().Format(time.RFC3339))
+	}
 	err = s.Store.Update(ctx, storage.KGap, project, gapID, &g, func() error { g.Resolved, g.ResolvedBy = true, p.Subject; return nil })
 	if err == nil {
 		s.audit(ctx, project, "gap.resolve", gapID, map[string]string{"note": note})
 	}
 	return g, err
+}
+
+// legacyRetentionGapReason marks the gap an earlier release opened when retention removed
+// ledger events, including the events that defined current state. Those entities are only
+// back in the ledger after a fresh complete read.
+const legacyRetentionGapReason = "retention purged ledger events observed before the cutoff"
+
+// freshCompleteReadAfter reports whether the source's latest complete snapshot (read in full
+// from its start by one run) was taken after t.
+func (s *Service) freshCompleteReadAfter(ctx context.Context, project, sourceID string, t time.Time) bool {
+	var sm snapshotMembers
+	if s.Store.Get(ctx, storage.KSnapshotMembers, project, sourceID, &sm) != nil {
+		return false
+	}
+	var b domain.IngestBatch
+	if s.Store.Get(ctx, storage.KBatch, project, sm.BatchID, &b) != nil {
+		return false
+	}
+	return b.CreatedAt.After(t)
 }
 
 func (s *Service) ListCheckpoints(ctx context.Context, project, sourceID string) ([]domain.Checkpoint, error) {

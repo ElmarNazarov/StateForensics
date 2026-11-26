@@ -72,6 +72,20 @@ func storeSuite(t *testing.T, s Store) {
 	if evs2, _ := s.ListEvents(ctx, "p2", EventFilter{}); len(evs2) != 0 {
 		t.Fatal("events leaked across projects")
 	}
+	// Retention purges exactly the given events of the given source.
+	if r, err := s.AppendEvents(ctx, "p3", []domain.LedgerEvent{ev("E1", "1", "x"), ev("E2", "2", "y")}); err != nil || len(r.Inserted) != 2 {
+		t.Fatalf("insert: %+v %v", r, err)
+	}
+	p3, _ := s.ListEvents(ctx, "p3", EventFilter{})
+	if n, err := s.PurgeEvents(ctx, "p3", "other-source", []int64{p3[0].Seq}); err != nil || n != 0 {
+		t.Fatalf("purge of another source removed %d events (%v)", n, err)
+	}
+	if n, err := s.PurgeEvents(ctx, "p3", "wms", []int64{p3[0].Seq}); err != nil || n != 1 {
+		t.Fatalf("purge: n=%d err=%v", n, err)
+	}
+	if left, _ := s.ListEvents(ctx, "p3", EventFilter{}); len(left) != 1 || left[0].EventID != "E2" {
+		t.Fatalf("purge kept %+v", left)
+	}
 
 	// Checkpoints are monotonic.
 	cp := domain.Checkpoint{ID: "src/p0", SourceID: "src", Partition: "p0", Cursor: "10"}

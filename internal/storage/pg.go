@@ -300,8 +300,11 @@ func (s *PGStore) ListEvents(ctx context.Context, project string, f EventFilter)
 	return out, rows.Err()
 }
 
-func (s *PGStore) PurgeEvents(ctx context.Context, project, source string, olderThan time.Time) (int, error) {
-	t, err := s.pool.Exec(ctx, `DELETE FROM events WHERE project_id=$1 AND ($2 = '' OR source=$2) AND observed_time < $3`, project, source, olderThan.UTC().Format(time.RFC3339Nano))
+func (s *PGStore) PurgeEvents(ctx context.Context, project, source string, seqs []int64) (int, error) {
+	if len(seqs) == 0 {
+		return 0, nil
+	}
+	t, err := s.pool.Exec(ctx, `DELETE FROM events WHERE project_id=$1 AND source=$2 AND seq = ANY($3) AND NOT redelivery`, project, source, seqs)
 	if err != nil {
 		return 0, err
 	}
