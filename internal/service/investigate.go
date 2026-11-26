@@ -46,7 +46,7 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 	if cutoff == "" {
 		cutoff = rec.Cutoff
 	}
-	completeness, _, err := s.completenessFor(ctx, project, rec.Sources)
+	completeness, _, err := s.completenessFor(ctx, project, rec.Sources, cutoff)
 	if err != nil {
 		return nil, err
 	}
