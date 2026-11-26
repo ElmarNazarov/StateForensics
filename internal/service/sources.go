@@ -734,13 +734,24 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 		}
 		return 0, errf(CodeUnauthenticated, 401, "%v", err)
 	}
+	// The replay keys were recorded by the verification. A delivery that is not ingested
+	// releases them, so the sender's retry of the same signed body is accepted; a delivery
+	// that was ingested keeps them, so a replay is refused.
+	release := func() {
+		ns := s.nonceStore(project)
+		for _, k := range sources.WebhookReplayKeys(src.Spec, sig, nonce) {
+			_ = ns.Release(context.WithoutCancel(ctx), k)
+		}
+	}
 	salt, err := s.projectSalt(ctx, project)
 	if err != nil {
+		release()
 		return 0, err
 	}
 	batch := domain.IngestBatch{ID: domain.NewID("bat"), SourceID: src.ID, Method: "push", CreatedAt: s.Now(), Completeness: "unknown"}
 	digests := []string{}
 	if err := s.ingestPage(ctx, project, src, salt, &batch, sources.Page{Records: recs}, &digests, nil); err != nil {
+		release()
 		return 0, err
 	}
 	batch.InputDigest = hashJSON(digests)

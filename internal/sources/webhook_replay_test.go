@@ -34,4 +34,17 @@ func TestWebhookReplayWithFreshNonceRejected(t *testing.T) {
 	if _, err := VerifyWebhook(ctx, spec, secret, sig2, "nonce-a", body, now2, n); !errors.Is(err, ErrWebhookReplay) {
 		t.Fatalf("reused nonce accepted: %v", err)
 	}
+	// The refused request left no key behind: the same signed request with a fresh nonce is
+	// accepted, and a released key can be used again by a retry.
+	if _, err := VerifyWebhook(ctx, spec, secret, sig2, "nonce-c", body, now2, n); err != nil {
+		t.Fatalf("refused request recorded its signature: %v", err)
+	}
+	for _, k := range WebhookReplayKeys(spec, sig2, "nonce-c") {
+		if err := n.Release(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := VerifyWebhook(ctx, spec, secret, sig2, "nonce-c", body, now2, n); err != nil {
+		t.Fatalf("retry after release refused: %v", err)
+	}
 }
