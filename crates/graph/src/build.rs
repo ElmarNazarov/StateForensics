@@ -156,15 +156,24 @@ impl<'a> CauseIndex<'a> {
         CauseIndex { by_id, by_source_id }
     }
 
+    /// A ref is read both as a literal event id and as `<source>:<id>`. When the two readings
+    /// name different events (an event id may itself contain ':'), the ref is ambiguous.
     pub fn resolve(&self, cref: &str) -> ResolvedCause<'a> {
-        if let Some((src, id)) = cref.split_once(':')
-            && let Some(evs) = self.by_source_id.get(&(src, id))
-        {
-            return ResolvedCause { events: evs.clone(), ambiguous: false };
+        let qualified = cref.split_once(':').and_then(|(src, id)| self.by_source_id.get(&(src, id))).cloned().unwrap_or_default();
+        let bare = self.by_id.get(cref).cloned().unwrap_or_default();
+        let ident = |e: &&CanonicalEvent| (e.source.clone(), e.event_id.clone());
+        let named: BTreeSet<(String, String)> = qualified.iter().map(ident).collect();
+        // Redeliveries of one source event are one target; distinct targets make it ambiguous
+        // (a bare id naming events of several sources, or both readings naming different events).
+        let mut targets = named.clone();
+        let mut events = qualified;
+        for e in bare {
+            if !named.contains(&ident(&e)) {
+                targets.insert(ident(&e));
+                events.push(e);
+            }
         }
-        let evs = self.by_id.get(cref).cloned().unwrap_or_default();
-        let sources: BTreeSet<&str> = evs.iter().map(|e| e.source.as_str()).collect();
-        ResolvedCause { ambiguous: sources.len() > 1, events: evs }
+        ResolvedCause { ambiguous: targets.len() > 1, events }
     }
 }
 
