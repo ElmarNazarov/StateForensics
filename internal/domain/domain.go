@@ -162,6 +162,12 @@ type Source struct {
 	Watermark      string     `json:"watermark,omitempty"`
 	Completeness   string     `json:"completeness"`
 	Revoked        bool       `json:"revoked"`
+	// BatchRevision is the revision of the source's latest ingest batch (a monotonic counter).
+	BatchRevision int `json:"batch_revision,omitempty"`
+	// HistoryPurgedUntil is set when retention removed superseded ledger events: the state of
+	// some entity before this time (RFC 3339) is no longer fully recorded, so a reconciliation
+	// with an earlier cutoff cannot treat the source as complete.
+	HistoryPurgedUntil string `json:"history_purged_until,omitempty"`
 }
 
 type Checkpoint struct {

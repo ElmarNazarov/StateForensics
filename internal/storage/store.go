@@ -93,7 +93,9 @@ type Store interface {
 	// conflicting content for the same offset/event id is returned as conflicts and not stored.
 	AppendEvents(ctx context.Context, project string, evs []domain.LedgerEvent) (LedgerResult, error)
 	ListEvents(ctx context.Context, project string, f EventFilter) ([]domain.LedgerEvent, error)
-	PurgeEvents(ctx context.Context, project, source string, olderThan time.Time) (int, error)
+	// PurgeEvents deletes the given ledger events (by seq) of one source. Retention decides
+	// which events may go: only history superseded by a newer event of the same entity.
+	PurgeEvents(ctx context.Context, project, source string, seqs []int64) (int, error)
 
 	// CommitCheckpoint advances a source cursor only when expectedSeq matches (monotonic, restart-safe).
 	CommitCheckpoint(ctx context.Context, project string, cp domain.Checkpoint, expectedSeq int64) error

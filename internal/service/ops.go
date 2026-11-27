@@ -189,7 +189,9 @@ func (s *Service) scheduleBlocked(ctx context.Context, sc domain.Schedule) strin
 // ---------------------------------------------------------------- retention
 
 // PurgeExpired applies retention: expired quarantine records and artifacts (CAS + metadata)
-// are deleted unless the project is under legal hold. Returns counts per kind.
+// are deleted unless the project is under legal hold, and ledger history older than the
+// sanitized retention period that newer events superseded is purged (purgeSupersededEvents;
+// the events that define current state are kept). Returns counts per kind.
 func (s *Service) PurgeExpired(ctx context.Context) map[string]int {
 	out := map[string]int{}
 	var projects []domain.Project
@@ -225,11 +227,11 @@ func (s *Service) PurgeExpired(ctx context.Context) map[string]int {
 			_ = listAll(ctx, s.Store, storage.KSource, pr.ID, nil, &srcs)
 			cut := s.Now().Add(-time.Duration(pr.Retention.SanitizedDays) * 24 * time.Hour)
 			for _, src := range srcs {
-				n, _ := s.Store.PurgeEvents(ctx, pr.ID, src.Spec.SourceID, cut)
-				out["events"] += n
-				if n > 0 {
-					s.recordRetentionGap(ctx, pr.ID, src, cut)
+				n, err := s.purgeSupersededEvents(ctx, pr.ID, src, cut)
+				if err != nil {
+					s.audit(ctx, pr.ID, "retention.error", src.ID, map[string]string{"source": src.Spec.SourceID, "error": err.Error()})
 				}
+				out["events"] += n
 			}
 		}
 	}
@@ -246,29 +248,6 @@ func (s *Service) deleteUnreferencedObject(ctx context.Context, class, digest st
 		return
 	}
 	_ = s.CAS.Delete(ctx, class, digest)
-}
-
-// retentionGapReason marks the gap opened when retention removes ledger events of a source.
-const retentionGapReason = "retention purged ledger events observed before the cutoff"
-
-// recordRetentionGap keeps absence honest after a ledger purge: the purged events may be the
-// only record of entities that still exist in the source, so the source is no longer complete
-// and reconciliation must report SOURCE_GAP instead of a confirmed missing record (§8.3).
-// One open retention gap per source is kept and extended; a human resolves it after the
-// source has been re-ingested in full.
-func (s *Service) recordRetentionGap(ctx context.Context, project string, src domain.Source, cut time.Time) {
-	to := cut.UTC().Format(time.RFC3339Nano)
-	var gaps []domain.Gap
-	_ = listAll(ctx, s.Store, storage.KGap, project, map[string]any{"source_id": src.ID, "resolved": false, "reason": retentionGapReason}, &gaps)
-	if len(gaps) > 0 {
-		var g domain.Gap
-		_ = s.Store.Update(ctx, storage.KGap, project, gaps[0].ID, &g, func() error { g.To = to; return nil })
-		return
-	}
-	g := domain.Gap{ID: domain.NewID("gap"), SourceID: src.ID, Source: src.Spec.SourceID, To: to, Reason: retentionGapReason, DetectedAt: s.Now()}
-	if s.Store.Create(ctx, storage.KGap, project, g.ID, g) == nil {
-		s.audit(ctx, project, "retention.gap", g.ID, map[string]string{"source": src.Spec.SourceID, "purged_before": to})
-	}
 }
 
 // ---------------------------------------------------------------- ops / capabilities

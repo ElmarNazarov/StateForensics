@@ -525,14 +525,20 @@ func (s *FileStore) ListEvents(_ context.Context, project string, f EventFilter)
 	return out, nil
 }
 
-func (s *FileStore) PurgeEvents(_ context.Context, project, source string, olderThan time.Time) (int, error) {
+func (s *FileStore) PurgeEvents(_ context.Context, project, source string, seqs []int64) (int, error) {
+	if len(seqs) == 0 {
+		return 0, nil
+	}
+	drop := make(map[int64]bool, len(seqs))
+	for _, q := range seqs {
+		drop[q] = true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	kept := s.events[project][:0]
 	n := 0
 	for _, e := range s.events[project] {
-		t, _ := time.Parse(time.RFC3339Nano, e.ObservedTime)
-		if (source == "" || e.Source == source) && t.Before(olderThan) {
+		if e.Source == source && drop[e.Seq] {
 			delete(s.byID, project+"|"+e.Source+"|"+e.EventID)
 			if e.Offset != "" {
 				delete(s.byOffset, project+"|"+e.Source+"|"+e.Partition+"|"+e.Offset)

@@ -57,6 +57,16 @@ func (n storeNonces) Seen(ctx context.Context, key string, ttl time.Duration, no
 	}
 }
 
+// Release forgets a recorded key (the delivery that recorded it was not ingested).
+func (n storeNonces) Release(ctx context.Context, key string) error {
+	h := sha256.Sum256([]byte(key))
+	err := n.st.Delete(ctx, storage.KWebhookNonce, n.project, "whn_"+hex.EncodeToString(h[:]))
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
 // purgeWebhookNonces deletes expired replay records of one project.
 func (s *Service) purgeWebhookNonces(ctx context.Context, project string) int {
 	var ns []webhookNonce

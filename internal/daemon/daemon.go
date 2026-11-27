@@ -49,41 +49,50 @@ func Worker(ctx context.Context, svc *service.Service, owner string, concurrency
 	svc.Jobs.Run(ctx, owner, concurrency)
 }
 
-// Connector submits an ingest job for every source in the STREAMING state each interval.
+// Connector submits an ingest job for every streaming source each interval (see pollStreaming).
 // Idempotency keys are bucketed per interval so restarts do not double-submit.
 func Connector(ctx context.Context, svc *service.Service, interval time.Duration) {
 	every(ctx, interval, func() { pollStreaming(ctx, svc, interval) })
 }
 
-// pollStreaming submits one ingest job per approved STREAMING source across all projects,
-// paging through the whole source list. It returns the ids of the sources it polled.
+// pollStreaming submits one ingest job per approved streaming source across all projects,
+// paging through the whole source list. It returns the ids of the sources it polled. A
+// source is polled in the STREAMING state, and a streaming adapter (CDC, Kafka, RabbitMQ) also
+// when its last run failed or found a gap: one transient error or quarantined record must not
+// end ingestion, and the next good read recovers the source.
 func pollStreaming(ctx context.Context, svc *service.Service, interval time.Duration) []string {
 	var polled []string
 	bucket := time.Now().Unix() / int64(interval.Seconds())
-	q := storage.ListQuery{Where: map[string]any{"state": domain.SrcStreaming, "approved": true}, Limit: 1000}
-	for {
-		var page []domain.Source
-		next, err := svc.Store.List(ctx, storage.KSource, "*", q, &page)
-		if err != nil {
-			slog.Error("list sources", "err", err)
-			return polled
-		}
-		for _, src := range page {
-			if src.State != domain.SrcStreaming || !src.Approved || src.Revoked {
-				continue
+	for _, state := range []string{domain.SrcStreaming, domain.SrcFailed, domain.SrcGapDetected} {
+		q := storage.ListQuery{Where: map[string]any{"state": state, "approved": true}, Limit: 1000}
+		for {
+			var page []domain.Source
+			next, err := svc.Store.List(ctx, storage.KSource, "*", q, &page)
+			if err != nil {
+				slog.Error("list sources", "err", err)
+				return polled
 			}
-			polled = append(polled, src.ID)
-			actor := auth.With(ctx, &auth.Principal{Subject: orDefault(src.ApprovedBy, "svc:connector"), Kind: "service"})
-			key := fmt.Sprintf("stream-%s-%d", src.ID, bucket)
-			if _, err := svc.Jobs.Submit(actor, src.ProjectID, "ingest", map[string]any{"source_id": src.ID, "max_pages": 16}, key); err != nil {
-				slog.Warn("stream poll", "source", src.ID, "err", service.AsError(err).Message)
+			for _, src := range page {
+				if src.State != state || !src.Approved || src.Revoked {
+					continue
+				}
+				if state != domain.SrcStreaming && !service.IsStreamingAdapter(src.Spec.Adapter) {
+					continue
+				}
+				polled = append(polled, src.ID)
+				actor := auth.With(ctx, &auth.Principal{Subject: orDefault(src.ApprovedBy, "svc:connector"), Kind: "service"})
+				key := fmt.Sprintf("stream-%s-%d", src.ID, bucket)
+				if _, err := svc.Jobs.Submit(actor, src.ProjectID, "ingest", map[string]any{"source_id": src.ID, "max_pages": 16}, key); err != nil {
+					slog.Warn("stream poll", "source", src.ID, "err", service.AsError(err).Message)
+				}
 			}
+			if next == "" {
+				break
+			}
+			q.After = next
 		}
-		if next == "" {
-			return polled
-		}
-		q.After = next
 	}
+	return polled
 }
 
 func orDefault(s, d string) string {
