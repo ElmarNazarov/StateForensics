@@ -87,8 +87,10 @@ type pipelineOut struct {
 }
 
 // completenessFor maps source state and open gaps to the engine's completeness model. Absence
-// is never inferred from a source that is not complete (§8.3).
-func (s *Service) completenessFor(ctx context.Context, project string, names []string) (map[string]any, []string, error) {
+// is never inferred from a source that is not complete (§8.3). A cutoff before the time up to
+// which retention purged superseded history of the source cannot be evaluated from the ledger:
+// the source is reported as having a gap for it.
+func (s *Service) completenessFor(ctx context.Context, project string, names []string, cutoff string) (map[string]any, []string, error) {
 	var all []domain.Source
 	if err := listAll(ctx, s.Store, storage.KSource, project, nil, &all); err != nil {
 		return nil, nil, err
@@ -121,6 +123,8 @@ func (s *Service) completenessFor(ctx context.Context, project string, names []s
 			c["status"], c["note"] = "unknown", "last read or validation failed"
 		case open[src.ID] > 0:
 			c["status"], c["note"] = "gap", fmt.Sprintf("%d unresolved gap(s)", open[src.ID])
+		case laterTime(src.HistoryPurgedUntil, cutoff):
+			c["status"], c["note"] = "gap", "retention purged superseded history up to "+src.HistoryPurgedUntil+"; the cutoff predates it"
 		case src.Completeness == "declared-complete" || src.Completeness == "snapshot-boundary":
 			c["status"] = "complete"
 		case src.Completeness == "offset-watermark" || src.Completeness == "watermark":
@@ -368,7 +372,7 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 		})
 		return nil, err
 	}
-	completeness, _, err := s.completenessFor(ctx, project, srcNames)
+	completeness, _, err := s.completenessFor(ctx, project, srcNames, req.Cutoff)
 	if err != nil {
 		return fail(err)
 	}

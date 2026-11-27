@@ -67,3 +67,30 @@ func TestBootstrapAdminIssuesOnlyOnce(t *testing.T) {
 		t.Fatal("a pod that did not issue the token must not write a token file")
 	}
 }
+
+// a streaming adapter whose last read failed or found a
+// gap is still polled, so a transient error or a quarantined record does not end ingestion.
+// Snapshot sources in those states, and unapproved or revoked sources, are not polled.
+func TestConnectorKeepsPollingFailedStreamingSources(t *testing.T) {
+	svc := newSvc(t)
+	ctx := context.Background()
+	srcs := []domain.Source{
+		{ID: "src_failed_kafka", ProjectID: "p", State: domain.SrcFailed, Approved: true, Spec: domain.SourceSpec{Adapter: "kafka-v1"}},
+		{ID: "src_gap_debezium", ProjectID: "p", State: domain.SrcGapDetected, Approved: true, Spec: domain.SourceSpec{Adapter: "debezium-postgres-v1"}},
+		{ID: "src_failed_csv", ProjectID: "p", State: domain.SrcFailed, Approved: true, Spec: domain.SourceSpec{Adapter: "csv-v1"}},
+		{ID: "src_failed_revoked", ProjectID: "p", State: domain.SrcFailed, Approved: true, Revoked: true, Spec: domain.SourceSpec{Adapter: "kafka-v1"}},
+		{ID: "src_paused_kafka", ProjectID: "p", State: domain.SrcPaused, Approved: true, Spec: domain.SourceSpec{Adapter: "kafka-v1"}},
+	}
+	for _, src := range srcs {
+		if err := svc.Store.Put(ctx, storage.KSource, src.ProjectID, src.ID, src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[string]bool{}
+	for _, id := range pollStreaming(ctx, svc, time.Minute) {
+		got[id] = true
+	}
+	if !got["src_failed_kafka"] || !got["src_gap_debezium"] || len(got) != 2 {
+		t.Fatalf("polled %v, want exactly the failed kafka and gap debezium sources", got)
+	}
+}

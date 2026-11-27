@@ -4,7 +4,7 @@ Positive, negative, missing-information and denial cases are covered where liste
 
 | Requirement | Tests |
 |---|---|
-| SF-FR-38 | `internal/cas/cas_test.go::TestFSRoundTripAndIntegrity`<br>`internal/storage/store_test.go::TestFileStorePersistsAcrossRestart`<br>`internal/storage/store_test.go::TestPGStoreContract` |
+| SF-FR-38 | `internal/cas/cas_test.go::TestFSRoundTripAndIntegrity`<br>`internal/storage/store_test.go::TestFileStorePersistsAcrossRestart`<br>`internal/storage/store_test.go::TestPGStoreContract`<br>`internal/service/retention_test.go::TestRetentionPurgeNeverCreatesConfirmedMismatch`<br>`internal/service/retention_test.go::TestRetentionPurgesOnlySupersededHistory`<br>`internal/service/retention_test.go::TestLegacyRetentionGapNeedsFreshCompleteRead` |
 | SF-FR-39 |  |
 | SF-FR-40 |  |
 | SF-NFR-01 |  |
