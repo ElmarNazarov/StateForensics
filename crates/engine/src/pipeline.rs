@@ -209,6 +209,27 @@ fn as_of_cutoff(events: Vec<CanonicalEvent>, cutoff: &str, completeness: &BTreeM
         .collect())
 }
 
+/// Crosswalk entries whose logical id has no `<entity type>:` prefix of a configured entity
+/// type (the form accepted before crosswalks were scoped by entity type) are normalised to
+/// `<T>:<logical id>` when exactly one entity type T binds the entry's source with the
+/// crosswalk. With several candidates the entry's scope is ambiguous and it is left as is,
+/// so it attaches no record (the record stays unresolved, never attached to a guessed type).
+fn normalise_crosswalk(entries: &[CrosswalkEntry], ets: &BTreeMap<String, EntityTypeSpec>) -> Vec<CrosswalkEntry> {
+    entries
+        .iter()
+        .map(|e| {
+            if ets.keys().any(|t| e.logical_id.starts_with(&format!("{t}:"))) {
+                return e.clone();
+            }
+            let scoped: Vec<&String> = ets.iter().filter(|(_, spec)| spec.sources.get(&e.source).is_some_and(|b| b.use_crosswalk)).map(|(t, _)| t).collect();
+            match scoped.as_slice() {
+                [t] => CrosswalkEntry { logical_id: format!("{t}:{}", e.logical_id), ..e.clone() },
+                _ => e.clone(),
+            }
+        })
+        .collect()
+}
+
 fn match_cfg(name: &str, spec: &EntityTypeSpec) -> EntityTypeCfg {
     EntityTypeCfg {
         name: name.to_string(),
@@ -226,6 +247,7 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         ets.insert(name.clone(), serde_json::from_value(v.clone()).map_err(|e| format!("entityTypes.{name}: {e}"))?);
     }
     let fuzzy = r.matching.as_ref().and_then(|m| m.fuzzy.clone());
+    let crosswalk = normalise_crosswalk(&r.crosswalk, &ets);
     let mut mapped_events: Vec<CanonicalEvent> = Vec::new();
     let mut identity: BTreeMap<String, String> = BTreeMap::new();
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
@@ -262,7 +284,7 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
             .collect();
         let cfg = match_cfg(et_name, spec);
         let parent_entity_type = spec.parent.as_ref().and_then(|p| ets.get(&p.entity_type).map(|ps| match_cfg(&p.entity_type, ps)));
-        let m = sf_match::run(&MatchInput { entity_type: cfg, records, crosswalk: r.crosswalk.clone(), fuzzy: fuzzy.clone(), as_of: Some(r.cutoff.clone()), parent_entity_type });
+        let m = sf_match::run(&MatchInput { entity_type: cfg, records, crosswalk: crosswalk.clone(), fuzzy: fuzzy.clone(), as_of: Some(r.cutoff.clone()), parent_entity_type });
         let mut ambiguous_lids: BTreeSet<String> = BTreeSet::new();
         let mut unresolved = Vec::new();
         for (rref, a) in &m.assignments {
