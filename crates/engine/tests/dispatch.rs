@@ -261,3 +261,42 @@ fn focus_keeps_causation_linked_upstream_events() {
     assert!(ids.contains(&"E3"), "parent-span-linked upstream event kept: {ids:?}");
     assert!(!ids.contains(&"E2"), "unrelated event excluded: {ids:?}");
 }
+
+fn norm_events(et: &str, key: &[&str], fields: Value, records: Vec<Value>) -> Vec<Value> {
+    let (o, c) = call(json!({"op": "normalize", "salt": "demo", "schema": schema(et, key, fields), "records": records}));
+    assert_eq!(c, 0, "{o}");
+    o["ok"]["events"].as_array().unwrap().clone()
+}
+
+/// a child whose parent ref cannot be resolved is not
+/// attached anywhere, so a parent's aggregate over that child source is undecidable
+/// (AMBIGUOUS_IDENTITY), never an under-counted sum confirmed as a mismatch.
+#[test]
+fn unresolved_parent_ref_makes_parent_aggregate_ambiguous() {
+    let mut events = norm_events(
+        "order",
+        &["order_no"],
+        json!({"order_no": {"type": "id"}, "total": {"type": "integer"}}),
+        vec![raw("erp", "order", "1", "E1", json!({"order_no": "AB12", "total": "50"}), "2026-12-20T00:00:00Z")],
+    );
+    events.extend(norm_events(
+        "line",
+        &["order_no", "line"],
+        json!({"order_no": {"type": "id"}, "line": {"type": "id"}, "amount": {"type": "integer"}}),
+        vec![raw("wms", "line", "1", "W1", json!({"order_no": "ZK-9", "line": "1", "amount": "50"}), "2026-12-20T00:00:00Z")],
+    ));
+    let rules = json!({
+        "version": 1,
+        "entityTypes": {
+            "order": {"key": ["order_no"], "sources": {"erp": {"entityType": "order"}, "wms": {"entityType": "order", "useCrosswalk": true}}},
+            "order_line": {"key": ["order_no", "line"], "parent": {"entityType": "order", "key": ["order_no"]}, "sources": {"wms": {"entityType": "line"}}}},
+        "invariants": [{"id": "header-eq-lines", "version": 1, "entityType": "order", "status": "approved",
+            "statement": {"op": "eq", "args": [{"field": "total", "source": "erp"}, {"children": {"entityType": "order_line", "field": "amount", "source": "wms"}, "agg": "sum"}]},
+            "lagSeconds": 0, "requires": ["erp", "wms"]}]
+    });
+    let complete = json!({"erp": {"status": "complete"}, "wms": {"status": "complete"}});
+    let (out, c) = call(json!({"op": "pipeline", "rules": rules, "events": events, "cutoff": "2026-12-21T00:00:00Z", "completeness": complete}));
+    assert_eq!(c, 0, "{out}");
+    let f = out["ok"]["reconcile"]["findings"].as_array().unwrap().iter().find(|f| f["logical_id"] == "order:AB12").cloned().unwrap();
+    assert_eq!(f["category"], "AMBIGUOUS_IDENTITY", "{f}");
+}

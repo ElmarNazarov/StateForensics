@@ -126,6 +126,10 @@ pub struct ReconcileInput {
     /// (unmatched or ambiguous). Absence of a record from such a source is never proven.
     #[serde(default)]
     pub unresolved: BTreeMap<String, BTreeSet<String>>,
+    /// Child entity type → sources with children whose parent ref could not be resolved. Such
+    /// a child is attached to no parent, so an aggregate over that child source may miss it.
+    #[serde(default)]
+    pub orphaned: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn yes() -> bool {
@@ -329,6 +333,9 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
         }
         if let Some((et, s)) = absences.iter().find(|(et, s)| unresolved(et, s)) {
             return Some((Category::AmbiguousIdentity, format!("result relies on absent {et} records in {s}, which has records with unresolved identity")));
+        }
+        if let Some((et, s)) = absences.iter().find(|(et, s)| input.orphaned.get(et).is_some_and(|x| x.contains(s))) {
+            return Some((Category::AmbiguousIdentity, format!("result relies on the {et} records in {s}, some of which have an unresolved parent")));
         }
         if window_open {
             return Some((Category::PendingWindow, format!("result relies on absent records within allowed lag of {}s", inv.lag_seconds)));
