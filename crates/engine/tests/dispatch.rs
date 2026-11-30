@@ -300,3 +300,41 @@ fn unresolved_parent_ref_makes_parent_aggregate_ambiguous() {
     let f = out["ok"]["reconcile"]["findings"].as_array().unwrap().iter().find(|f| f["logical_id"] == "order:AB12").cloned().unwrap();
     assert_eq!(f["category"], "AMBIGUOUS_IDENTITY", "{f}");
 }
+
+/// a crosswalk entry whose logicalId lacks the '<entityType>:' prefix (form accepted
+/// before entity-type scoping) still applies, normalised to the one entity type whose binding
+/// for that source uses the crosswalk; with several such entity types it applies to none.
+#[test]
+fn legacy_unprefixed_crosswalk_logical_id_is_normalised() {
+    let mut events = norm_events(
+        "customer",
+        &["customer_id"],
+        json!({"customer_id": {"type": "id"}, "name": {"type": "string"}}),
+        vec![raw("erp", "customer", "1", "E1", json!({"customer_id": "42", "name": "Acme"}), "2026-12-20T00:00:00Z")],
+    );
+    events.extend(norm_events(
+        "contact",
+        &["crm_id"],
+        json!({"crm_id": {"type": "id"}, "name": {"type": "string"}}),
+        vec![raw("crm", "contact", "1", "C1", json!({"crm_id": "C-1", "name": "Acme"}), "2026-12-20T00:00:00Z")],
+    ));
+    let rules = |extra: bool| {
+        let mut ets = json!({"customer": {"key": ["customer_id"], "sources": {"erp": {"entityType": "customer"}, "crm": {"entityType": "contact", "useCrosswalk": true}}}});
+        if extra {
+            ets["account"] = json!({"key": ["crm_id"], "sources": {"crm": {"entityType": "contact", "useCrosswalk": true}}});
+        }
+        json!({"version": 1, "entityTypes": ets,
+            "invariants": [{"id": "name-eq", "version": 1, "entityType": "customer", "status": "approved",
+                "statement": {"op": "eq", "args": [{"field": "name", "source": "crm"}, {"field": "name", "source": "erp"}]}, "lagSeconds": 0, "requires": ["erp", "crm"]}]})
+    };
+    let xw = json!([{"source": "crm", "externalId": "C-1", "logicalId": "42", "status": "approved"}]);
+    let complete = json!({"erp": {"status": "complete"}, "crm": {"status": "complete"}});
+    let (out, c) = call(json!({"op": "pipeline", "rules": rules(false), "events": events, "crosswalk": xw, "cutoff": "2026-12-21T00:00:00Z", "completeness": complete}));
+    assert_eq!(c, 0, "{out}");
+    let f = &out["ok"]["reconcile"]["findings"][0];
+    assert_eq!((f["logical_id"].as_str(), f["category"].as_str()), (Some("customer:42"), Some("MATCHED")), "{out}");
+    // Ambiguous scope: not applied to either entity type (the record stays unresolved).
+    let (out, _) = call(json!({"op": "pipeline", "rules": rules(true), "events": events, "crosswalk": xw, "cutoff": "2026-12-21T00:00:00Z", "completeness": complete}));
+    let f = out["ok"]["reconcile"]["findings"].as_array().unwrap().iter().find(|f| f["logical_id"] == "customer:42").cloned().unwrap();
+    assert_ne!(f["category"], "MATCHED", "{f}");
+}
