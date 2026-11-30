@@ -505,3 +505,29 @@ fn one_finding_chain_per_rule_id_across_versions() {
     assert_eq!(out3.findings.len(), 1);
     assert_eq!(out3.findings[0].rule_version, 1);
 }
+
+/// an approved authority that is not valid at the cutoff is not read,
+/// so its source does not gate completeness; it still does at cutoffs inside its validity.
+#[test]
+fn expired_authority_source_does_not_gate_coverage() {
+    let mut input = s1_input("2026-12-20T00:05:00Z", "8");
+    let mut legacy = input.rules.authorities[0].clone();
+    legacy.source = "legacy".into();
+    legacy.valid_to = Some("2025-01-01".into());
+    input.rules.authorities[0].valid_from = Some("2025-01-01".into());
+    input.rules.authorities.insert(0, legacy);
+    input.completeness.insert("legacy".into(), Completeness { status: CompletenessStatus::Unavailable, watermark: None, clock_uncertainty_ms: 0, note: None });
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::ConfirmedMismatch, "{}", f.reason);
+    // The static view (no cutoff) does not require a bounded authority's source.
+    assert_eq!(sf_diff::reconcile::referenced_sources(&input.rules.invariants[0], &input.rules), BTreeSet::from(["erp".to_string(), "warehouse".to_string()]));
+    // At a cutoff where the legacy authority applies, its unavailable source is a gap.
+    let mut old = input.clone();
+    old.cutoff = "2024-06-01T00:00:00Z".into();
+    for s in old.entities[0].sources.values_mut() {
+        s.last_change = Some("2024-05-01T00:00:00Z".into());
+    }
+    old.entities[0].sources.insert("legacy".into(), st(&[("status", Value::str("APPROVED")), ("quantity", dec("10"))], "2024-05-01T00:00:00Z"));
+    let f = &reconcile(&old).unwrap().findings[0];
+    assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
+}

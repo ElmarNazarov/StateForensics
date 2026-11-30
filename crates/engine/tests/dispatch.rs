@@ -121,6 +121,20 @@ fn validate_rules_reports_errors() {
     let (out, _) =
         call(json!({"op": "validate_rules", "rules": {"invariants": [{"id": "x", "version": 1, "entityType": "e", "status": "draft", "statement": {"op": "eq", "args": []}, "requires": ["a"]}]}}));
     assert_eq!(out["ok"]["valid"], false);
+    // An authority bounded by validTo need not be listed in requires (it is checked at
+    // runtime for cutoffs inside its window); an open-ended one must be.
+    let rules = |legacy_to: Option<&str>| {
+        let mut legacy = json!({"entityType": "e", "field": "q", "source": "legacy", "version": 1});
+        if let Some(t) = legacy_to {
+            legacy["validTo"] = json!(t);
+        }
+        json!({"authorities": [legacy, {"entityType": "e", "field": "q", "source": "erp", "version": 2, "validFrom": "2025-01-01"}],
+            "invariants": [{"id": "x", "version": 1, "entityType": "e", "status": "approved", "statement": {"op": "eq", "args": [{"field": "q", "source": "wms"}, {"authority": "q"}]}, "requires": ["erp", "wms"]}]})
+    };
+    let (ok, _) = call(json!({"op": "validate_rules", "rules": rules(Some("2025-01-01"))}));
+    assert_eq!(ok["ok"]["valid"], true, "{ok}");
+    let (bad, _) = call(json!({"op": "validate_rules", "rules": rules(None)}));
+    assert_eq!(bad["ok"]["valid"], false, "{bad}");
 }
 
 #[test]
