@@ -233,6 +233,8 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     // Entity type → sources with records whose identity is unresolved (unmatched or ambiguous).
     // Such a record could be the counterpart of any entity, so absence from that source is not proof.
     let mut unresolved_sources: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // Child entity type → sources with children whose parent ref is unresolved (attached to no parent).
+    let mut orphaned: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (et_name, spec) in &ets {
         // One match record per (source, source key): latest event is representative.
         let mut reps: BTreeMap<String, &CanonicalEvent> = BTreeMap::new();
@@ -289,6 +291,12 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
             me.logical_entity_id = Some(lid);
             mapped_events.push(me);
         }
+        for c in m.conflicts.iter().filter(|c| c.kind == "unresolved_parent") {
+            for rref in &c.records {
+                let source = rref.split_once('\u{1f}').map_or(rref.as_str(), |(s, _)| s);
+                orphaned.entry(et_name.clone()).or_default().insert(source.to_string());
+            }
+        }
         parents.extend(m.parents.clone());
         matching.push(EntityTypeMatch { entity_type: et_name.clone(), stats: m.stats, conflicts: m.conflicts, review_queue: m.review_queue, unresolved, digest: m.digest });
     }
@@ -312,6 +320,7 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         previous: r.previous.clone(),
         include_matched: r.include_matched,
         unresolved: unresolved_sources,
+        orphaned,
     })?;
     let digest = sha256_ref(&(matching.iter().map(|m| &m.digest).collect::<Vec<_>>(), &rec.digest));
     let entity_count = views.len();

@@ -367,30 +367,62 @@ pub fn run(input: &MatchInput) -> MatchOutput {
 /// Parent logical id of a child record. With the parent's config, the ref uses the parent's
 /// key mapping for the child's source: its approved crosswalk when that source uses one,
 /// otherwise its key normalisation. `Ok(None)`: the child lacks the parent key fields.
-/// `Err(())`: the parent key cannot be resolved (no single approved crosswalk entry).
+/// `Err(())`: the parent key cannot be resolved (no single approved crosswalk entry, or no
+/// parent binding for the child's source while the parent's key is normalised or
+/// crosswalked elsewhere, so the raw values may not be its key).
 fn parent_ref(p: &ParentRef, r: &MatchRecord, parent_et: Option<&EntityTypeCfg>, parent_xw: &BTreeMap<(&str, &str), BTreeSet<&str>>) -> Result<Option<String>, ()> {
+    let vals: Option<Vec<&Value>> = p.key.iter().map(|k| r.fields.get(k).filter(|v| !v.is_missing())).collect();
+    let Some(vals) = vals else { return Ok(None) };
     let pmap = parent_et.and_then(|pe| pe.sources.get(&r.source).map(|m| (pe, m)));
-    let parts: Option<Vec<String>> = p
-        .key
+    if let Some(pe) = parent_et
+        && pmap.is_none()
+        && pe.sources.values().any(|m| m.use_crosswalk || m.normalize.values().any(|h| !h.is_empty() && h != "none"))
+    {
+        return Err(());
+    }
+    let crosswalked = pmap.is_some_and(|(_, m)| m.use_crosswalk);
+    let parts: Option<Vec<String>> = vals
         .iter()
         .enumerate()
-        .map(|(i, k)| {
+        .map(|(i, v)| {
             let how = pmap.and_then(|(pe, m)| {
                 let pkeys = if m.key.is_empty() { &pe.key } else { &m.key };
                 pkeys.get(i).and_then(|pk| m.normalize.get(pk)).map(String::as_str)
             });
-            let how = if pmap.is_some_and(|(_, m)| m.use_crosswalk) { None } else { how };
-            r.fields.get(k).and_then(|v| norm_key(v, how))
+            norm_key(v, if crosswalked { None } else { how })
         })
         .collect();
     let Some(parts) = parts else { return Ok(None) };
-    match pmap {
-        Some((_, m)) if m.use_crosswalk => match parent_xw.get(&(r.source.as_str(), parts.join(KEY_SEP).as_str())) {
-            Some(ids) if ids.len() == 1 => Ok(ids.iter().next().map(|s| s.to_string())),
-            _ => Err(()),
-        },
-        _ => Ok(Some(logical_id_for(&p.entity_type, &parts))),
+    if !crosswalked {
+        return Ok(Some(logical_id_for(&p.entity_type, &parts)));
     }
+    // Crosswalk external ids carry the source's spelling of the key. A numeric part is
+    // compared by its number (the child's value has lost its spelling: '007' is 7), and every
+    // numerically equal entry counts, so two spellings mapped to different parents stay unresolved.
+    let ids: BTreeSet<&str> = if vals.iter().any(|v| matches!(v, Value::Dec { .. })) {
+        parent_xw
+            .iter()
+            .filter(|((src, ext), _)| *src == r.source && ext_matches(ext, &vals, &parts))
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect()
+    } else {
+        parent_xw.get(&(r.source.as_str(), parts.join(KEY_SEP).as_str())).cloned().unwrap_or_default()
+    };
+    match ids.len() {
+        1 => Ok(ids.into_iter().next().map(str::to_string)),
+        _ => Err(()),
+    }
+}
+
+/// A crosswalk external id names the key values: numeric parts by number (a trailing unit in
+/// the spelling is ignored), other parts by their text.
+fn ext_matches(ext: &str, vals: &[&Value], parts: &[String]) -> bool {
+    let ext_parts: Vec<&str> = ext.split(KEY_SEP).collect();
+    ext_parts.len() == vals.len()
+        && ext_parts.iter().zip(vals.iter().zip(parts)).all(|(e, (v, p))| match v {
+            Value::Dec { v: d, .. } => e.split_whitespace().next().and_then(|n| rust_decimal::Decimal::from_str_exact(n).ok()).is_some_and(|n| n == *d),
+            _ => e == p,
+        })
 }
 
 fn score(r: &MatchRecord, t: &MatchRecord, lid: &str, fz: &FuzzyCfg) -> Candidate {
@@ -656,6 +688,50 @@ mod tests {
         assert_eq!(out.parents["order_line:ZK-1|1"], "order:AB12");
         assert!(!out.parents.contains_key("order_line:ZK-9|1"), "no approved crosswalk → no fabricated parent ref");
         assert!(out.conflicts.iter().any(|c| c.kind == "unresolved_parent" && c.logical_id == "order_line:ZK-9|1"));
+    }
+
+    /// a child from a source the parent has no binding for cannot borrow a
+    /// normalisation; when the parent normalises or crosswalks its key elsewhere, the ref is
+    /// unresolved (never a raw-value guess that detaches the child).
+    #[test]
+    fn parent_ref_without_parent_binding_for_source() {
+        let upper = SourceMapping { normalize: [("order_no".to_string(), "upper".to_string())].into(), ..Default::default() };
+        let child = |srcs: &[&str]| EntityTypeCfg {
+            name: "order_line".into(),
+            key: vec!["order_no".into(), "line".into()],
+            regulated: false,
+            parent: Some(ParentRef { entity_type: "order".into(), key: vec!["order_no".into()] }),
+            sources: srcs.iter().map(|s| (s.to_string(), SourceMapping::default())).collect(),
+        };
+        let records = vec![rec("l1", "wms", "ab12\u{1f}1", &[("order_no", Value::id("ab12")), ("line", Value::id("1"))])];
+        let out = run(&MatchInput { entity_type: child(&["wms"]), records: records.clone(), crosswalk: vec![], fuzzy: None, as_of: None, parent_entity_type: Some(et(&[("erp", upper)])) });
+        assert!(!out.parents.contains_key("order_line:ab12|1"));
+        assert!(out.conflicts.iter().any(|c| c.kind == "unresolved_parent" && c.logical_id == "order_line:ab12|1"), "{:?}", out.conflicts);
+        // A parent whose key is plain everywhere: the raw values are its key.
+        let out = run(&MatchInput { entity_type: child(&["wms"]), records, crosswalk: vec![], fuzzy: None, as_of: None, parent_entity_type: Some(et(&[("erp", SourceMapping::default())])) });
+        assert_eq!(out.parents["order_line:ab12|1"], "order:ab12");
+    }
+
+    /// a numeric parent key is looked up in the parent's crosswalk by its number, so
+    /// the crosswalk's source spelling ('007') still resolves; two spellings → unresolved.
+    #[test]
+    fn numeric_parent_key_resolves_crosswalk_by_number() {
+        let parent = et(&[("1c", SourceMapping { use_crosswalk: true, ..Default::default() })]);
+        let child = EntityTypeCfg {
+            name: "order_line".into(),
+            key: vec!["order_no".into(), "line".into()],
+            regulated: false,
+            parent: Some(ParentRef { entity_type: "order".into(), key: vec!["order_no".into()] }),
+            sources: [("1c".to_string(), SourceMapping::default())].into(),
+        };
+        let seven = || Value::dec(rust_decimal::Decimal::from(7), None);
+        let records = vec![rec("l1", "1c", "7\u{1f}1", &[("order_no", seven()), ("line", Value::id("1"))])];
+        let mk = |xw: Vec<CrosswalkEntry>| run(&MatchInput { entity_type: child.clone(), records: records.clone(), crosswalk: xw, fuzzy: None, as_of: None, parent_entity_type: Some(parent.clone()) });
+        let out = mk(vec![xw_entry("1c", "007", "order:A7")]);
+        assert_eq!(out.parents.get("order_line:7|1").map(String::as_str), Some("order:A7"), "{:?}", out.conflicts);
+        let out = mk(vec![xw_entry("1c", "007", "order:A7"), xw_entry("1c", "7", "order:B7")]);
+        assert!(!out.parents.contains_key("order_line:7|1"));
+        assert!(out.conflicts.iter().any(|c| c.kind == "unresolved_parent"));
     }
 
     proptest::proptest! {

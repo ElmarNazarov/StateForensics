@@ -73,6 +73,7 @@ fn finding() -> sf_diff::Finding {
         previous: vec![],
         include_matched: false,
         unresolved: Default::default(),
+        orphaned: Default::default(),
     })
     .unwrap();
     let mut f = out.findings.into_iter().find(|f| f.category == Category::ConfirmedMismatch).unwrap();
