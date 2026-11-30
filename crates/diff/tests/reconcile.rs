@@ -531,3 +531,61 @@ fn expired_authority_source_does_not_gate_coverage() {
     let f = &reconcile(&old).unwrap().findings[0];
     assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
 }
+
+/// an earlier finding of an entity that is not evaluated in this run (no records
+/// at the cutoff, re-keyed, filtered) gets a closing or stale revision instead of staying live.
+#[test]
+fn finding_of_entity_absent_from_run_gets_stale_revision() {
+    let first = reconcile(&s1_input("2026-12-20T00:05:00Z", "8")).unwrap();
+    assert_eq!(first.findings[0].category, Category::ConfirmedMismatch);
+    let mut input = s1_input("2026-12-20T00:10:00Z", "8");
+    input.entities.clear();
+    input.completeness.insert("warehouse".into(), gap());
+    let mut foreign = first.findings[0].clone();
+    foreign.rule_id = "not-in-this-rule-set".into();
+    foreign.finding_id = "f-foreign-r1".into();
+    input.previous = vec![first.findings[0].clone(), foreign];
+    let out = reconcile(&input).unwrap();
+    assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+    let f = &out.findings[0];
+    assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
+    assert!(f.reason.contains("stale"), "{}", f.reason);
+    assert_eq!(f.supersedes.as_deref(), Some(first.findings[0].finding_id.as_str()));
+    assert_eq!(out.superseded, vec![first.findings[0].finding_id.clone()]);
+    // Stable on re-runs.
+    let mut again = input.clone();
+    again.cutoff = "2026-12-20T00:15:00Z".into();
+    again.previous = out.findings.clone();
+    let out2 = reconcile(&again).unwrap();
+    assert_eq!(out2.findings[0].finding_id, f.finding_id);
+    assert!(out2.superseded.is_empty());
+    // Unresolved records in a read source: the entity may exist under another identity.
+    let mut unres = input.clone();
+    unres.completeness = complete(&["erp", "warehouse"]);
+    unres.unresolved = [("order_line".to_string(), BTreeSet::from(["warehouse".to_string()]))].into();
+    assert_eq!(reconcile(&unres).unwrap().findings[0].category, Category::AmbiguousIdentity);
+    // Gone from every complete source: the claim is closed (non-mismatch revision).
+    let mut gone = input.clone();
+    gone.completeness = complete(&["erp", "warehouse"]);
+    let closed = reconcile(&gone).unwrap();
+    assert_eq!(closed.findings[0].category, Category::Matched, "{}", closed.findings[0].reason);
+    assert_eq!(closed.superseded, vec![first.findings[0].finding_id.clone()]);
+    // When the entity is back, its evaluation supersedes the stale revision.
+    let mut back = s1_input("2026-12-20T00:15:00Z", "10");
+    back.previous = out.findings.clone();
+    let out3 = reconcile(&back).unwrap();
+    assert_eq!(out3.findings[0].category, Category::Matched);
+    assert_eq!(out3.superseded, vec![f.finding_id.clone()]);
+}
+
+/// A MATCHED earlier result of an entity missing from the run is not turned into a gap.
+#[test]
+fn matched_finding_of_absent_entity_is_left_alone() {
+    let first = reconcile(&s1_input("2026-12-20T00:05:00Z", "10")).unwrap();
+    assert_eq!(first.findings[0].category, Category::Matched);
+    let mut input = s1_input("2026-12-20T00:10:00Z", "10");
+    input.entities.clear();
+    input.previous = first.findings.clone();
+    let out = reconcile(&input).unwrap();
+    assert!(out.findings.is_empty() && out.superseded.is_empty(), "{:?}", out.findings);
+}
