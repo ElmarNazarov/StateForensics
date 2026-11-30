@@ -477,12 +477,14 @@ pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
         }
     }
     let cutoff_s = fmt_t(cutoff);
+    let mut evaluated: BTreeSet<String> = BTreeSet::new();
     for view in entities {
         let kids = children.get(view.logical_id.as_str()).map(Vec::as_slice).unwrap_or(&[]);
         for p in invariants.iter().filter(|p| p.inv.entity_type == view.entity_type) {
             let inv = p.inv;
             summary.evaluations += 1;
             let key = finding_key(&view.logical_id, &inv.id);
+            evaluated.insert(key.clone());
             let o = match evaluate(p, view, kids, input, cutoff) {
                 Some(o) => o,
                 None => {
@@ -557,6 +559,65 @@ pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
                 evidence,
             });
         }
+    }
+    // Earlier findings of this run's invariants whose entity was not evaluated at all (no
+    // records at the cutoff, re-keyed, filtered out): the earlier result can no longer be
+    // re-checked as before, so it gets a closing or stale revision instead of staying live.
+    for (key, pf) in &prev {
+        // A MATCHED (or closed not-applicable) result is no open claim: nothing to close.
+        if evaluated.contains(key) || pf.category == Category::Matched {
+            continue;
+        }
+        let Some(p) = invariants.iter().find(|p| p.inv.id == pf.rule_id && p.inv.entity_type == pf.entity_type) else { continue };
+        let inv = p.inv;
+        // Proven gone (every source the rule reads is complete and has no records with
+        // unresolved identity): the claim is closed. Otherwise the entity may still exist
+        // unseen, so the earlier result becomes unknown.
+        let (category, reason) = match coverage(&p.sources, input, cutoff) {
+            Coverage::Gap { sources } => (Category::SourceGap, format!("entity not observed in this run and sources incomplete: {}; earlier finding is stale", sources.join(","))),
+            Coverage::Ok { .. } => match p.sources.iter().find(|s| input.unresolved.get(&pf.entity_type).is_some_and(|u| u.contains(*s))) {
+                Some(s) => (Category::AmbiguousIdentity, format!("entity not observed in this run; {s} has {} records with unresolved identity; earlier finding is stale", pf.entity_type)),
+                None => (Category::Matched, "entity no longer observed in any (complete) source read by the rule; earlier finding closed".into()),
+            },
+        };
+        let sig = sha256_ref(&(&pf.entity_type, &pf.logical_id, &inv.id, inv.version, category, "stale", inv.lag_seconds, &inv.requires));
+        if category != Category::Matched {
+            *summary.by_category.entry(category).or_default() += 1;
+            *summary.impact.entry(format!("{}@{}:{:?}", inv.id, inv.version, category)).or_default() += 1;
+        }
+        let occ = Occurrence { cutoff: cutoff_s.clone(), evidence_digest: sha256_ref(&Vec::<EvidenceRef>::new()) };
+        let (revision, supersedes, mut occurrences) = if pf.signature == sig {
+            (pf.revision, pf.supersedes.clone(), pf.occurrences.clone())
+        } else {
+            superseded.push(pf.finding_id.clone());
+            (pf.revision + 1, Some(pf.finding_id.clone()), vec![])
+        };
+        if occurrences.last().is_none_or(|l| l.evidence_digest != occ.evidence_digest) {
+            occurrences.push(occ);
+        }
+        findings.push(Finding {
+            finding_id: format!("f-{key}-r{revision}"),
+            signature: sig,
+            category,
+            status: category.status().into(),
+            logical_id: pf.logical_id.clone(),
+            entity_type: pf.entity_type.clone(),
+            rule_id: inv.id.clone(),
+            rule_version: inv.version,
+            authority: None,
+            authority_version: None,
+            expected: None,
+            actual: None,
+            severity: inv.severity.clone(),
+            cutoff: cutoff_s.clone(),
+            comparable_cutoff: None,
+            revision,
+            supersedes,
+            reason,
+            unknowns: vec![],
+            occurrences,
+            evidence: vec![],
+        });
     }
     let digest = sha256_ref(&findings.iter().map(|f| (&f.finding_id, &f.signature, &f.category)).collect::<Vec<_>>());
     Ok(ReconcileOutput { findings, superseded, summary, digest })
