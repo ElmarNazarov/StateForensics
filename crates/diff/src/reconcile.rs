@@ -197,11 +197,25 @@ fn invariant_refs(inv: &Invariant) -> Refs {
 /// approved authorities for the fields it consults. Completeness and the lag window are
 /// computed over this set, so a source read but not listed in `requires` cannot make a
 /// missing record look proven absent.
+///
+/// Static view (rule validation, no cutoff): authorities with an open-ended validity window.
+/// A bounded authority is only read at cutoffs inside its window, where
+/// [`referenced_sources_at`] adds its source.
 pub fn referenced_sources(inv: &Invariant, rules: &RuleSpec) -> BTreeSet<String> {
+    referenced_sources_with(inv, rules, |a| a.valid_to.is_none() && a.valid_from.as_deref().is_none_or(|f| sf_canonical::parse_instant(f).is_some()))
+}
+
+/// Sources an invariant can read at `cutoff`: authorities not valid at the cutoff are never
+/// consulted, so an expired authority's (possibly retired) source does not gate the result.
+pub fn referenced_sources_at(inv: &Invariant, rules: &RuleSpec, cutoff: DateTime<Utc>) -> BTreeSet<String> {
+    referenced_sources_with(inv, rules, |a| crate::dsl::authority_valid_at(a, cutoff))
+}
+
+fn referenced_sources_with(inv: &Invariant, rules: &RuleSpec, valid: impl Fn(&crate::rules::Authority) -> bool) -> BTreeSet<String> {
     let r = invariant_refs(inv);
     let mut out: BTreeSet<String> = inv.requires.iter().cloned().collect();
     out.extend(r.sources);
-    for a in rules.authorities.iter().filter(|a| a.entity_type == inv.entity_type && a.status == "approved" && r.authorities.contains(&a.field)) {
+    for a in rules.authorities.iter().filter(|a| a.entity_type == inv.entity_type && a.status == "approved" && r.authorities.contains(&a.field) && valid(a)) {
         out.insert(a.source.clone());
     }
     out
@@ -452,7 +466,7 @@ pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
     let mut entities: Vec<&EntityView> = input.entities.iter().collect();
     entities.sort_by(|a, b| a.logical_id.cmp(&b.logical_id));
     let invariants: Vec<Prepared> =
-        select_invariants(&input.rules).into_iter().map(|inv| Prepared { inv, sources: referenced_sources(inv, &input.rules), children: invariant_refs(inv).children }).collect();
+        select_invariants(&input.rules).into_iter().map(|inv| Prepared { inv, sources: referenced_sources_at(inv, &input.rules, cutoff), children: invariant_refs(inv).children }).collect();
     for p in &invariants {
         if !matches!(coverage(&p.sources, input, cutoff), Coverage::Ok { .. }) {
             for s in &p.sources {

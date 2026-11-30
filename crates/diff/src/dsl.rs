@@ -122,15 +122,7 @@ pub fn applicable_authorities<'r>(rules: &'r RuleSpec, entity_type: &str, field:
         .authorities
         .iter()
         .filter(|a| a.entity_type == entity_type && a.field == field && a.status == "approved")
-        .filter(|a| {
-            // Instants, not strings. An unparsable bound never makes an authority applicable.
-            let from = a.valid_from.as_deref().map(parse_instant);
-            let to = a.valid_to.as_deref().map(parse_instant);
-            if matches!(from, Some(None)) || matches!(to, Some(None)) {
-                return false;
-            }
-            !(from.flatten().is_some_and(|f| f > cutoff) || to.flatten().is_some_and(|t| t <= cutoff))
-        })
+        .filter(|a| authority_valid_at(a, cutoff))
         .filter(|a| {
             let Some(st) = sources.get(&a.source).filter(|s| s.present) else { return false };
             match &a.lifecycle {
@@ -139,6 +131,17 @@ pub fn applicable_authorities<'r>(rules: &'r RuleSpec, entity_type: &str, field:
             }
         })
         .collect()
+}
+
+/// The authority's validity window contains `cutoff`. Instants, not strings; an unparsable
+/// bound never makes an authority valid.
+pub fn authority_valid_at(a: &Authority, cutoff: DateTime<Utc>) -> bool {
+    let from = a.valid_from.as_deref().map(parse_instant);
+    let to = a.valid_to.as_deref().map(parse_instant);
+    if matches!(from, Some(None)) || matches!(to, Some(None)) {
+        return false;
+    }
+    !(from.flatten().is_some_and(|f| f > cutoff) || to.flatten().is_some_and(|t| t <= cutoff))
 }
 
 /// Authority field names referenced by an expression (recursively).
