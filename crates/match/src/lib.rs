@@ -400,11 +400,7 @@ fn parent_ref(p: &ParentRef, r: &MatchRecord, parent_et: Option<&EntityTypeCfg>,
     // compared by its number (the child's value has lost its spelling: '007' is 7), and every
     // numerically equal entry counts, so two spellings mapped to different parents stay unresolved.
     let ids: BTreeSet<&str> = if vals.iter().any(|v| matches!(v, Value::Dec { .. })) {
-        parent_xw
-            .iter()
-            .filter(|((src, ext), _)| *src == r.source && ext_matches(ext, &vals, &parts))
-            .flat_map(|(_, ids)| ids.iter().copied())
-            .collect()
+        parent_xw.iter().filter(|((src, ext), _)| *src == r.source && ext_matches(ext, &vals, &parts)).flat_map(|(_, ids)| ids.iter().copied()).collect()
     } else {
         parent_xw.get(&(r.source.as_str(), parts.join(KEY_SEP).as_str())).cloned().unwrap_or_default()
     };
