@@ -89,7 +89,10 @@ func TestCutoffExcludesLaterEvents(t *testing.T) {
 	}
 }
 
-// a row deleted from a re-exported complete snapshot is absent, not stale-present.
+// a row deleted from a re-exported complete snapshot is absent, not stale-present,
+// at cutoffs from that snapshot on. at an earlier cutoff the row may still have
+// existed (it was deleted at an unknown time before the re-export), so its state there is
+// unknown (SOURCE_GAP), never absent and never a confirmed mismatch.
 func TestSnapshotAbsenceIsModelled(t *testing.T) {
 	wms := `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"10","ts":"2026-12-19T10:00:05Z"}
 `
@@ -100,16 +103,20 @@ func TestSnapshotAbsenceIsModelled(t *testing.T) {
 	if got["order_line:10483|1"] != "CONFIRMED_MISMATCH" {
 		t.Fatalf("precondition: 10483 has no reservation: %v", got)
 	}
-	// ERP re-export without line 10483 (deleted upstream).
+	// ERP re-export without line 10483 (deleted upstream), taken at 11:00 (the service clock).
 	put(t, w.dir, "erp_order_lines.csv", "order_no,line,qty,status,updated_at\n10482,1,10,APPROVED,2026-12-19T10:00:00Z\n")
 	w.ingest(t, w.erp)
 	got = w.reconcile(t, "2026-12-19T10:30:00Z")
+	if c := got["order_line:10483|1"]; c != "SOURCE_GAP" {
+		t.Fatalf("at 10:30 the deleted line's state is unknown (deleted before 11:00): want SOURCE_GAP, got %v", got)
+	}
+	got = w.reconcile(t, "2026-12-19T11:30:00Z")
 	if c, ok := got["order_line:10483|1"]; ok && c != "MATCHED" {
 		t.Fatalf("deleted ERP line must not be evaluated as present: %v", got)
 	}
 	// Re-ingesting the unchanged export (all duplicates) keeps the same membership.
 	w.ingest(t, w.erp)
-	got = w.reconcile(t, "2026-12-19T10:30:00Z")
+	got = w.reconcile(t, "2026-12-19T11:30:00Z")
 	if c, ok := got["order_line:10483|1"]; ok && c != "MATCHED" {
 		t.Fatalf("idempotent re-ingest resurrected a deleted line: %v", got)
 	}

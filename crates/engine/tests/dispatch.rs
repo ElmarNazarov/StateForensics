@@ -338,3 +338,64 @@ fn legacy_unprefixed_crosswalk_logical_id_is_normalised() {
     let f = out["ok"]["reconcile"]["findings"].as_array().unwrap().iter().find(|f| f["logical_id"] == "customer:42").cloned().unwrap();
     assert_ne!(f["category"], "MATCHED", "{f}");
 }
+
+fn s1_events(wms_time: &str) -> Vec<Value> {
+    let mut events = norm_events(
+        "order_line",
+        &["order_no", "line"],
+        json!({"order_no": {"type": "id"}, "line": {"type": "id"}, "qty": {"type": "integer"}, "status": {"type": "string"}}),
+        vec![raw("erp", "order_line", "1", "E1", json!({"order_no": "10482", "line": "1", "qty": "10", "status": "APPROVED"}), "2026-12-20T00:00:00Z")],
+    );
+    events.extend(norm_events(
+        "reservation",
+        &["external_order_id", "line_no"],
+        json!({"external_order_id": {"type": "id"}, "line_no": {"type": "id"}, "reserved_qty": {"type": "integer"}}),
+        vec![raw("warehouse", "reservation", "7", "W1", json!({"external_order_id": "10482", "line_no": "1", "reserved_qty": "10"}), wms_time)],
+    ));
+    events
+}
+
+fn s1_eq_rules() -> Value {
+    json!({
+        "version": 1,
+        "entityTypes": {"order_line": {"key": ["order_no", "line"], "sources": {
+            "erp": {"entityType": "order_line", "fieldMap": {"quantity": "qty"}},
+            "warehouse": {"entityType": "reservation", "fieldMap": {"order_no": "external_order_id", "line": "line_no", "reserved": "reserved_qty"}}}}},
+        "authorities": [{"entityType": "order_line", "field": "quantity", "source": "erp", "version": 1}],
+        "invariants": [{"id": "eq", "version": 1, "entityType": "order_line", "status": "approved",
+            "statement": {"op": "eq", "args": [{"field": "reserved", "source": "warehouse"}, {"authority": "quantity"}]},
+            "lagSeconds": 120, "requires": ["erp", "warehouse"], "severity": "high"}]
+    })
+}
+
+/// a record whose only observations in a source lie after the
+/// cutoff is not absent at the cutoff, it is unknown: never "expected record missing in
+/// complete source".
+#[test]
+fn record_observed_only_after_cutoff_is_unknown_not_missing() {
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete"}});
+    let (out, c) = call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": s1_events("2026-12-20T09:00:00Z"), "cutoff": "2026-12-20T00:10:00Z", "completeness": complete}));
+    assert_eq!(c, 0, "{out}");
+    assert_eq!(out["ok"]["event_count"], 1);
+    let f = &out["ok"]["reconcile"]["findings"][0];
+    assert_eq!(f["category"], "SOURCE_GAP", "{f}");
+    assert!(f["reason"].as_str().unwrap().contains("after the cutoff"), "{f}");
+}
+
+/// membership of the latest complete snapshot applies only at cutoffs at or after
+/// that snapshot. A key missing from a later snapshot may still have existed at an earlier
+/// cutoff, so its state there is unknown, not absent.
+#[test]
+fn snapshot_absence_applies_only_from_the_snapshot_on() {
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete"}});
+    let absent = json!([{"source": "erp", "entity_type": "order_line", "key": "10482\u{1f}1", "as_of": "2026-12-20T05:00:00Z"}]);
+    let events = s1_events("2026-12-20T00:00:05Z");
+    let (out, c) = call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": events, "cutoff": "2026-12-20T00:10:00Z", "completeness": complete, "snapshot_absent": absent}));
+    assert_eq!(c, 0, "{out}");
+    let f = &out["ok"]["reconcile"]["findings"][0];
+    assert_eq!(f["category"], "SOURCE_GAP", "{f}");
+    // From the snapshot on, the deleted row is absent: its events are not used at all.
+    let (out, _) = call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": events, "cutoff": "2026-12-20T06:00:00Z", "completeness": complete, "snapshot_absent": absent}));
+    assert_eq!(out["ok"]["event_count"], 1, "{out}");
+    assert_eq!(out["ok"]["entity_count"], 1);
+}

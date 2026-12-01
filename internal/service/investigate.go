@@ -56,7 +56,8 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 	}
 	defer os.RemoveAll(dir)
 	evPath := filepath.Join(dir, "events.jsonl")
-	if _, err := s.writeEvents(ctx, project, rec.Sources, evPath); err != nil {
+	_, absent, err := s.writeEvents(ctx, project, rec.Sources, evPath)
+	if err != nil {
 		return nil, err
 	}
 	xw, err := s.latestCrosswalk(ctx, project)
@@ -78,7 +79,7 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 		} `json:"reconcile"`
 	}
 	err = s.Engine.Call(ctx, "pipeline", map[string]any{"rules": doc.engineRules(), "matching": matching, "events_path": evPath, "crosswalk": crosswalkForEngine(xw),
-		"cutoff": cutoff, "completeness": completeness, "include_matched": false, "include_views": true, "include_events": true, "focus": []string{f.LogicalID}}, &out)
+		"cutoff": cutoff, "completeness": completeness, "include_matched": false, "include_views": true, "include_events": true, "focus": []string{f.LogicalID}, "snapshot_absent": absent}, &out)
 	if err != nil {
 		return nil, err
 	}

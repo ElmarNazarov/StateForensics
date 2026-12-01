@@ -52,7 +52,9 @@ fn s1_input(cutoff: &str, reserved: &str) -> ReconcileInput {
         completeness: complete(&["erp", "warehouse"]),
         previous: vec![],
         include_matched: true,
-        unresolved: Default::default(), orphaned: Default::default(),
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
     }
 }
 
@@ -150,7 +152,9 @@ fn authority_follows_lifecycle() {
         completeness: complete(&["erp", "accounting"]),
         previous: vec![],
         include_matched: true,
-        unresolved: Default::default(), orphaned: Default::default(),
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
     };
     let draft = reconcile(&mk("DRAFT")).unwrap();
     assert_eq!(draft.findings[0].category, Category::UnknownRule, "no applicable authority while not posted");
@@ -195,7 +199,9 @@ fn unit_mismatch_without_rate_is_unknown() {
         completeness: complete(&["a", "b"]),
         previous: vec![],
         include_matched: true,
-        unresolved: Default::default(), orphaned: Default::default(),
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
     };
     assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::UnknownRule);
     input.rules.conversions = serde_json::from_value(json!([{"from": "USD", "to": "EUR", "rate": "0.92", "version": 1, "status": "approved"}])).unwrap();
@@ -222,7 +228,9 @@ fn expected_difference_and_tolerance() {
         completeness: complete(&["a", "b"]),
         previous: vec![],
         include_matched: true,
-        unresolved: Default::default(), orphaned: Default::default(),
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
     };
     assert_eq!(reconcile(&mk("10.01", "SALE")).unwrap().findings[0].category, Category::Matched);
     assert_eq!(reconcile(&mk("10.02", "SALE")).unwrap().findings[0].category, Category::ConfirmedMismatch);
@@ -256,7 +264,9 @@ fn children_sum_and_transition() {
         completeness: complete(&["erp"]),
         previous: vec![],
         include_matched: true,
-        unresolved: Default::default(), orphaned: Default::default(),
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
     };
     let out = reconcile(&input).unwrap();
     let by_rule: BTreeMap<_, _> = out.findings.iter().map(|f| (f.rule_id.as_str(), f.category)).collect();
@@ -336,7 +346,17 @@ fn header_input(total: &str, rules: RuleSpec, kids: Vec<EntityView>) -> Reconcil
     header.entity_type = "order".into();
     let mut entities = vec![header];
     entities.extend(kids);
-    ReconcileInput { rules, cutoff: "2026-12-21T00:00:00Z".into(), entities, completeness: complete(&["erp"]), previous: vec![], include_matched: true, unresolved: Default::default(), orphaned: Default::default() }
+    ReconcileInput {
+        rules,
+        cutoff: "2026-12-21T00:00:00Z".into(),
+        entities,
+        completeness: complete(&["erp"]),
+        previous: vec![],
+        include_matched: true,
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
+    }
 }
 
 /// aggregates read only children of the declared entity type.
@@ -588,4 +608,17 @@ fn matched_finding_of_absent_entity_is_left_alone() {
     input.previous = first.findings.clone();
     let out = reconcile(&input).unwrap();
     assert!(out.findings.is_empty() && out.superseded.is_empty(), "{:?}", out.findings);
+}
+
+/// a child observed only after the cutoff makes the parent's
+/// aggregate over that source unknown at the cutoff (not an under-count).
+#[test]
+fn child_observed_only_after_cutoff_makes_aggregate_a_gap() {
+    let kids = vec![child("order_line:1|1", "order_line", "10", "2026-12-20T00:00:00Z")];
+    let mut input = header_input("30", header_rules("sum", 0), kids);
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::ConfirmedMismatch);
+    input.unknown_at_cutoff =
+        [("order_line:1|2".to_string(), sf_diff::reconcile::UnknownAtCutoff { entity_type: "order_line".into(), parent: Some("order:1".into()), sources: BTreeSet::from(["erp".to_string()]) })].into();
+    let f = reconcile(&input).unwrap().findings.into_iter().find(|f| f.logical_id == "order:1").unwrap();
+    assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
 }
