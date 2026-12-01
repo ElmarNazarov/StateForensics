@@ -87,6 +87,7 @@ fn findings(views: &[EntityView], input: &VerifyInput) -> Vec<Finding> {
         include_matched: true,
         unresolved: Default::default(),
         orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
     })
     .map(|o| o.findings)
     .unwrap_or_default()
