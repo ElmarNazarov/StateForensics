@@ -130,12 +130,19 @@ pub struct Quarantine {
 
 pub const KEY_SEP: char = '\u{1f}';
 
-/// Source key text of one key field. Numerically typed key columns keep the source's trimmed
-/// spelling: the decimal display would drop leading zeros ('007' and '7' would merge into one
-/// record without a collision) and append the unit.
+/// Source key text of one key field. A numerically typed key column whose source text is
+/// exactly the number's display keeps the established spelling (the value's display, with its
+/// declared unit), so ledgers ingested before keep the same source keys, content digests and
+/// crosswalk external ids. Any other spelling ('007', '+7', '7.0' at scale 2) keeps the
+/// source's trimmed text: the decimal display would merge distinct rows ('007' and '7') into
+/// one record without a collision.
 fn key_text(k: &str, v: &Value, raw: &RawRecord, schema: &RecordSchema) -> String {
     let numeric = schema.fields.get(k).filter(|f| matches!(f.ty, FieldType::Integer | FieldType::Decimal));
-    numeric.and_then(|f| raw.fields.get(f.source.as_deref().unwrap_or(k))).and_then(|o| o.as_deref()).map(|s| s.trim().to_string()).unwrap_or_else(|| v.to_string())
+    let text = numeric.and_then(|f| raw.fields.get(f.source.as_deref().unwrap_or(k))).and_then(|o| o.as_deref()).map(str::trim);
+    match (text, v) {
+        (Some(t), Value::Dec { v: d, .. }) if t != d.to_string() => t.to_string(),
+        _ => v.to_string(),
+    }
 }
 
 impl CanonicalEvent {
@@ -288,8 +295,9 @@ mod tests {
         assert_ne!(a.digest, b.digest);
     }
 
-    /// a numerically typed key column keeps its source spelling in the source key
-    /// (no leading-zero merge of distinct rows, no unit suffix).
+    /// a numerically typed key column keeps a non-canonical source spelling in the
+    /// source key (no leading-zero merge of distinct rows). a canonical spelling keeps
+    /// the established key (value display with unit), so earlier ledgers do not split.
     #[test]
     fn numeric_key_keeps_source_text() {
         let mut sc = schema();
@@ -302,7 +310,9 @@ mod tests {
         };
         let (a, b) = (key_of("007"), key_of(" 7 "));
         assert_eq!(a.source_key.as_deref(), Some("007"));
-        assert_eq!(b.source_key.as_deref(), Some("7"));
+        assert_eq!(b.source_key.as_deref(), Some("7 pcs"), "same source key as before");
         assert_ne!(a.source_key_ref, b.source_key_ref);
+        assert_eq!(key_of("+7").source_key.as_deref(), Some("+7"));
+        assert_eq!(key_of("10482").source_key.as_deref(), Some("10482 pcs"));
     }
 }

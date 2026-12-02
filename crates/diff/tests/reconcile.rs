@@ -53,6 +53,8 @@ fn s1_input(cutoff: &str, reserved: &str) -> ReconcileInput {
         previous: vec![],
         include_matched: true,
         unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
     }
 }
 
@@ -151,6 +153,8 @@ fn authority_follows_lifecycle() {
         previous: vec![],
         include_matched: true,
         unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
     };
     let draft = reconcile(&mk("DRAFT")).unwrap();
     assert_eq!(draft.findings[0].category, Category::UnknownRule, "no applicable authority while not posted");
@@ -196,6 +200,8 @@ fn unit_mismatch_without_rate_is_unknown() {
         previous: vec![],
         include_matched: true,
         unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
     };
     assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::UnknownRule);
     input.rules.conversions = serde_json::from_value(json!([{"from": "USD", "to": "EUR", "rate": "0.92", "version": 1, "status": "approved"}])).unwrap();
@@ -223,6 +229,8 @@ fn expected_difference_and_tolerance() {
         previous: vec![],
         include_matched: true,
         unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
     };
     assert_eq!(reconcile(&mk("10.01", "SALE")).unwrap().findings[0].category, Category::Matched);
     assert_eq!(reconcile(&mk("10.02", "SALE")).unwrap().findings[0].category, Category::ConfirmedMismatch);
@@ -257,6 +265,8 @@ fn children_sum_and_transition() {
         previous: vec![],
         include_matched: true,
         unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
     };
     let out = reconcile(&input).unwrap();
     let by_rule: BTreeMap<_, _> = out.findings.iter().map(|f| (f.rule_id.as_str(), f.category)).collect();
@@ -336,7 +346,17 @@ fn header_input(total: &str, rules: RuleSpec, kids: Vec<EntityView>) -> Reconcil
     header.entity_type = "order".into();
     let mut entities = vec![header];
     entities.extend(kids);
-    ReconcileInput { rules, cutoff: "2026-12-21T00:00:00Z".into(), entities, completeness: complete(&["erp"]), previous: vec![], include_matched: true, unresolved: Default::default() }
+    ReconcileInput {
+        rules,
+        cutoff: "2026-12-21T00:00:00Z".into(),
+        entities,
+        completeness: complete(&["erp"]),
+        previous: vec![],
+        include_matched: true,
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
+    }
 }
 
 /// aggregates read only children of the declared entity type.
@@ -504,4 +524,101 @@ fn one_finding_chain_per_rule_id_across_versions() {
     let out3 = reconcile(&input).unwrap();
     assert_eq!(out3.findings.len(), 1);
     assert_eq!(out3.findings[0].rule_version, 1);
+}
+
+/// an approved authority that is not valid at the cutoff is not read,
+/// so its source does not gate completeness; it still does at cutoffs inside its validity.
+#[test]
+fn expired_authority_source_does_not_gate_coverage() {
+    let mut input = s1_input("2026-12-20T00:05:00Z", "8");
+    let mut legacy = input.rules.authorities[0].clone();
+    legacy.source = "legacy".into();
+    legacy.valid_to = Some("2025-01-01".into());
+    input.rules.authorities[0].valid_from = Some("2025-01-01".into());
+    input.rules.authorities.insert(0, legacy);
+    input.completeness.insert("legacy".into(), Completeness { status: CompletenessStatus::Unavailable, watermark: None, clock_uncertainty_ms: 0, note: None });
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::ConfirmedMismatch, "{}", f.reason);
+    // The static view (no cutoff) does not require a bounded authority's source.
+    assert_eq!(sf_diff::reconcile::referenced_sources(&input.rules.invariants[0], &input.rules), BTreeSet::from(["erp".to_string(), "warehouse".to_string()]));
+    // At a cutoff where the legacy authority applies, its unavailable source is a gap.
+    let mut old = input.clone();
+    old.cutoff = "2024-06-01T00:00:00Z".into();
+    for s in old.entities[0].sources.values_mut() {
+        s.last_change = Some("2024-05-01T00:00:00Z".into());
+    }
+    old.entities[0].sources.insert("legacy".into(), st(&[("status", Value::str("APPROVED")), ("quantity", dec("10"))], "2024-05-01T00:00:00Z"));
+    let f = &reconcile(&old).unwrap().findings[0];
+    assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
+}
+
+/// an earlier finding of an entity that is not evaluated in this run (no records
+/// at the cutoff, re-keyed, filtered) gets a closing or stale revision instead of staying live.
+#[test]
+fn finding_of_entity_absent_from_run_gets_stale_revision() {
+    let first = reconcile(&s1_input("2026-12-20T00:05:00Z", "8")).unwrap();
+    assert_eq!(first.findings[0].category, Category::ConfirmedMismatch);
+    let mut input = s1_input("2026-12-20T00:10:00Z", "8");
+    input.entities.clear();
+    input.completeness.insert("warehouse".into(), gap());
+    let mut foreign = first.findings[0].clone();
+    foreign.rule_id = "not-in-this-rule-set".into();
+    foreign.finding_id = "f-foreign-r1".into();
+    input.previous = vec![first.findings[0].clone(), foreign];
+    let out = reconcile(&input).unwrap();
+    assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+    let f = &out.findings[0];
+    assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
+    assert!(f.reason.contains("stale"), "{}", f.reason);
+    assert_eq!(f.supersedes.as_deref(), Some(first.findings[0].finding_id.as_str()));
+    assert_eq!(out.superseded, vec![first.findings[0].finding_id.clone()]);
+    // Stable on re-runs.
+    let mut again = input.clone();
+    again.cutoff = "2026-12-20T00:15:00Z".into();
+    again.previous = out.findings.clone();
+    let out2 = reconcile(&again).unwrap();
+    assert_eq!(out2.findings[0].finding_id, f.finding_id);
+    assert!(out2.superseded.is_empty());
+    // Unresolved records in a read source: the entity may exist under another identity.
+    let mut unres = input.clone();
+    unres.completeness = complete(&["erp", "warehouse"]);
+    unres.unresolved = [("order_line".to_string(), BTreeSet::from(["warehouse".to_string()]))].into();
+    assert_eq!(reconcile(&unres).unwrap().findings[0].category, Category::AmbiguousIdentity);
+    // Gone from every complete source: the claim is closed (non-mismatch revision).
+    let mut gone = input.clone();
+    gone.completeness = complete(&["erp", "warehouse"]);
+    let closed = reconcile(&gone).unwrap();
+    assert_eq!(closed.findings[0].category, Category::Matched, "{}", closed.findings[0].reason);
+    assert_eq!(closed.superseded, vec![first.findings[0].finding_id.clone()]);
+    // When the entity is back, its evaluation supersedes the stale revision.
+    let mut back = s1_input("2026-12-20T00:15:00Z", "10");
+    back.previous = out.findings.clone();
+    let out3 = reconcile(&back).unwrap();
+    assert_eq!(out3.findings[0].category, Category::Matched);
+    assert_eq!(out3.superseded, vec![f.finding_id.clone()]);
+}
+
+/// A MATCHED earlier result of an entity missing from the run is not turned into a gap.
+#[test]
+fn matched_finding_of_absent_entity_is_left_alone() {
+    let first = reconcile(&s1_input("2026-12-20T00:05:00Z", "10")).unwrap();
+    assert_eq!(first.findings[0].category, Category::Matched);
+    let mut input = s1_input("2026-12-20T00:10:00Z", "10");
+    input.entities.clear();
+    input.previous = first.findings.clone();
+    let out = reconcile(&input).unwrap();
+    assert!(out.findings.is_empty() && out.superseded.is_empty(), "{:?}", out.findings);
+}
+
+/// a child observed only after the cutoff makes the parent's
+/// aggregate over that source unknown at the cutoff (not an under-count).
+#[test]
+fn child_observed_only_after_cutoff_makes_aggregate_a_gap() {
+    let kids = vec![child("order_line:1|1", "order_line", "10", "2026-12-20T00:00:00Z")];
+    let mut input = header_input("30", header_rules("sum", 0), kids);
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::ConfirmedMismatch);
+    input.unknown_at_cutoff =
+        [("order_line:1|2".to_string(), sf_diff::reconcile::UnknownAtCutoff { entity_type: "order_line".into(), parent: Some("order:1".into()), sources: BTreeSet::from(["erp".to_string()]) })].into();
+    let f = reconcile(&input).unwrap().findings.into_iter().find(|f| f.logical_id == "order:1").unwrap();
+    assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
 }
