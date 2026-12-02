@@ -228,3 +228,23 @@ func TestSetAIRejectsProviderTheRuntimeDoesNotOffer(t *testing.T) {
 		t.Fatal("provider off must disable AI")
 	}
 }
+
+// a service principal whose token carries no scopes is authorised
+// for nothing (Authorize scopes every service action), so it cannot mint scopes either.
+func TestScopelessServiceTokenCannotMintScopes(t *testing.T) {
+	svc, _ := newLiteSvc(t)
+	mon := asTok(auth.Principal{Subject: "svc:mon", Kind: "service", ExpiresAt: time.Now().Add(time.Hour)})
+	if _, _, err := svc.IssueToken(mon, "svc:mon", []string{"read", "write", "ingest", "reconcile", "lab", "export"}, nil, time.Hour); code(err) != service.CodePolicyDenied {
+		t.Fatalf("scopeless service token minted scopes: %v", err)
+	}
+	if _, _, err := svc.IssueToken(mon, "svc:mon", []string{"read"}, nil, time.Hour); code(err) != service.CodePolicyDenied {
+		t.Fatalf("scopeless service token minted read: %v", err)
+	}
+	_, tk, err := svc.IssueToken(mon, "svc:mon", nil, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tk.Scopes) != 0 {
+		t.Fatalf("inherited scopes from nothing: %v", tk.Scopes)
+	}
+}
