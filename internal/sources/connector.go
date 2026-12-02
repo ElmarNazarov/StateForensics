@@ -181,10 +181,39 @@ func ValidSecretEnvName(name string) bool {
 	return true
 }
 
+// ProjectSecretEnvPrefix is the env-variable prefix a project's env:// secrets must carry:
+// SF_SECRET_<PROJECT>__ with the project id upper-cased and every other character mapped to
+// '_'. The platform operator sets these variables per project, so one project can never
+// name another project's (or a shared) secret.
+func ProjectSecretEnvPrefix(project string) string {
+	var b strings.Builder
+	b.WriteString(SecretEnvPrefix)
+	for _, r := range strings.ToUpper(project) {
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	b.WriteString("__")
+	return b.String()
+}
+
+// ValidProjectSecretEnvName reports whether name is an env secret project may reference.
+func ValidProjectSecretEnvName(project, name string) bool {
+	pre := ProjectSecretEnvPrefix(project)
+	return project != "" && ValidSecretEnvName(name) && strings.HasPrefix(name, pre) && len(name) > len(pre)
+}
+
 // EnvSecrets resolves env:// (SF_SECRET_* only) and file:// references (inside FileRoot,
-// which the service scopes to the project's own secrets directory). vault:// requires an
-// external resolver.
-type EnvSecrets struct{ FileRoot string }
+// which the service scopes to the project's own secrets directory). With Scoped set (the
+// service always sets it) env:// names must also carry ProjectSecretEnvPrefix(Project).
+// vault:// requires an external resolver.
+type EnvSecrets struct {
+	FileRoot string
+	Project  string
+	Scoped   bool
+}
 
 func (e EnvSecrets) Resolve(ref string) (string, error) {
 	switch {
@@ -194,6 +223,9 @@ func (e EnvSecrets) Resolve(ref string) (string, error) {
 		name := strings.TrimPrefix(ref, "env://")
 		if !ValidSecretEnvName(name) {
 			return "", fmt.Errorf("secret %s: env:// references must name a %s* variable", ref, SecretEnvPrefix)
+		}
+		if e.Scoped && !ValidProjectSecretEnvName(e.Project, name) {
+			return "", fmt.Errorf("secret %s: env:// references in this project must name a %s* variable", ref, ProjectSecretEnvPrefix(e.Project))
 		}
 		v := os.Getenv(name)
 		if v == "" {

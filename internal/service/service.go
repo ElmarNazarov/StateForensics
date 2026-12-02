@@ -221,10 +221,12 @@ func ProtectedDataPaths(dataDir string) []string {
 }
 
 // sourceEnv is the connector environment for one project: file:// secrets resolve only under
-// DataDir/secrets/<project>/, never another project's secrets.
+// DataDir/secrets/<project>/ and env:// only to SF_SECRET_<PROJECT>__* variables, never
+// another project's secrets.
 func (s *Service) sourceEnv(project string) sources.Env {
 	e := s.Env
 	if es, ok := e.Secrets.(sources.EnvSecrets); ok {
+		es.Project, es.Scoped = project, true
 		if project == "" || strings.ContainsAny(project, `/\:.`) || es.FileRoot == "" {
 			es.FileRoot = ""
 		} else {
