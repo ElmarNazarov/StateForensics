@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use sf_canonical::{CanonicalEvent, Quarantine, RawRecord, RecordSchema, Value, sha256_ref};
-use sf_diff::reconcile::{Completeness, EntityView, Finding, ReconcileInput, ReconcileOutput, reconcile};
+use sf_diff::reconcile::{Completeness, EntityView, Finding, ReconcileInput, ReconcileOutput, UnknownAtCutoff, reconcile};
 use sf_diff::{RuleSpec, project_events};
 use sf_match::{Assignment, CrosswalkEntry, EntityTypeCfg, FuzzyCfg, MatchInput, MatchRecord, ParentRef, SourceMapping};
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,6 +134,21 @@ pub struct PipelineReq {
     pub focus: Vec<String>,
     #[serde(default)]
     pub output_path: Option<String>,
+    /// Records missing from their source's latest complete snapshot (deleted upstream at some
+    /// point before `as_of`). They are absent at cutoffs from `as_of` on; at earlier cutoffs
+    /// their state is unknown (they may have been deleted after the cutoff).
+    #[serde(default)]
+    pub snapshot_absent: Vec<SnapshotAbsent>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SnapshotAbsent {
+    pub source: String,
+    pub entity_type: String,
+    /// Source key (or source key token when the key is not kept).
+    pub key: String,
+    /// When the snapshot that no longer contains the record was taken (RFC 3339).
+    pub as_of: String,
 }
 
 fn yes() -> bool {
@@ -192,21 +207,61 @@ pub fn map_fields(fields: &BTreeMap<String, Value>, b: &SourceBinding) -> BTreeM
     out
 }
 
-/// The state at the cutoff: an event whose event time lies after the cutoff plus the source's
-/// clock uncertainty had not happened yet, so it is not projected (a later correction must not
-/// hide a mismatch that existed at the cutoff). Events without an event time are kept: their
-/// observed time is when they were read, not when the state changed.
-fn as_of_cutoff(events: Vec<CanonicalEvent>, cutoff: &str, completeness: &BTreeMap<String, Completeness>) -> Result<Vec<CanonicalEvent>, String> {
+/// Whether an event is part of the state at the cutoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Happened at or before the cutoff: projected.
+    AtCutoff,
+    /// Used for identity only: its event time lies after the cutoff plus the source's clock
+    /// uncertainty (a later correction must not hide a mismatch that existed at the cutoff), or
+    /// its record left a complete snapshot taken after the cutoff (deleted at an unknown time).
+    NotProjected,
+}
+
+/// Classify events against the cutoff. Records absent from a complete snapshot taken at or
+/// before the cutoff are dropped (absent at the cutoff). Events without an event time are
+/// kept: their observed time is when they were read, not when the state changed.
+fn as_of_cutoff(events: Vec<CanonicalEvent>, r: &PipelineReq) -> Result<Vec<(CanonicalEvent, Phase)>, String> {
     let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).map(|d| d.with_timezone(&chrono::Utc));
-    let cut = parse(cutoff).map_err(|e| format!("cutoff: {e}"))?;
+    let cut = parse(&r.cutoff).map_err(|e| format!("cutoff: {e}"))?;
+    let mut absent: BTreeMap<(&str, &str, &str), chrono::DateTime<chrono::Utc>> = BTreeMap::new();
+    for a in &r.snapshot_absent {
+        let t = parse(&a.as_of).map_err(|e| format!("snapshot_absent as_of: {e}"))?;
+        absent.insert((a.source.as_str(), a.entity_type.as_str(), a.key.as_str()), t);
+    }
     Ok(events
         .into_iter()
-        .filter(|e| {
-            let Some(t) = e.event_time.as_deref().and_then(|t| parse(t).ok()) else { return true };
-            let unc = completeness.get(&e.source).map_or(0, |c| c.clock_uncertainty_ms);
-            t <= cut + chrono::Duration::milliseconds(unc as i64)
+        .filter_map(|e| {
+            let key = e.source_key.clone().unwrap_or_else(|| e.source_key_ref.clone());
+            if let Some(as_of) = absent.get(&(e.source.as_str(), e.entity_type.as_str(), key.as_str())) {
+                return (*as_of > cut).then_some((e, Phase::NotProjected));
+            }
+            let unc = r.completeness.get(&e.source).map_or(0, |c| c.clock_uncertainty_ms);
+            let later = e.event_time.as_deref().and_then(|t| parse(t).ok()).is_some_and(|t| t > cut + chrono::Duration::milliseconds(unc as i64));
+            Some((e, if later { Phase::NotProjected } else { Phase::AtCutoff }))
         })
         .collect())
+}
+
+/// Crosswalk entries whose logical id has no `<entity type>:` prefix of a configured entity
+/// type (the form accepted before crosswalks were scoped by entity type) are normalised to
+/// `<T>:<logical id>` when exactly one entity type T binds the entry's source with the
+/// crosswalk. With several candidates the entry's scope is ambiguous and it is left as is,
+/// so it attaches no record (the record stays unresolved, never attached to a guessed type).
+fn normalise_crosswalk(entries: &[CrosswalkEntry], ets: &BTreeMap<String, EntityTypeSpec>) -> Vec<CrosswalkEntry> {
+    entries
+        .iter()
+        .map(|e| {
+            if ets.keys().any(|t| e.logical_id.starts_with(&format!("{t}:"))) {
+                return e.clone();
+            }
+            let scoped: Vec<&String> = ets.iter().filter(|(_, spec)| spec.sources.get(&e.source).is_some_and(|b| b.use_crosswalk)).map(|(t, _)| t).collect();
+            match scoped.as_slice() {
+                [t] => CrosswalkEntry { logical_id: format!("{t}:{}", e.logical_id), ..e.clone() },
+                _ => e.clone(),
+            }
+        })
+        .collect()
 }
 
 fn match_cfg(name: &str, spec: &EntityTypeSpec) -> EntityTypeCfg {
@@ -220,12 +275,13 @@ fn match_cfg(name: &str, spec: &EntityTypeSpec) -> EntityTypeCfg {
 }
 
 pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
-    let events = as_of_cutoff(load_events(r)?, &r.cutoff, &r.completeness)?;
+    let events = as_of_cutoff(load_events(r)?, r)?;
     let mut ets: BTreeMap<String, EntityTypeSpec> = BTreeMap::new();
     for (name, v) in &r.rules.entity_types {
         ets.insert(name.clone(), serde_json::from_value(v.clone()).map_err(|e| format!("entityTypes.{name}: {e}"))?);
     }
     let fuzzy = r.matching.as_ref().and_then(|m| m.fuzzy.clone());
+    let crosswalk = normalise_crosswalk(&r.crosswalk, &ets);
     let mut mapped_events: Vec<CanonicalEvent> = Vec::new();
     let mut identity: BTreeMap<String, String> = BTreeMap::new();
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
@@ -233,25 +289,35 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     // Entity type → sources with records whose identity is unresolved (unmatched or ambiguous).
     // Such a record could be the counterpart of any entity, so absence from that source is not proof.
     let mut unresolved_sources: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // Child entity type → sources with children whose parent ref is unresolved (attached to no parent).
+    let mut orphaned: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // Logical entities with a source whose records have no observation at the cutoff.
+    let mut unknown_at_cutoff: BTreeMap<String, UnknownAtCutoff> = BTreeMap::new();
     for (et_name, spec) in &ets {
         // One match record per (source, source key): latest event is representative.
-        let mut reps: BTreeMap<String, &CanonicalEvent> = BTreeMap::new();
-        let mut members: Vec<(&CanonicalEvent, &SourceBinding, String)> = Vec::new();
-        for e in &events {
+        // The representative is the latest event at the cutoff, else the latest event at all.
+        let mut reps: BTreeMap<String, (&CanonicalEvent, Phase)> = BTreeMap::new();
+        let mut members: Vec<(&CanonicalEvent, &SourceBinding, String, Phase)> = Vec::new();
+        let mut at_cutoff: BTreeSet<String> = BTreeSet::new();
+        let rank = |e: &CanonicalEvent, ph: Phase| (ph == Phase::AtCutoff, e.event_time.clone().unwrap_or_else(|| e.observed_time.clone()), e.offset.clone());
+        for (e, ph) in &events {
             let Some(b) = spec.sources.get(&e.source) else { continue };
             if e.entity_type != b.entity_type {
                 continue;
             }
             let rref = format!("{}\u{1f}{}", e.source, e.source_key.clone().unwrap_or_else(|| e.source_key_ref.clone()));
-            let newer = reps.get(&rref).is_none_or(|cur| (e.event_time.as_ref().unwrap_or(&e.observed_time), &e.offset) >= (cur.event_time.as_ref().unwrap_or(&cur.observed_time), &cur.offset));
+            let newer = reps.get(&rref).is_none_or(|(cur, cph)| rank(e, *ph) >= rank(cur, *cph));
             if newer {
-                reps.insert(rref.clone(), e);
+                reps.insert(rref.clone(), (e, *ph));
             }
-            members.push((e, b, rref));
+            if *ph == Phase::AtCutoff {
+                at_cutoff.insert(rref.clone());
+            }
+            members.push((e, b, rref, *ph));
         }
         let records: Vec<MatchRecord> = reps
             .iter()
-            .map(|(rref, e)| MatchRecord {
+            .map(|(rref, (e, _))| MatchRecord {
                 record_ref: rref.clone(),
                 source: e.source.clone(),
                 external_id: e.source_key.clone().unwrap_or_else(|| e.source_key_ref.clone()),
@@ -260,7 +326,7 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
             .collect();
         let cfg = match_cfg(et_name, spec);
         let parent_entity_type = spec.parent.as_ref().and_then(|p| ets.get(&p.entity_type).map(|ps| match_cfg(&p.entity_type, ps)));
-        let m = sf_match::run(&MatchInput { entity_type: cfg, records, crosswalk: r.crosswalk.clone(), fuzzy: fuzzy.clone(), as_of: Some(r.cutoff.clone()), parent_entity_type });
+        let m = sf_match::run(&MatchInput { entity_type: cfg, records, crosswalk: crosswalk.clone(), fuzzy: fuzzy.clone(), as_of: Some(r.cutoff.clone()), parent_entity_type });
         let mut ambiguous_lids: BTreeSet<String> = BTreeSet::new();
         let mut unresolved = Vec::new();
         for (rref, a) in &m.assignments {
@@ -273,7 +339,22 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
                 unresolved_sources.entry(et_name.clone()).or_default().insert(source.to_string());
             }
         }
-        for (e, b, rref) in members {
+        // A record with no observation at the cutoff: its entity's state in that source at
+        // the cutoff is unknown (created, updated or deleted around it), never proven absent.
+        for (rref, a) in &m.assignments {
+            if let Assignment::Matched { logical_id, .. } = a
+                && !at_cutoff.contains(rref)
+            {
+                let source = rref.split_once('\u{1f}').map_or(rref.as_str(), |(s, _)| s);
+                let u = unknown_at_cutoff.entry(logical_id.clone()).or_insert_with(|| UnknownAtCutoff {
+                    entity_type: et_name.clone(),
+                    parent: m.parents.get(logical_id).cloned(),
+                    sources: BTreeSet::new(),
+                });
+                u.sources.insert(source.to_string());
+            }
+        }
+        for (e, b, rref, ph) in members {
             let (lid, ident) = match &m.assignments[&rref] {
                 Assignment::Matched { logical_id, .. } => (logical_id.clone(), if ambiguous_lids.contains(logical_id) { "ambiguous" } else { "resolved" }),
                 Assignment::Ambiguous { .. } => (format!("unresolved:{et_name}:{}:{}", e.source, e.source_key_ref), "ambiguous"),
@@ -283,11 +364,20 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
             if prev.as_deref() != Some("ambiguous") {
                 identity.insert(lid.clone(), ident.to_string());
             }
+            if ph != Phase::AtCutoff {
+                continue;
+            }
             let mut me = e.clone();
             me.fields = map_fields(&e.fields, b);
             me.entity_type = et_name.clone();
             me.logical_entity_id = Some(lid);
             mapped_events.push(me);
+        }
+        for c in m.conflicts.iter().filter(|c| c.kind == "unresolved_parent") {
+            for rref in &c.records {
+                let source = rref.split_once('\u{1f}').map_or(rref.as_str(), |(s, _)| s);
+                orphaned.entry(et_name.clone()).or_default().insert(source.to_string());
+            }
         }
         parents.extend(m.parents.clone());
         matching.push(EntityTypeMatch { entity_type: et_name.clone(), stats: m.stats, conflicts: m.conflicts, review_queue: m.review_queue, unresolved, digest: m.digest });
@@ -312,12 +402,22 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         previous: r.previous.clone(),
         include_matched: r.include_matched,
         unresolved: unresolved_sources,
+        orphaned,
+        unknown_at_cutoff,
     })?;
     let digest = sha256_ref(&(matching.iter().map(|m| &m.digest).collect::<Vec<_>>(), &rec.digest));
     let entity_count = views.len();
     let (views, mapped_events) = if r.focus.is_empty() { (views, mapped_events) } else { focus_filter(&r.focus, views, mapped_events, &parents) };
-    let mut out =
-        PipelineOut { matching, parents, entity_count, event_count: events.len(), views: r.include_views.then_some(views), events: r.include_events.then_some(mapped_events), digest, reconcile: rec };
+    let mut out = PipelineOut {
+        matching,
+        parents,
+        entity_count,
+        event_count: events.iter().filter(|(_, ph)| *ph == Phase::AtCutoff).count(),
+        views: r.include_views.then_some(views),
+        events: r.include_events.then_some(mapped_events),
+        digest,
+        reconcile: rec,
+    };
     if let Some(p) = &r.output_path {
         let f = std::fs::File::create(p).map_err(|e| format!("output_path: {e}"))?;
         let mut w = BufWriter::new(f);

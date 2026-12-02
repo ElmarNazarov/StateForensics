@@ -185,13 +185,24 @@ func (s *Service) eachEvent(ctx context.Context, project string, srcs []string, 
 	}
 }
 
-// snapshotAbsent returns, per source name, the entity keys that are absent from the source's
-// latest complete snapshot: keys not in that snapshot whose events all come from that batch
-// or earlier ones. Keys first seen in a later (partial) batch are kept.
-func (s *Service) snapshotAbsent(ctx context.Context, project string, srcs []string) (map[string]map[string]bool, error) {
+// snapshotAbsentKey is a record missing from its source's latest complete snapshot. The
+// engine treats it as absent at cutoffs from AsOf (when that snapshot was taken) on, and as
+// unknown at earlier cutoffs: it was deleted at some time before AsOf.
+type snapshotAbsentKey struct {
+	Source     string `json:"source"`
+	EntityType string `json:"entity_type"`
+	Key        string `json:"key"`
+	AsOf       string `json:"as_of"`
+}
+
+// snapshotAbsent returns the entity keys that are absent from each source's latest complete
+// snapshot: keys not in that snapshot whose events all come from that batch or earlier ones.
+// Keys first seen in a later (partial) batch are kept.
+func (s *Service) snapshotAbsent(ctx context.Context, project string, srcs []string) ([]snapshotAbsentKey, error) {
 	type member struct {
 		keys map[string]bool
 		rev  int
+		asOf string
 		revs map[string]int // batch id → revision
 	}
 	members := map[string]*member{}
@@ -214,6 +225,13 @@ func (s *Service) snapshotAbsent(ctx context.Context, project string, srcs []str
 		}
 		for _, b := range batches {
 			m.revs[b.ID] = b.Revision
+			if b.ID == sm.BatchID {
+				m.asOf = b.CreatedAt.UTC().Format(time.RFC3339Nano)
+			}
+		}
+		if m.asOf == "" {
+			// Unknown snapshot time: never let its membership make a record absent.
+			continue
 		}
 		members[name] = m
 	}
@@ -246,45 +264,40 @@ func (s *Service) snapshotAbsent(ctx context.Context, project string, srcs []str
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]map[string]bool{}
+	var out []snapshotAbsentKey
 	for src, keys := range latest {
 		m := members[src]
 		for k, rev := range keys {
 			if !m.keys[k] && rev <= m.rev {
-				if out[src] == nil {
-					out[src] = map[string]bool{}
-				}
-				out[src][k] = true
+				et, key, _ := strings.Cut(k, "\x1f")
+				out = append(out, snapshotAbsentKey{Source: src, EntityType: et, Key: key, AsOf: m.asOf})
 			}
 		}
 	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		return a.Source+"\x00"+a.EntityType+"\x00"+a.Key < b.Source+"\x00"+b.EntityType+"\x00"+b.Key
+	})
 	return out, nil
 }
 
-// writeEvents streams the ledger for the given sources into a JSONL file for the engine.
-// Entities absent from a source's latest complete snapshot are left out for that source.
-func (s *Service) writeEvents(ctx context.Context, project string, srcs []string, path string) (int, error) {
+// writeEvents streams the ledger for the given sources into a JSONL file for the engine and
+// returns the records absent from their source's latest complete snapshot. Those are passed
+// to the engine (not dropped here), which applies the absence only at cutoffs from the
+// snapshot on.
+func (s *Service) writeEvents(ctx context.Context, project string, srcs []string, path string) (int, []snapshotAbsentKey, error) {
 	absent, err := s.snapshotAbsent(ctx, project, srcs)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer f.Close()
 	w := bufio.NewWriterSize(f, 1<<20)
 	n := 0
 	err = s.eachEvent(ctx, project, srcs, func(e domain.LedgerEvent) error {
-		if a := absent[e.Source]; len(a) > 0 {
-			var h eventHead
-			if err := json.Unmarshal(e.Event, &h); err != nil {
-				return err
-			}
-			if a[entityKey(h.EntityType, h.SourceKey, h.SourceKeyRef)] {
-				return nil
-			}
-		}
 		w.Write(e.Event)
 		w.WriteByte('\n')
 		n++
@@ -294,9 +307,12 @@ func (s *Service) writeEvents(ctx context.Context, project string, srcs []string
 		return nil
 	})
 	if err != nil {
-		return n, err
+		return n, nil, err
 	}
-	return n, w.Flush()
+	if absent == nil {
+		absent = []snapshotAbsentKey{}
+	}
+	return n, absent, w.Flush()
 }
 
 func crosswalkForEngine(rev domain.CrosswalkRevision) []map[string]any {
@@ -382,7 +398,7 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	}
 	defer os.RemoveAll(dir)
 	evPath := filepath.Join(dir, "events.jsonl")
-	nEvents, err := s.writeEvents(ctx, project, srcNames, evPath)
+	nEvents, absent, err := s.writeEvents(ctx, project, srcNames, evPath)
 	if err != nil {
 		return fail(err)
 	}
@@ -417,7 +433,7 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	outPath := filepath.Join(dir, "findings.jsonl")
 	var out pipelineOut
 	err = s.Engine.Call(ctx, "pipeline", map[string]any{"rules": doc.engineRules(), "matching": matching, "events_path": evPath, "crosswalk": crosswalkForEngine(xw),
-		"cutoff": req.Cutoff, "completeness": completeness, "previous": previous, "include_matched": true, "output_path": outPath}, &out)
+		"cutoff": req.Cutoff, "completeness": completeness, "previous": previous, "include_matched": true, "output_path": outPath, "snapshot_absent": absent}, &out)
 	if err != nil {
 		return fail(err)
 	}

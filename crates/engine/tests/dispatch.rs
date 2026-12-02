@@ -121,6 +121,20 @@ fn validate_rules_reports_errors() {
     let (out, _) =
         call(json!({"op": "validate_rules", "rules": {"invariants": [{"id": "x", "version": 1, "entityType": "e", "status": "draft", "statement": {"op": "eq", "args": []}, "requires": ["a"]}]}}));
     assert_eq!(out["ok"]["valid"], false);
+    // An authority bounded by validTo need not be listed in requires (it is checked at
+    // runtime for cutoffs inside its window); an open-ended one must be.
+    let rules = |legacy_to: Option<&str>| {
+        let mut legacy = json!({"entityType": "e", "field": "q", "source": "legacy", "version": 1});
+        if let Some(t) = legacy_to {
+            legacy["validTo"] = json!(t);
+        }
+        json!({"authorities": [legacy, {"entityType": "e", "field": "q", "source": "erp", "version": 2, "validFrom": "2025-01-01"}],
+            "invariants": [{"id": "x", "version": 1, "entityType": "e", "status": "approved", "statement": {"op": "eq", "args": [{"field": "q", "source": "wms"}, {"authority": "q"}]}, "requires": ["erp", "wms"]}]})
+    };
+    let (ok, _) = call(json!({"op": "validate_rules", "rules": rules(Some("2025-01-01"))}));
+    assert_eq!(ok["ok"]["valid"], true, "{ok}");
+    let (bad, _) = call(json!({"op": "validate_rules", "rules": rules(None)}));
+    assert_eq!(bad["ok"]["valid"], false, "{bad}");
 }
 
 #[test]
@@ -246,4 +260,142 @@ fn focus_keeps_causation_linked_upstream_events() {
     assert!(ids.contains(&"E1"), "causation-linked upstream event kept: {ids:?}");
     assert!(ids.contains(&"E3"), "parent-span-linked upstream event kept: {ids:?}");
     assert!(!ids.contains(&"E2"), "unrelated event excluded: {ids:?}");
+}
+
+fn norm_events(et: &str, key: &[&str], fields: Value, records: Vec<Value>) -> Vec<Value> {
+    let (o, c) = call(json!({"op": "normalize", "salt": "demo", "schema": schema(et, key, fields), "records": records}));
+    assert_eq!(c, 0, "{o}");
+    o["ok"]["events"].as_array().unwrap().clone()
+}
+
+/// a child whose parent ref cannot be resolved is not
+/// attached anywhere, so a parent's aggregate over that child source is undecidable
+/// (AMBIGUOUS_IDENTITY), never an under-counted sum confirmed as a mismatch.
+#[test]
+fn unresolved_parent_ref_makes_parent_aggregate_ambiguous() {
+    let mut events = norm_events(
+        "order",
+        &["order_no"],
+        json!({"order_no": {"type": "id"}, "total": {"type": "integer"}}),
+        vec![raw("erp", "order", "1", "E1", json!({"order_no": "AB12", "total": "50"}), "2026-12-20T00:00:00Z")],
+    );
+    events.extend(norm_events(
+        "line",
+        &["order_no", "line"],
+        json!({"order_no": {"type": "id"}, "line": {"type": "id"}, "amount": {"type": "integer"}}),
+        vec![raw("wms", "line", "1", "W1", json!({"order_no": "ZK-9", "line": "1", "amount": "50"}), "2026-12-20T00:00:00Z")],
+    ));
+    let rules = json!({
+        "version": 1,
+        "entityTypes": {
+            "order": {"key": ["order_no"], "sources": {"erp": {"entityType": "order"}, "wms": {"entityType": "order", "useCrosswalk": true}}},
+            "order_line": {"key": ["order_no", "line"], "parent": {"entityType": "order", "key": ["order_no"]}, "sources": {"wms": {"entityType": "line"}}}},
+        "invariants": [{"id": "header-eq-lines", "version": 1, "entityType": "order", "status": "approved",
+            "statement": {"op": "eq", "args": [{"field": "total", "source": "erp"}, {"children": {"entityType": "order_line", "field": "amount", "source": "wms"}, "agg": "sum"}]},
+            "lagSeconds": 0, "requires": ["erp", "wms"]}]
+    });
+    let complete = json!({"erp": {"status": "complete"}, "wms": {"status": "complete"}});
+    let (out, c) = call(json!({"op": "pipeline", "rules": rules, "events": events, "cutoff": "2026-12-21T00:00:00Z", "completeness": complete}));
+    assert_eq!(c, 0, "{out}");
+    let f = out["ok"]["reconcile"]["findings"].as_array().unwrap().iter().find(|f| f["logical_id"] == "order:AB12").cloned().unwrap();
+    assert_eq!(f["category"], "AMBIGUOUS_IDENTITY", "{f}");
+}
+
+/// a crosswalk entry whose logicalId lacks the '<entityType>:' prefix (form accepted
+/// before entity-type scoping) still applies, normalised to the one entity type whose binding
+/// for that source uses the crosswalk; with several such entity types it applies to none.
+#[test]
+fn legacy_unprefixed_crosswalk_logical_id_is_normalised() {
+    let mut events = norm_events(
+        "customer",
+        &["customer_id"],
+        json!({"customer_id": {"type": "id"}, "name": {"type": "string"}}),
+        vec![raw("erp", "customer", "1", "E1", json!({"customer_id": "42", "name": "Acme"}), "2026-12-20T00:00:00Z")],
+    );
+    events.extend(norm_events(
+        "contact",
+        &["crm_id"],
+        json!({"crm_id": {"type": "id"}, "name": {"type": "string"}}),
+        vec![raw("crm", "contact", "1", "C1", json!({"crm_id": "C-1", "name": "Acme"}), "2026-12-20T00:00:00Z")],
+    ));
+    let rules = |extra: bool| {
+        let mut ets = json!({"customer": {"key": ["customer_id"], "sources": {"erp": {"entityType": "customer"}, "crm": {"entityType": "contact", "useCrosswalk": true}}}});
+        if extra {
+            ets["account"] = json!({"key": ["crm_id"], "sources": {"crm": {"entityType": "contact", "useCrosswalk": true}}});
+        }
+        json!({"version": 1, "entityTypes": ets,
+            "invariants": [{"id": "name-eq", "version": 1, "entityType": "customer", "status": "approved",
+                "statement": {"op": "eq", "args": [{"field": "name", "source": "crm"}, {"field": "name", "source": "erp"}]}, "lagSeconds": 0, "requires": ["erp", "crm"]}]})
+    };
+    let xw = json!([{"source": "crm", "externalId": "C-1", "logicalId": "42", "status": "approved"}]);
+    let complete = json!({"erp": {"status": "complete"}, "crm": {"status": "complete"}});
+    let (out, c) = call(json!({"op": "pipeline", "rules": rules(false), "events": events, "crosswalk": xw, "cutoff": "2026-12-21T00:00:00Z", "completeness": complete}));
+    assert_eq!(c, 0, "{out}");
+    let f = &out["ok"]["reconcile"]["findings"][0];
+    assert_eq!((f["logical_id"].as_str(), f["category"].as_str()), (Some("customer:42"), Some("MATCHED")), "{out}");
+    // Ambiguous scope: not applied to either entity type (the record stays unresolved).
+    let (out, _) = call(json!({"op": "pipeline", "rules": rules(true), "events": events, "crosswalk": xw, "cutoff": "2026-12-21T00:00:00Z", "completeness": complete}));
+    let f = out["ok"]["reconcile"]["findings"].as_array().unwrap().iter().find(|f| f["logical_id"] == "customer:42").cloned().unwrap();
+    assert_ne!(f["category"], "MATCHED", "{f}");
+}
+
+fn s1_events(wms_time: &str) -> Vec<Value> {
+    let mut events = norm_events(
+        "order_line",
+        &["order_no", "line"],
+        json!({"order_no": {"type": "id"}, "line": {"type": "id"}, "qty": {"type": "integer"}, "status": {"type": "string"}}),
+        vec![raw("erp", "order_line", "1", "E1", json!({"order_no": "10482", "line": "1", "qty": "10", "status": "APPROVED"}), "2026-12-20T00:00:00Z")],
+    );
+    events.extend(norm_events(
+        "reservation",
+        &["external_order_id", "line_no"],
+        json!({"external_order_id": {"type": "id"}, "line_no": {"type": "id"}, "reserved_qty": {"type": "integer"}}),
+        vec![raw("warehouse", "reservation", "7", "W1", json!({"external_order_id": "10482", "line_no": "1", "reserved_qty": "10"}), wms_time)],
+    ));
+    events
+}
+
+fn s1_eq_rules() -> Value {
+    json!({
+        "version": 1,
+        "entityTypes": {"order_line": {"key": ["order_no", "line"], "sources": {
+            "erp": {"entityType": "order_line", "fieldMap": {"quantity": "qty"}},
+            "warehouse": {"entityType": "reservation", "fieldMap": {"order_no": "external_order_id", "line": "line_no", "reserved": "reserved_qty"}}}}},
+        "authorities": [{"entityType": "order_line", "field": "quantity", "source": "erp", "version": 1}],
+        "invariants": [{"id": "eq", "version": 1, "entityType": "order_line", "status": "approved",
+            "statement": {"op": "eq", "args": [{"field": "reserved", "source": "warehouse"}, {"authority": "quantity"}]},
+            "lagSeconds": 120, "requires": ["erp", "warehouse"], "severity": "high"}]
+    })
+}
+
+/// a record whose only observations in a source lie after the
+/// cutoff is not absent at the cutoff, it is unknown: never "expected record missing in
+/// complete source".
+#[test]
+fn record_observed_only_after_cutoff_is_unknown_not_missing() {
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete"}});
+    let (out, c) = call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": s1_events("2026-12-20T09:00:00Z"), "cutoff": "2026-12-20T00:10:00Z", "completeness": complete}));
+    assert_eq!(c, 0, "{out}");
+    assert_eq!(out["ok"]["event_count"], 1);
+    let f = &out["ok"]["reconcile"]["findings"][0];
+    assert_eq!(f["category"], "SOURCE_GAP", "{f}");
+    assert!(f["reason"].as_str().unwrap().contains("after the cutoff"), "{f}");
+}
+
+/// membership of the latest complete snapshot applies only at cutoffs at or after
+/// that snapshot. A key missing from a later snapshot may still have existed at an earlier
+/// cutoff, so its state there is unknown, not absent.
+#[test]
+fn snapshot_absence_applies_only_from_the_snapshot_on() {
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete"}});
+    let absent = json!([{"source": "erp", "entity_type": "order_line", "key": "10482\u{1f}1", "as_of": "2026-12-20T05:00:00Z"}]);
+    let events = s1_events("2026-12-20T00:00:05Z");
+    let (out, c) = call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": events, "cutoff": "2026-12-20T00:10:00Z", "completeness": complete, "snapshot_absent": absent}));
+    assert_eq!(c, 0, "{out}");
+    let f = &out["ok"]["reconcile"]["findings"][0];
+    assert_eq!(f["category"], "SOURCE_GAP", "{f}");
+    // From the snapshot on, the deleted row is absent: its events are not used at all.
+    let (out, _) = call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": events, "cutoff": "2026-12-20T06:00:00Z", "completeness": complete, "snapshot_absent": absent}));
+    assert_eq!(out["ok"]["event_count"], 1, "{out}");
+    assert_eq!(out["ok"]["entity_count"], 1);
 }

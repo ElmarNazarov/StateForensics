@@ -243,6 +243,30 @@ fn causation_ref_is_resolved_per_source() {
     assert_eq!((w6[0].src.as_str(), w6[0].confidence.as_str()), ("ev:erp:1001", "observed"));
 }
 
+/// A causation ref that is both a literal event id containing ':' and a '<source>:<id>' pair
+/// names two different events: ambiguous, never one observed edge.
+#[test]
+fn causation_ref_with_colon_is_ambiguous_when_it_also_splits() {
+    let g = build(&input(
+        vec![
+            ev("kafka", "wms:77", None, "ol:9", "2026-12-20T00:00:00Z", None, None),
+            ev("wms", "77", None, "ol:2", "2026-12-20T00:00:01Z", None, None),
+            ev("erp", "E1", None, "ol:1", "2026-12-20T00:00:02Z", Some("wms:77"), None),
+            ev("kafka", "k:1", None, "ol:9", "2026-12-20T00:00:00Z", None, None),
+            ev("erp", "E2", None, "ol:1", "2026-12-20T00:00:03Z", Some("k:1"), None),
+        ],
+        vec![],
+    ));
+    let into = |d: &str| g.edges.iter().filter(|e| e.dst == d && e.edge_kind == EdgeKind::ExplicitCausation).collect::<Vec<_>>();
+    let e1 = into("ev:erp:E1");
+    assert_eq!(e1.len(), 2, "{e1:?}");
+    assert!(e1.iter().all(|e| e.confidence == "unknown" && e.conflict_flags.contains(&"ambiguous_causation_ref".to_string())), "{e1:?}");
+    // A literal id with ':' whose split names no event resolves to that event alone.
+    let e2 = into("ev:erp:E2");
+    assert_eq!(e2.len(), 1);
+    assert_eq!((e2[0].src.as_str(), e2[0].confidence.as_str()), ("ev:kafka:k:1", "observed"));
+}
+
 /// a failure of a sibling entity that shares the upstream cause is not evidence of
 /// the mechanism for this entity.
 #[test]
