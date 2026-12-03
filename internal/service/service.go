@@ -202,9 +202,10 @@ func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service
 	return s
 }
 
-// ReservedDataEntries are the DataDir entries that hold platform secrets and state. File
+// ReservedDataEntries are the DataDir entries that hold platform secrets and state (cli.json
+// holds the local CLI admin token; meta/ holds the FileStore LOCK). File
 // sources may never read them, and the import root may not be (inside) one of them.
-var ReservedDataEntries = []string{"bootstrap-admin.token", "keys", "secrets", "cas", "meta", "tmp"}
+var ReservedDataEntries = []string{"bootstrap-admin.token", "cli.json", "keys", "secrets", "cas", "meta", "tmp"}
 
 // ProtectedDataPaths returns the absolute reserved paths under dataDir.
 func ProtectedDataPaths(dataDir string) []string {
