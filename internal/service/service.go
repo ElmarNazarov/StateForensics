@@ -420,17 +420,48 @@ func (s *Service) AddMember(ctx context.Context, project, subj string, role doma
 			return Denied("only an owner can grant owner")
 		}
 	}
-	if role != domain.RoleOwner {
-		if err := s.guardOwner(ctx, project, subj); err != nil {
-			return err
+	err := s.withMembershipLock(ctx, project, func() error {
+		if role != domain.RoleOwner {
+			if err := s.guardOwner(ctx, project, subj); err != nil {
+				return err
+			}
 		}
-	}
-	if err := auth.AddMember(ctx, s.Store, project, subj, role); err != nil {
+		return auth.AddMember(ctx, s.Store, project, subj, role)
+	})
+	if err != nil {
 		return err
 	}
 	_ = s.indexMember(ctx, subj, project, true)
 	s.audit(ctx, project, "member.add", subj, map[string]string{"role": string(role)})
 	return nil
+}
+
+// withMembershipLock runs fn (the last-owner check and the membership write) while holding
+// the project's membership lease, so the check and the change are one atomic step across
+// goroutines and API replicas. A change that cannot take the lock within a short wait is
+// refused with a conflict for the caller to retry.
+func (s *Service) withMembershipLock(ctx context.Context, project string, fn func() error) error {
+	name, owner := "members:"+project, domain.NewID("mlk")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		ok, err := s.Store.AcquireLease(ctx, name, owner, 30*time.Second)
+		if err != nil {
+			return err
+		}
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			return Conflict("another membership change is in progress for this project; retry")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	defer func() { _ = s.Store.ReleaseLease(context.WithoutCancel(ctx), name, owner) }()
+	return fn()
 }
 
 // guardOwner is checked before an existing member's owner role is taken away (demotion or
@@ -465,10 +496,13 @@ func (s *Service) RemoveMember(ctx context.Context, project, subj string) error 
 	if _, err := s.authorize(ctx, project, auth.ProjectAdmin); err != nil {
 		return err
 	}
-	if err := s.guardOwner(ctx, project, subj); err != nil {
-		return err
-	}
-	if err := auth.RemoveMember(ctx, s.Store, project, subj); err != nil {
+	err := s.withMembershipLock(ctx, project, func() error {
+		if err := s.guardOwner(ctx, project, subj); err != nil {
+			return err
+		}
+		return auth.RemoveMember(ctx, s.Store, project, subj)
+	})
+	if err != nil {
 		return err
 	}
 	_ = s.indexMember(ctx, subj, project, false)
