@@ -88,3 +88,51 @@ func TestInlineJobObservesCallerCancellation(t *testing.T) {
 		t.Fatalf("job state = %s, want CANCELLED", got.State)
 	}
 }
+
+// lease ownership is per execution, not per worker id. Another
+// execution in the same process (same owner id) can neither re-enter the running job's
+// lease nor pass its final-write ownership check.
+func TestJobLeaseIsPerExecution(t *testing.T) {
+	s := newBareSvc(t)
+	var reentered bool
+	var recorded string
+	s.Jobs.Register("test-exec-token", func(ctx context.Context, job *domain.Job) (any, error) {
+		var cur domain.Job
+		if err := s.Store.Get(context.Background(), storage.KJob, storage.GlobalProject, job.ID, &cur); err != nil {
+			return nil, err
+		}
+		recorded = cur.LeaseOwner
+		ok, err := s.Store.AcquireLease(context.Background(), "job:"+job.ID, "worker-a", time.Minute)
+		reentered = ok && err == nil
+		// Simulate the reaper re-queuing and a sibling goroutine of worker-a claiming it.
+		if err := s.Store.Update(context.Background(), storage.KJob, storage.GlobalProject, job.ID, &cur, func() error {
+			exp := s.Now().Add(time.Minute)
+			cur.State, cur.LeaseOwner, cur.LeaseExpires = domain.JobRunning, "worker-a#sibling", &exp
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return "stale", nil
+	})
+	ctx := auth.With(context.Background(), &auth.Principal{Subject: "alice", Kind: "user"})
+	job, err := s.Jobs.Submit(ctx, "prj-x", "test-exec-token", map[string]string{"a": "c"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Jobs.execute(context.Background(), job.ID, "worker-a") {
+		t.Fatal("worker A should have claimed the job")
+	}
+	if recorded == "worker-a" || recorded == "" {
+		t.Fatalf("lease owner must be a per-execution token, got %q", recorded)
+	}
+	if reentered {
+		t.Fatal("another execution with the same worker id re-entered the lease")
+	}
+	var got domain.Job
+	if err := s.Store.Get(context.Background(), storage.KJob, storage.GlobalProject, job.ID, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.State != domain.JobRunning || got.LeaseOwner != "worker-a#sibling" {
+		t.Fatalf("stale execution overwrote the job: state=%s owner=%q", got.State, got.LeaseOwner)
+	}
+}
