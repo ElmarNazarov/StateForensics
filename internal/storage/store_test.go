@@ -337,3 +337,42 @@ func crossProjectPaging(t *testing.T, s Store) {
 		}
 	}
 }
+
+// a tear that removes only the final newline leaves a complete record;
+// the loader keeps it and restores the newline so the next append starts on a clean line.
+func TestFileStoreRepairsMissingFinalNewline(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := NewFileStore(dir)
+	ctx := context.Background()
+	_, _ = s.AppendEvents(ctx, "p", []domain.LedgerEvent{{Source: "a", Partition: "0", Offset: "1", EventID: "e1", ContentDigest: "c", Event: []byte(`{}`)}})
+	_, _ = s.AppendAudit(ctx, domain.AuditEvent{ProjectID: "p", Actor: "u", Action: "x"})
+	_ = s.Close()
+	for _, f := range []string{"events.jsonl", "audit.jsonl"} {
+		p := filepath.Join(dir, f)
+		b, err := os.ReadFile(p)
+		if err != nil || len(b) == 0 || b[len(b)-1] != '\n' {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if err := os.WriteFile(p, b[:len(b)-1], 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s2, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("reopen after tear: %v", err)
+	}
+	_, _ = s2.AppendEvents(ctx, "p", []domain.LedgerEvent{{Source: "a", Partition: "0", Offset: "2", EventID: "e2", ContentDigest: "c2", Event: []byte(`{}`)}})
+	_, _ = s2.AppendAudit(ctx, domain.AuditEvent{ProjectID: "p", Actor: "u", Action: "y"})
+	_ = s2.Close()
+	s3, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("reopen after next append: %v", err)
+	}
+	defer s3.Close()
+	if evs, _ := s3.ListEvents(ctx, "p", EventFilter{}); len(evs) != 2 {
+		t.Fatalf("events: %d", len(evs))
+	}
+	if a, _ := s3.ListAudit(ctx, "*", 0, 0); len(a) != 2 {
+		t.Fatalf("audit: %d", len(a))
+	}
+}

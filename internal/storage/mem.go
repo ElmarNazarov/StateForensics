@@ -118,7 +118,8 @@ func (s *FileStore) load() error {
 
 // readJSONL calls fn for every record. A final line without a terminating newline is a write
 // torn by a crash: if it does not parse it is dropped and the file is truncated to the last
-// complete record. Any other unparsable line is corruption and is reported.
+// complete record; if it parses, only the newline was lost and it is restored. Any other
+// unparsable line is corruption and is reported.
 func readJSONL(path string, fn func([]byte) error) error {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
@@ -148,9 +149,33 @@ func readJSONL(path string, fn func([]byte) error) error {
 		}
 		off += int64(len(line))
 		if torn {
-			return f.Close()
+			if err := f.Close(); err != nil {
+				return err
+			}
+			if len(strings.TrimSpace(string(line))) > 0 {
+				// The record is complete but its newline was torn off: restore it, or the
+				// next append would glue a record onto this one.
+				return appendNewline(path)
+			}
+			return nil
 		}
 	}
+}
+
+func appendNewline(path string) error {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write([]byte{'\n'}); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func (s *FileStore) indexEvent(e domain.LedgerEvent) {
