@@ -161,12 +161,16 @@ func nonNil(v []json.RawMessage) []json.RawMessage {
 	return v
 }
 
-// experimentsFor turns lab trials into experiment evidence (EXPERIMENT_SUPPORTED needs a real
-// lab run). A trial counts only for the hypotheses whose intervention it exercised: the
-// selected candidate's action kinds must be among the hypothesis' intervention candidates
-// (frozen with the plan). It reproduces the mechanism only when the baseline mismatch was
-// observed, the plan reached LAB_VERIFIED and the negative control was detected as failing,
-// so a recovery that would succeed whatever the cause is not counted as causal evidence.
+// experimentsFor reports lab trials of the finding's recovery plans as recovery evidence for
+// the hypotheses whose intervention they exercised (the selected candidate's action kinds
+// must be among the hypothesis' intervention candidates, frozen with the plan).
+//
+// A recovery trial never counts as a reproduction ("reproduced" is always false), so it
+// never raises a hypothesis to EXPERIMENT_SUPPORTED: a fix that works in the lab does not
+// show the hypothesised cause produced the mismatch (the fixture's replay adapter copies the
+// authority value whatever the cause). EXPERIMENT_SUPPORTED needs a lab intervention that
+// injects the hypothesised cause and reproduces the mismatch; the lab has no such cause-
+// injection trial yet, so no hypothesis reaches that class.
 func (s *Service) experimentsFor(ctx context.Context, project, findingID string) []map[string]any {
 	var plans []domain.RecoveryPlan
 	_ = listAll(ctx, s.Store, storage.KPlan, project, nil, &plans)
@@ -201,9 +205,9 @@ func (s *Service) experimentsFor(ctx context.Context, project, findingID string)
 			if _, ok := passed["baseline_mismatch_observed"]; !ok {
 				continue
 			}
-			reproduced := passed["baseline_mismatch_observed"] && passed["negative_control_fails"] && t.Verdict == domain.VerdictLabVerified
+			recovered := passed["baseline_mismatch_observed"] && passed["negative_control_fails"] && t.Verdict == domain.VerdictLabVerified
 			for _, k := range kinds {
-				out = append(out, map[string]any{"hypothesis_kind": k, "trial_id": t.ID, "reproduced": reproduced, "profile": t.Profile})
+				out = append(out, map[string]any{"hypothesis_kind": k, "trial_id": t.ID, "reproduced": false, "evidence": "recovery_trial", "recovery_verified": recovered, "profile": t.Profile})
 			}
 		}
 	}
