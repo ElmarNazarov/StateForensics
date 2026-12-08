@@ -23,7 +23,7 @@ func lockDir(dir string) (*os.File, error) {
 	if err := lockFile(f); err != nil {
 		_ = f.Close()
 		if errors.Is(err, errWouldBlock) {
-			return nil, fmt.Errorf("%w (%s): stop the other process (for example a local MCP server) or point this command at the running API server with SF_SERVER", ErrStoreLocked, dir)
+			return nil, fmt.Errorf("%w (%s): wait for the other process to finish or stop it (a local MCP server holds it only during a call), or point this command at the running API server with SF_SERVER", ErrStoreLocked, dir)
 		}
 		return nil, fmt.Errorf("lock %s: %w", p, err)
 	}
