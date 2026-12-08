@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -374,5 +375,64 @@ func TestFileStoreRepairsMissingFinalNewline(t *testing.T) {
 	}
 	if a, _ := s3.ListAudit(ctx, "*", 0, 0); len(a) != 2 {
 		t.Fatalf("audit: %d", len(a))
+	}
+}
+
+// restore recomputes every audit hash over a canonical encoding, so a
+// backup whose entries were edited, spliced out (prev_hash rewired) or cut from the head is
+// refused, while a detail re-serialised by the database (jsonb spacing and key order) still
+// verifies.
+func TestRestoreRecomputesAuditHashChain(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for i, d := range []string{`{"b":1,"a":"x<y"}`, `{"z":{"k":2,"j":[1,2]}}`, ``, `{"n":12345678901234567890}`, `{"q":"r"}`} {
+		e := domain.AuditEvent{ProjectID: "p", Actor: "u", Action: fmt.Sprintf("a%d", i)}
+		if d != "" {
+			e.Detail = json.RawMessage(d)
+		}
+		if _, err := s.AppendAudit(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var good bytes.Buffer
+	if err := s.Backup(ctx, &good); err != nil {
+		t.Fatal(err)
+	}
+	mutate := func(f func(audit []map[string]any) []map[string]any) string {
+		var doc map[string]json.RawMessage
+		_ = json.Unmarshal(good.Bytes(), &doc)
+		var audit []map[string]any
+		_ = json.Unmarshal(doc["audit"], &audit)
+		doc["audit"], _ = json.Marshal(f(audit))
+		b, _ := json.Marshal(doc)
+		return string(b)
+	}
+	bad := map[string]string{
+		"splice": mutate(func(a []map[string]any) []map[string]any {
+			a[2]["prev_hash"] = a[0]["hash"]
+			return append(append([]map[string]any{}, a[:1]...), a[2:]...)
+		}),
+		"edit": mutate(func(a []map[string]any) []map[string]any {
+			a[1]["actor"] = "someone-else"
+			return a
+		}),
+		"head": mutate(func(a []map[string]any) []map[string]any { return a[1:] }),
+	}
+	for name, in := range bad {
+		if err := s.Restore(ctx, strings.NewReader(in)); !errors.Is(err, ErrInvalidBackup) {
+			t.Errorf("%s: want ErrInvalidBackup, got %v", name, err)
+		}
+	}
+	// jsonb-style re-serialisation of details is not tampering.
+	jsonb := strings.NewReplacer(`{"b":1,"a":"x<y"}`, `{"a": "x<y", "b": 1}`, `{"z":{"k":2,"j":[1,2]}}`, `{"z": {"j": [1, 2], "k": 2}}`).Replace(good.String())
+	if jsonb == good.String() {
+		t.Fatal("test did not re-serialise the details")
+	}
+	if err := s.Restore(ctx, strings.NewReader(jsonb)); err != nil {
+		t.Fatalf("re-serialised details must verify: %v", err)
 	}
 }
