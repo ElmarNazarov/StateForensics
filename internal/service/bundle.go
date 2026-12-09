@@ -8,8 +8,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -66,18 +69,57 @@ func (s *Service) loadKeys(ctx context.Context) (string, string, error) {
 		SigningKey string `json:"signing_key"`
 		PublicKey  string `json:"public_key"`
 	}
-	if b, err := os.ReadFile(p); err == nil {
-		if err := json.Unmarshal(b, &k); err != nil {
-			return "", "", err
+	read := func() (bool, error) {
+		b, err := os.ReadFile(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
 		}
-		return k.SigningKey, k.PublicKey, nil
+		if err != nil {
+			return false, err
+		}
+		if err := json.Unmarshal(b, &k); err != nil || k.SigningKey == "" || k.PublicKey == "" {
+			return false, fmt.Errorf("bundle signing key file %s is unreadable or incomplete", p)
+		}
+		return true, nil
+	}
+	if ok, err := read(); ok || err != nil {
+		return k.SigningKey, k.PublicKey, err
 	}
 	if err := s.Engine.Call(ctx, "keygen", nil, &k); err != nil {
 		return "", "", err
 	}
 	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	// Pods sharing /data may start together: publish the key with an exclusive link of a
+	// complete temporary file, so exactly one generated key wins and every pod reads it.
 	b, _ := json.Marshal(k)
-	if err := os.WriteFile(p, b, 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".bundle-signing-*.tmp")
+	if err != nil {
+		return "", "", err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
+		tmp.Close()
+		return "", "", err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return "", "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return "", "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", "", err
+	}
+	if err := os.Link(tmp.Name(), p); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", "", fmt.Errorf("publish bundle signing key: %w", err)
+	}
+	k.SigningKey, k.PublicKey = "", ""
+	if ok, err := read(); !ok || err != nil {
+		if err == nil {
+			err = errors.New("bundle signing key was not persisted")
+		}
 		return "", "", err
 	}
 	return k.SigningKey, k.PublicKey, nil
