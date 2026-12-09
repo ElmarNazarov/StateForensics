@@ -129,7 +129,11 @@ func (j *Jobs) Event(ctx context.Context, job *domain.Job, typ, msg string) {
 }
 
 // execute claims and runs one job; returns false when the lease is held elsewhere.
-func (j *Jobs) execute(parent context.Context, id, owner string) bool {
+// worker is the process-level worker id; the lease, the job's LeaseOwner, the heartbeat and
+// the final-write check use a per-execution token (worker#attempt id), so two executions that
+// share a worker id (goroutines of one process, co-located workers) are told apart.
+func (j *Jobs) execute(parent context.Context, id, worker string) bool {
+	owner := worker + "#" + domain.NewID("exe")
 	ok, err := j.s.Store.AcquireLease(parent, "job:"+id, owner, j.LeaseTTL)
 	if err != nil || !ok {
 		return false
@@ -159,7 +163,7 @@ func (j *Jobs) execute(parent context.Context, id, owner string) bool {
 	// cancellation. Inline jobs (local CLI, MCP) are bound to the caller: Ctrl-C cancels the
 	// handler and its engine calls instead of waiting for the job to finish.
 	hparent := context.WithoutCancel(parent)
-	if owner == "inline" {
+	if worker == "inline" {
 		hparent = parent
 	}
 	ctx, cancel := context.WithCancel(hparent)

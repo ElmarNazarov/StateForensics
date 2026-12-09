@@ -77,3 +77,28 @@ func TestExportRefusesFindingOnRestrictedField(t *testing.T) {
 		t.Fatalf("export of a finding on a restricted field: %v", err)
 	}
 }
+
+// a restricted field that is part of the
+// entity key ends up inside identifiers (logical ids, graph node ids, replay.json, the
+// manifest scope) where the quoted JSON value never appears. The leak check matches the
+// bare value as a substring and covers the manifest, so the export is refused.
+func TestExportRefusesRestrictedValueInsideIdentifiers(t *testing.T) {
+	erp := erpSpec()
+	erp.FieldClassifications = map[string]string{"order_no": "pii"}
+	wms := wmsSpec()
+	wms.FieldClassifications = map[string]string{"external_order_id": "pii"}
+	c := setupS1PlanWith(t, "testdata/s1", erp, wms)
+	approve(t, c, "approve", "export")
+	b, err := c.svc.ExportBundle(c.alice, c.prj, service.ExportRequest{PlanID: c.plan.ID})
+	if code(err) != service.CodePolicyDenied {
+		if err == nil {
+			z, _, _ := c.svc.DownloadBundle(c.alice, c.prj, b.ID)
+			for name, content := range bundleFiles(t, z) {
+				if strings.Contains(content, "10482") {
+					t.Errorf("%s carries the clear restricted key value", name)
+				}
+			}
+		}
+		t.Fatalf("export with a restricted key field: %v", err)
+	}
+}

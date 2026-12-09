@@ -53,7 +53,11 @@ func TestExperimentsUseRealCheckNamesAndTestedHypothesis(t *testing.T) {
 	}
 	storeTrial(t, s, "p1", "f1", "replay_event", hyps, domain.VerdictLabVerified, passed("baseline_mismatch_observed", "target_invariants_pass", "negative_control_fails"))
 	got := s.experimentsFor(ctx, "p1", "f1")
-	if len(got) != 1 || got[0]["hypothesis_kind"] != "downstream_processing_failure" || got[0]["reproduced"] != true {
+	// a recovery trial that reached LAB_VERIFIED shows the fix works in
+	// the lab, not that the hypothesised cause produced the mismatch (the lab replay adapter
+	// copies the authority value whatever the cause). It is recorded as recovery evidence
+	// and never raises a hypothesis to EXPERIMENT_SUPPORTED.
+	if len(got) != 1 || got[0]["hypothesis_kind"] != "downstream_processing_failure" || got[0]["reproduced"] != false || got[0]["evidence"] != "recovery_trial" {
 		t.Fatalf("experiments = %v", got)
 	}
 

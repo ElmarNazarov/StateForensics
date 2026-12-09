@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { en, ru } from "./dict.ts";
-import { CATEGORIES, meta, typedValue, short } from "./status.ts";
+import { CATEGORIES, meta, typedValue, short, findingExportable } from "./status.ts";
 import { layout, edgeStrength } from "./timeline.ts";
 import { ApiError, fetchBlob } from "./http.ts";
 import { chainCheck } from "./audit.ts";
@@ -105,4 +105,14 @@ test("bundle download uses the API base, sends the token and surfaces HTTP error
   await assert.rejects(fetchBlob("/v1/x", "t", gone, ""), (e: unknown) => e instanceof ApiError && e.code === "NOT_FOUND" && e.requestId === "req_9");
   const html = (async () => new Response("<html>bad gateway</html>", { status: 502, statusText: "Bad Gateway" })) as typeof fetch;
   await assert.rejects(fetchBlob("/v1/x", "t", html, ""), (e: unknown) => e instanceof ApiError && e.status === 502);
+});
+
+test("finding-level export is offered only where an export approval can exist", () => {
+  // Export approvals live on recovery plans, which only CONFIRMED_MISMATCH findings get.
+  assert.equal(findingExportable("CONFIRMED_MISMATCH"), true);
+  for (const c of Object.keys(CATEGORIES).filter((k) => k !== "CONFIRMED_MISMATCH")) {
+    assert.equal(findingExportable(c), false, c);
+  }
+  assert.equal(findingExportable("SOMETHING_NEW"), false);
+  assert.ok(en.exportUnavailable.includes("CONFIRMED_MISMATCH"));
 });

@@ -228,3 +228,64 @@ func TestSetAIRejectsProviderTheRuntimeDoesNotOffer(t *testing.T) {
 		t.Fatal("provider off must disable AI")
 	}
 }
+
+// a service principal whose token carries no scopes is authorised
+// for nothing (Authorize scopes every service action), so it cannot mint scopes either.
+func TestScopelessServiceTokenCannotMintScopes(t *testing.T) {
+	svc, _ := newLiteSvc(t)
+	mon := asTok(auth.Principal{Subject: "svc:mon", Kind: "service", ExpiresAt: time.Now().Add(time.Hour)})
+	if _, _, err := svc.IssueToken(mon, "svc:mon", []string{"read", "write", "ingest", "reconcile", "lab", "export"}, nil, time.Hour); code(err) != service.CodePolicyDenied {
+		t.Fatalf("scopeless service token minted scopes: %v", err)
+	}
+	if _, _, err := svc.IssueToken(mon, "svc:mon", []string{"read"}, nil, time.Hour); code(err) != service.CodePolicyDenied {
+		t.Fatalf("scopeless service token minted read: %v", err)
+	}
+	_, tk, err := svc.IssueToken(mon, "svc:mon", nil, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tk.Scopes) != 0 {
+		t.Fatalf("inherited scopes from nothing: %v", tk.Scopes)
+	}
+}
+
+// the last-owner check and the membership change are one atomic step,
+// serialised by a per-project membership lease, so two owners demoting each other at the
+// same time cannot leave the project without an owner.
+func TestOwnerChangesAreSerialised(t *testing.T) {
+	svc, _ := newLiteSvc(t)
+	alice := as("alice")
+	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "owners2"}))
+	if err := svc.AddMember(alice, prj.ID, "bob", domain.RoleOwner); err != nil {
+		t.Fatal(err)
+	}
+	// Another replica is in the middle of a membership change: this one must not interleave.
+	if ok, err := svc.Store.AcquireLease(context.Background(), "members:"+prj.ID, "other-replica", time.Minute); !ok || err != nil {
+		t.Fatalf("lease: %v %v", ok, err)
+	}
+	if err := svc.RemoveMember(alice, prj.ID, "bob"); code(err) != service.CodeConflict {
+		t.Fatalf("membership change must wait for the project lock, got %v", err)
+	}
+	_ = svc.Store.ReleaseLease(context.Background(), "members:"+prj.ID, "other-replica")
+
+	// Concurrent mutual demotion always leaves an owner.
+	bob := as("bob")
+	done := make(chan error, 2)
+	go func() { done <- svc.RemoveMember(alice, prj.ID, "bob") }()
+	go func() { done <- svc.RemoveMember(bob, prj.ID, "alice") }()
+	<-done
+	<-done
+	var owners int
+	var all []domain.Membership
+	if _, err := svc.Store.List(context.Background(), storage.KMembership, prj.ID, storage.ListQuery{Limit: 100}, &all); err != nil {
+		t.Fatal(err)
+	}
+	for _, mb := range all {
+		if mb.Role == domain.RoleOwner {
+			owners++
+		}
+	}
+	if owners == 0 {
+		t.Fatal("project left without an owner")
+	}
+}

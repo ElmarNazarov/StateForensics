@@ -60,7 +60,7 @@ type RehearseIn struct {
 type ExportIn struct {
 	Project   string `json:"project" jsonschema:"project id"`
 	PlanID    string `json:"plan_id,omitempty" jsonschema:"plan to export (requires an approved plan)"`
-	FindingID string `json:"finding_id,omitempty" jsonschema:"finding to export when no plan is given"`
+	FindingID string `json:"finding_id,omitempty" jsonschema:"CONFIRMED_MISMATCH finding to export when no plan is given (needs an export-approved recovery plan of it; other categories cannot be exported)"`
 }
 
 type JobIn struct {
@@ -235,7 +235,7 @@ func New(c *client.Client) *mcp.Server {
 			return result(map[string]any{"plan": plan, "trials": trials})
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "export_forensic_case", Description: "Export a signed, offline-replayable Forensic Case Bundle (metadata and download path; bytes stay on the server).", Annotations: labWrite},
+	mcp.AddTool(s, &mcp.Tool{Name: "export_forensic_case", Description: "Export a signed, offline-replayable Forensic Case Bundle (metadata and download path; bytes stay on the server). Export needs a human export approval on a recovery plan, so only CONFIRMED_MISMATCH findings can be exported; any other category is refused as UNSUPPORTED.", Annotations: labWrite},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in ExportIn) (*mcp.CallToolResult, any, error) {
 			if in.PlanID == "" && in.FindingID == "" {
 				return fail(&service.Error{Code: service.CodeInvalidInput, Status: 400, Message: "plan_id or finding_id is required"})

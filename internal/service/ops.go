@@ -411,7 +411,10 @@ func (s *Service) IssueToken(ctx context.Context, subj string, scopes, projects 
 		}
 	}
 	if !p.Admin {
-		if len(p.Scopes) > 0 {
+		// Effective scopes as Authorize computes them: a service principal or any token
+		// with scopes is scope-limited, so a scopeless service token holds no scope at
+		// all and cannot mint one.
+		if p.Kind == "service" || len(p.Scopes) > 0 {
 			if len(scopes) == 0 {
 				scopes = slices.Clone(p.Scopes)
 			}

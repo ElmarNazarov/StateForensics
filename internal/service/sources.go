@@ -60,6 +60,8 @@ func ValidateSpec(spec domain.SourceSpec) map[string]string {
 	}
 	if name, ok := strings.CutPrefix(spec.SecretRef, "env://"); ok && !sources.ValidSecretEnvName(name) {
 		errs["secretRef"] = "env:// references must name a " + sources.SecretEnvPrefix + "* variable; platform configuration is never a source secret"
+	} else if ok && spec.Project != "" && !sources.ValidProjectSecretEnvName(spec.Project, name) {
+		errs["secretRef"] = "env:// references in this project must name a " + sources.ProjectSecretEnvPrefix(spec.Project) + "* variable; another project's secret is never usable"
 	}
 	if rel, ok := strings.CutPrefix(spec.SecretRef, "file://"); ok && (rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..")) {
 		errs["secretRef"] = "file:// references are relative to the project's secrets directory"
