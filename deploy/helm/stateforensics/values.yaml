@@ -9,22 +9,34 @@ image:
 existingSecret: stateforensics
 
 # API pods and workers all run jobs and read each other's content-addressed artifacts, so
-# they need shared storage: S3-compatible storage, or a ReadWriteMany volume via
-# persistence.existingClaim (mounted at /data in every pod). Rendering fails without one.
+# they need shared storage: S3-compatible storage (s3.enabled), or a ReadWriteMany volume at
+# /data in every pod. By default the chart creates that claim (persistence.enabled); your
+# cluster needs a ReadWriteMany storage class (NFS, CephFS, EFS, Azure Files, Filestore),
+# otherwise the claim stays Pending. Use persistence.existingClaim to bring your own.
+# Rendering fails when neither S3 nor a shared volume is configured.
 s3:
   enabled: false
   endpoint: ""
   bucket: stateforensics
 persistence:
+  enabled: true
   existingClaim: ""
+  storageClass: ""
+  size: 20Gi
 # File sources read only SF_IMPORT_ROOT=/imports, mounted read-only and separate from /data
-# (bootstrap token, signing key, secrets). Point it at a claim holding the files to import.
+# (bootstrap token, signing key, secrets). Set imports.existingClaim to a claim holding the
+# files to import (populate it with a pod that mounts it read-write); without one /imports is
+# an empty directory and file sources find nothing. Locations are relative to /imports.
 imports:
   existingClaim: ""
 
-# Every pod must sign evidence bundles with the same Ed25519 key. Without a shared /data
-# volume, name a Secret holding SF_BUNDLE_SIGNING_KEY and SF_BUNDLE_PUBLIC_KEY (from
-# `sf-engine keygen`); rendering fails if neither is set.
+# Every pod must sign evidence bundles with the same Ed25519 key. With a shared /data volume
+# the first pod generates it there. Without one (s3 with persistence.enabled=false), create
+# a Secret holding SF_BUNDLE_SIGNING_KEY and SF_BUNDLE_PUBLIC_KEY and name it here:
+#   stateforensics keygen --out bundle-signing.env
+#   kubectl create secret generic sf-bundle-signing --from-env-file=bundle-signing.env
+# (the container image includes the CLI: docker run --rm --entrypoint stateforensics
+# stateforensics:<tag> keygen). Rendering fails if pods would each generate their own key.
 bundleSigning:
   existingSecret: ""
 
