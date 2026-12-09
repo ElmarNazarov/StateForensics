@@ -131,18 +131,25 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	if findingID == "" {
 		return domain.Bundle{}, Invalid("finding_id or plan_id required")
 	}
+	c, err := s.loadCase(ctx, project, findingID, "")
+	if err != nil {
+		return domain.Bundle{}, err
+	}
 	// Export always needs a valid, non-rejected export-scope approval (docs/guides/bundles.md):
-	// for a plan, on that plan; for a finding, on a recovery plan of that finding.
+	// for a plan, on that plan; for a finding, on a recovery plan of that finding. Approvals
+	// live on recovery plans and only a CONFIRMED_MISMATCH gets one, so any other finding
+	// cannot be exported: say so instead of asking for an approval nobody can create.
 	if plan != nil {
 		if err := s.exportApproved(ctx, project, *plan); err != nil {
 			return domain.Bundle{}, err
 		}
-	} else if err := s.findingExportApproved(ctx, project, findingID); err != nil {
-		return domain.Bundle{}, err
-	}
-	c, err := s.loadCase(ctx, project, findingID, "")
-	if err != nil {
-		return domain.Bundle{}, err
+	} else {
+		if c.Finding.Category != "CONFIRMED_MISMATCH" {
+			return domain.Bundle{}, errf(CodeUnsupported, 400, "finding-level export needs an export approval on a recovery plan, and recovery plans exist only for CONFIRMED_MISMATCH findings; this finding is %s, so it cannot be exported (no finding-scoped export approval exists yet)", c.Finding.Category)
+		}
+		if err := s.findingExportApproved(ctx, project, findingID); err != nil {
+			return domain.Bundle{}, err
+		}
 	}
 	inv, err := s.LatestInvestigation(ctx, project, findingID)
 	if err != nil {
