@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"regexp"
 	"runtime"
 	"slices"
@@ -333,11 +334,52 @@ func (s *Service) Doctor(ctx context.Context) []DoctorCheck {
 	} else {
 		add("lab", true, strings.Join(s.Lab.Profiles(), ","))
 	}
+	add(s.sourceSecretsCheck(ctx))
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
 	add("memory", true, "heap "+itoa(int(ms.HeapAlloc>>20))+" MiB")
 	add("live-execution", true, "disabled by design (no production write path)")
 	return out
+}
+
+// sourceSecretsCheck lists stored sources whose secretRef no longer resolves after the
+// secretRef hardening: env:// names outside SF_SECRET_*, file:// paths outside the project's
+// secrets directory, and file:// secrets missing from it (they used to live in the import
+// root). Sources are validated only on create, so sources approved before an upgrade keep
+// their old refs. It names each source and the form to migrate to; it never reads a value.
+func (s *Service) sourceSecretsCheck(ctx context.Context) (string, bool, string) {
+	var all []domain.Source
+	if err := listAll(ctx, s.Store, storage.KSource, "*", nil, &all); err != nil {
+		return "source-secrets", false, "cannot list sources: " + err.Error()
+	}
+	var bad []string
+	for _, src := range all {
+		ref := src.Spec.SecretRef
+		if src.Revoked || ref == "" {
+			continue
+		}
+		p := sources.SecretRefProblem(ref)
+		if rel, ok := strings.CutPrefix(ref, "file://"); ok && p == "" {
+			if es, ok := s.sourceEnv(src.ProjectID).Secrets.(sources.EnvSecrets); ok {
+				if fp, err := sources.SafeJoin(es.FileRoot, rel); err != nil {
+					p = ref + " is outside " + sources.SecretFileDirHint
+				} else if _, err := os.Stat(fp); err != nil {
+					p = ref + " not found in " + sources.SecretFileDirHint + " (file:// secrets no longer resolve from the import root)"
+				}
+			}
+		}
+		if p != "" {
+			bad = append(bad, src.ProjectID+"/"+src.Spec.SourceID+": "+p)
+		}
+	}
+	if len(bad) == 0 {
+		return "source-secrets", true, itoa(len(all)) + " source(s); every secretRef uses env://" + sources.SecretEnvPrefix + "*, file:// in " + sources.SecretFileDirHint + " or vault://"
+	}
+	sort.Strings(bad)
+	if len(bad) > 20 {
+		bad = append(bad[:20], itoa(len(bad)-20)+" more")
+	}
+	return "source-secrets", false, strings.Join(bad, "; ")
 }
 
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }

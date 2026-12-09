@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -181,32 +182,89 @@ func ValidSecretEnvName(name string) bool {
 	return true
 }
 
+// SecretFileDirHint names where file:// secrets live, for messages shown to operators.
+const SecretFileDirHint = "$SF_DATA_DIR/secrets/<project-id>/"
+
+// SecretRefProblem returns why ref is not a usable secretRef, naming the form that works now,
+// or "" when its form is valid. It covers references written before the hardening: env://
+// names outside SF_SECRET_* and file:// paths outside the project's secrets directory (they
+// used to resolve against the import root). It never reads a secret value.
+func SecretRefProblem(ref string) string {
+	switch {
+	case ref == "" || strings.HasPrefix(ref, "vault://"):
+		return ""
+	case strings.HasPrefix(ref, "env://"):
+		name := strings.TrimPrefix(ref, "env://")
+		if ValidSecretEnvName(name) {
+			return ""
+		}
+		if strings.HasPrefix(name, "SF_") && !strings.HasPrefix(name, SecretEnvPrefix) {
+			return fmt.Sprintf("%s is platform configuration and never a source secret: put the source credential in its own %s<NAME> variable and use secretRef env://%s<NAME>", ref, SecretEnvPrefix, SecretEnvPrefix)
+		}
+		suggested := suggestSecretEnvName(name)
+		return fmt.Sprintf("%s is no longer accepted: env:// secretRefs must name a %s* variable (A-Z, 0-9, _); set %s=<value> in the server environment and use secretRef env://%s", ref, SecretEnvPrefix, suggested, suggested)
+	case strings.HasPrefix(ref, "file://"):
+		rel := strings.TrimPrefix(ref, "file://")
+		if rel != "" && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, "/") && !strings.Contains(rel, "..") && !strings.ContainsAny(rel, ":\\") {
+			return ""
+		}
+		base := filepath.Base(filepath.FromSlash(strings.ReplaceAll(rel, "\\", "/")))
+		if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+			base = "<name>"
+		}
+		return fmt.Sprintf("%s is no longer accepted: file:// secretRefs are relative to the project's secrets directory %s (not the import root); copy the file there and use secretRef file://%s", ref, SecretFileDirHint, base)
+	default:
+		return fmt.Sprintf("unsupported secret reference scheme in %q (use env://%s<NAME>, file://<name> in %s, or vault://)", ref, SecretEnvPrefix, SecretFileDirHint)
+	}
+}
+
+func suggestSecretEnvName(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(strings.TrimPrefix(name, SecretEnvPrefix)) {
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	if strings.Trim(b.String(), "_") == "" {
+		return SecretEnvPrefix + "<NAME>"
+	}
+	return SecretEnvPrefix + b.String()
+}
+
 // EnvSecrets resolves env:// (SF_SECRET_* only) and file:// references (inside FileRoot,
 // which the service scopes to the project's own secrets directory). vault:// requires an
 // external resolver.
 type EnvSecrets struct{ FileRoot string }
 
 func (e EnvSecrets) Resolve(ref string) (string, error) {
-	switch {
-	case ref == "":
+	if ref == "" {
 		return "", nil
+	}
+	if p := SecretRefProblem(ref); p != "" {
+		return "", errors.New("secret " + p)
+	}
+	switch {
 	case strings.HasPrefix(ref, "env://"):
-		name := strings.TrimPrefix(ref, "env://")
-		if !ValidSecretEnvName(name) {
-			return "", fmt.Errorf("secret %s: env:// references must name a %s* variable", ref, SecretEnvPrefix)
-		}
-		v := os.Getenv(name)
+		v := os.Getenv(strings.TrimPrefix(ref, "env://"))
 		if v == "" {
-			return "", fmt.Errorf("secret %s is not set", ref)
+			return "", fmt.Errorf("secret %s is not set in the server environment", ref)
 		}
 		return v, nil
 	case strings.HasPrefix(ref, "file://"):
 		p, err := SafeJoin(e.FileRoot, strings.TrimPrefix(ref, "file://"))
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("secret %s: %w (file:// secrets are read only from %s)", ref, err, SecretFileDirHint)
 		}
 		b, err := os.ReadFile(p)
-		return strings.TrimSpace(string(b)), err
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("secret %s not found: file:// secrets are read from %s, no longer from the import root; copy the file there", ref, SecretFileDirHint)
+		}
+		if err != nil {
+			return "", fmt.Errorf("secret %s cannot be read: %w", ref, errors.Unwrap(err))
+		}
+		return strings.TrimSpace(string(b)), nil
 	default:
 		return "", fmt.Errorf("unsupported secret reference scheme in %q", ref)
 	}
