@@ -9,8 +9,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/stateforensics/stateforensics/internal/auth"
 	"github.com/stateforensics/stateforensics/internal/cas"
@@ -128,18 +131,25 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	if findingID == "" {
 		return domain.Bundle{}, Invalid("finding_id or plan_id required")
 	}
+	c, err := s.loadCase(ctx, project, findingID, "")
+	if err != nil {
+		return domain.Bundle{}, err
+	}
 	// Export always needs a valid, non-rejected export-scope approval (docs/guides/bundles.md):
-	// for a plan, on that plan; for a finding, on a recovery plan of that finding.
+	// for a plan, on that plan; for a finding, on a recovery plan of that finding. Approvals
+	// live on recovery plans and only a CONFIRMED_MISMATCH gets one, so any other finding
+	// cannot be exported: say so instead of asking for an approval nobody can create.
 	if plan != nil {
 		if err := s.exportApproved(ctx, project, *plan); err != nil {
 			return domain.Bundle{}, err
 		}
-	} else if err := s.findingExportApproved(ctx, project, findingID); err != nil {
-		return domain.Bundle{}, err
-	}
-	c, err := s.loadCase(ctx, project, findingID, "")
-	if err != nil {
-		return domain.Bundle{}, err
+	} else {
+		if c.Finding.Category != "CONFIRMED_MISMATCH" {
+			return domain.Bundle{}, errf(CodeUnsupported, 400, "finding-level export needs an export approval on a recovery plan, and recovery plans exist only for CONFIRMED_MISMATCH findings; this finding is %s, so it cannot be exported (no finding-scoped export approval exists yet)", c.Finding.Category)
+		}
+		if err := s.findingExportApproved(ctx, project, findingID); err != nil {
+			return domain.Bundle{}, err
+		}
 	}
 	inv, err := s.LatestInvestigation(ctx, project, findingID)
 	if err != nil {
@@ -188,13 +198,6 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 			map[string]string{"path": "LIMITATIONS.md", "content": "# Limitations\n\n" + liveWarning + "\n\nVerdict: " + plan.Verdict + "\n", "classification": "sanitized"})
 		scope["plan"] = plan.ID
 	}
-	if leak := tok.leak(files); leak != "" {
-		return domain.Bundle{}, Denied("a field classified pii/secret appears in derived evidence (%s), e.g. because the finding itself is about it; export refused", leak)
-	}
-	sk, pk, err := s.keys(ctx)
-	if err != nil {
-		return domain.Bundle{}, err
-	}
 	var ver struct {
 		Version string `json:"version"`
 	}
@@ -204,6 +207,16 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 		"versions": map[string]any{"engine": ver.Version, "rules_hash": c.Rec.RuleHash, "bundle_format": BundleVersion}, "files": []any{}, "inputs_digest": hashJSON(events),
 		"replay": map[string]any{"mode": "offline", "requires": "sf-engine (no network, no model)"}, "policy": map[string]any{"classification": "sanitized", "raw_keys": "excluded", "restricted_fields": "tokenized", "production_writes": "none"},
 		"signature": nil}
+	// Fail closed: a clear restricted value anywhere in the bundle (also inside identifiers
+	// such as logical ids, graph node ids, replay.json or the manifest scope, which happens
+	// when a pii/secret field is part of the entity key) refuses the export.
+	if leak := tok.leak(append(slices.Clone(files), map[string]string{"path": "manifest.json", "content": mustJSON(manifest)})); leak != "" {
+		return domain.Bundle{}, Denied("a field classified pii/secret appears in derived evidence (%s), e.g. because the finding is about it or it is part of the entity key (identifiers carry it); export refused", leak)
+	}
+	sk, pk, err := s.keys(ctx)
+	if err != nil {
+		return domain.Bundle{}, err
+	}
 	var z struct {
 		ZipB64 string `json:"zip_b64"`
 	}
@@ -385,16 +398,57 @@ func (t *tokenizer) views(vs []json.RawMessage) []json.RawMessage {
 	return out
 }
 
-// leak names the first file that still contains a clear restricted value (as JSON).
+// leak names the first file that still contains a clear restricted value: as JSON, or bare
+// (a string's decoded text, or its JSON-escaped text) embedded in a longer string such as a
+// logical id "order_line:<value>:1" or a graph node id. Values of four or more characters
+// match as any substring; shorter values and numbers match as a token delimited by
+// non-alphanumeric characters, so the check stays fail-closed without matching every digit.
 func (t *tokenizer) leak(files []map[string]string) string {
+	type needle struct {
+		s     string
+		token bool
+	}
+	var needles []needle
+	for raw := range t.clear {
+		needles = append(needles, needle{s: raw})
+		var str string
+		if json.Unmarshal([]byte(raw), &str) == nil {
+			esc, _ := json.Marshal(str)
+			for _, form := range []string{str, string(esc[1 : len(esc)-1])} {
+				if form != "" {
+					needles = append(needles, needle{s: form, token: utf8.RuneCountInString(form) < 4})
+				}
+			}
+		} else {
+			needles = append(needles, needle{s: raw, token: true})
+		}
+	}
 	for _, f := range files {
-		for v := range t.clear {
-			if strings.Contains(f["content"], v) {
+		for _, n := range needles {
+			if n.token && containsToken(f["content"], n.s) || !n.token && strings.Contains(f["content"], n.s) {
 				return f["path"]
 			}
 		}
 	}
 	return ""
+}
+
+// containsToken reports whether v occurs in s delimited by non-alphanumeric characters.
+func containsToken(s, v string) bool {
+	isAlnum := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	for i := 0; ; {
+		j := strings.Index(s[i:], v)
+		if j < 0 {
+			return false
+		}
+		start, end := i+j, i+j+len(v)
+		before, _ := utf8.DecodeLastRuneInString(s[:start])
+		after, _ := utf8.DecodeRuneInString(s[end:])
+		if (start == 0 || !isAlnum(before)) && (end == len(s) || !isAlnum(after)) {
+			return true
+		}
+		i = start + 1
+	}
 }
 
 func mustJSON(v any) string {

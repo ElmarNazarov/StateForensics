@@ -4,6 +4,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -116,8 +117,18 @@ type Store interface {
 	Close() error
 }
 
-// AuditHash chains audit events (tamper evidence).
+// AuditHash chains audit events (tamper evidence). It hashes a canonical encoding: the
+// free-form detail is re-encoded with sorted keys and no insignificant whitespace, so the
+// hash survives a database that re-serialises JSON (PostgreSQL jsonb) and can be recomputed
+// from any stored copy of the event.
 func AuditHash(prev string, e domain.AuditEvent) string {
+	e.Detail = canonicalJSON(e.Detail)
+	return legacyAuditHash(prev, e)
+}
+
+// legacyAuditHash is the pre-canonical hash over the detail bytes as written. Chains written
+// before canonical hashing used it; it still verifies them where the bytes were preserved.
+func legacyAuditHash(prev string, e domain.AuditEvent) string {
 	e.Hash = ""
 	e.PrevHash = prev
 	b, _ := json.Marshal(e)
@@ -125,9 +136,52 @@ func AuditHash(prev string, e domain.AuditEvent) string {
 	return hex.EncodeToString(h[:])
 }
 
+// canonicalJSON re-encodes raw JSON with object keys sorted and numbers kept verbatim.
+func canonicalJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return raw
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+// VerifyAuditChain recomputes every hash of a complete audit chain: it must start at the
+// genesis (seq 1, empty prev_hash), have strictly increasing seq, link each prev_hash to the
+// previous hash, and carry the hash of its own canonical content. An edited, spliced or
+// head-truncated chain fails. A chain cut at the tail is still a valid chain; restores
+// record the replaced head in an ops.restore event for that reason.
+func VerifyAuditChain(audit []domain.AuditEvent) error {
+	prev := ""
+	for i, e := range audit {
+		if i == 0 && (e.Seq != 1 || e.PrevHash != "") {
+			return fmt.Errorf("audit chain does not start at the genesis event (first seq %d)", e.Seq)
+		}
+		if i > 0 && e.Seq <= audit[i-1].Seq {
+			return fmt.Errorf("audit seq not increasing at seq %d", e.Seq)
+		}
+		if e.PrevHash != prev {
+			return fmt.Errorf("audit hash chain broken at seq %d", e.Seq)
+		}
+		if e.Hash != AuditHash(prev, e) && e.Hash != legacyAuditHash(prev, e) {
+			return fmt.Errorf("audit event seq %d does not match its hash", e.Seq)
+		}
+		prev = e.Hash
+	}
+	return nil
+}
+
 // decodeBackup parses and validates a backup document before anything is replaced: the
-// version must be supported and the audit events must form an unbroken hash chain (strictly
-// increasing seq, each prev_hash equal to the previous hash), so a backup with removed or
+// version must be supported and the audit events must form an unbroken, recomputed hash
+// chain from the genesis event (VerifyAuditChain), so a backup with edited, removed or
 // reordered audit entries is refused.
 func decodeBackup(r io.Reader) (backupDoc, error) {
 	var d backupDoc
@@ -137,11 +191,8 @@ func decodeBackup(r io.Reader) (backupDoc, error) {
 	if d.Version != 1 {
 		return d, fmt.Errorf("%w: unsupported backup version %d", ErrInvalidBackup, d.Version)
 	}
-	for i := 1; i < len(d.Audit); i++ {
-		prev, cur := d.Audit[i-1], d.Audit[i]
-		if cur.Seq <= prev.Seq || cur.PrevHash != prev.Hash {
-			return d, fmt.Errorf("%w: audit hash chain broken at seq %d", ErrInvalidBackup, cur.Seq)
-		}
+	if err := VerifyAuditChain(d.Audit); err != nil {
+		return d, fmt.Errorf("%w: %v", ErrInvalidBackup, err)
 	}
 	return d, nil
 }

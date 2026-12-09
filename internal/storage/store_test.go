@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -349,5 +350,103 @@ func crossProjectPaging(t *testing.T, s Store) {
 		if got := listEverything(t, s, KSchedule, desc); len(got) != 4 {
 			t.Fatalf("desc=%v: cross-project pagination skipped objects: %v", desc, got)
 		}
+	}
+}
+
+// a tear that removes only the final newline leaves a complete record;
+// the loader keeps it and restores the newline so the next append starts on a clean line.
+func TestFileStoreRepairsMissingFinalNewline(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := NewFileStore(dir)
+	ctx := context.Background()
+	_, _ = s.AppendEvents(ctx, "p", []domain.LedgerEvent{{Source: "a", Partition: "0", Offset: "1", EventID: "e1", ContentDigest: "c", Event: []byte(`{}`)}})
+	_, _ = s.AppendAudit(ctx, domain.AuditEvent{ProjectID: "p", Actor: "u", Action: "x"})
+	_ = s.Close()
+	for _, f := range []string{"events.jsonl", "audit.jsonl"} {
+		p := filepath.Join(dir, f)
+		b, err := os.ReadFile(p)
+		if err != nil || len(b) == 0 || b[len(b)-1] != '\n' {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if err := os.WriteFile(p, b[:len(b)-1], 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s2, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("reopen after tear: %v", err)
+	}
+	_, _ = s2.AppendEvents(ctx, "p", []domain.LedgerEvent{{Source: "a", Partition: "0", Offset: "2", EventID: "e2", ContentDigest: "c2", Event: []byte(`{}`)}})
+	_, _ = s2.AppendAudit(ctx, domain.AuditEvent{ProjectID: "p", Actor: "u", Action: "y"})
+	_ = s2.Close()
+	s3, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("reopen after next append: %v", err)
+	}
+	defer s3.Close()
+	if evs, _ := s3.ListEvents(ctx, "p", EventFilter{}); len(evs) != 2 {
+		t.Fatalf("events: %d", len(evs))
+	}
+	if a, _ := s3.ListAudit(ctx, "*", 0, 0); len(a) != 2 {
+		t.Fatalf("audit: %d", len(a))
+	}
+}
+
+// restore recomputes every audit hash over a canonical encoding, so a
+// backup whose entries were edited, spliced out (prev_hash rewired) or cut from the head is
+// refused, while a detail re-serialised by the database (jsonb spacing and key order) still
+// verifies.
+func TestRestoreRecomputesAuditHashChain(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for i, d := range []string{`{"b":1,"a":"x<y"}`, `{"z":{"k":2,"j":[1,2]}}`, ``, `{"n":12345678901234567890}`, `{"q":"r"}`} {
+		e := domain.AuditEvent{ProjectID: "p", Actor: "u", Action: fmt.Sprintf("a%d", i)}
+		if d != "" {
+			e.Detail = json.RawMessage(d)
+		}
+		if _, err := s.AppendAudit(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var good bytes.Buffer
+	if err := s.Backup(ctx, &good); err != nil {
+		t.Fatal(err)
+	}
+	mutate := func(f func(audit []map[string]any) []map[string]any) string {
+		var doc map[string]json.RawMessage
+		_ = json.Unmarshal(good.Bytes(), &doc)
+		var audit []map[string]any
+		_ = json.Unmarshal(doc["audit"], &audit)
+		doc["audit"], _ = json.Marshal(f(audit))
+		b, _ := json.Marshal(doc)
+		return string(b)
+	}
+	bad := map[string]string{
+		"splice": mutate(func(a []map[string]any) []map[string]any {
+			a[2]["prev_hash"] = a[0]["hash"]
+			return append(append([]map[string]any{}, a[:1]...), a[2:]...)
+		}),
+		"edit": mutate(func(a []map[string]any) []map[string]any {
+			a[1]["actor"] = "someone-else"
+			return a
+		}),
+		"head": mutate(func(a []map[string]any) []map[string]any { return a[1:] }),
+	}
+	for name, in := range bad {
+		if err := s.Restore(ctx, strings.NewReader(in)); !errors.Is(err, ErrInvalidBackup) {
+			t.Errorf("%s: want ErrInvalidBackup, got %v", name, err)
+		}
+	}
+	// jsonb-style re-serialisation of details is not tampering.
+	jsonb := strings.NewReplacer(`{"b":1,"a":"x<y"}`, `{"a": "x<y", "b": 1}`, `{"z":{"k":2,"j":[1,2]}}`, `{"z": {"j": [1, 2], "k": 2}}`).Replace(good.String())
+	if jsonb == good.String() {
+		t.Fatal("test did not re-serialise the details")
+	}
+	if err := s.Restore(ctx, strings.NewReader(jsonb)); err != nil {
+		t.Fatalf("re-serialised details must verify: %v", err)
 	}
 }

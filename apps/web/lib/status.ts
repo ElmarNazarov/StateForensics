@@ -23,6 +23,15 @@ export const CATEGORIES: Record<string, StatusMeta> = {
   MATCHED: { tone: "ok", glyph: "●", verdict: true },
 };
 
+/**
+ * Whether a finding can be exported on its own. Export needs a reviewer's export approval,
+ * and approvals are recorded on recovery plans, which exist only for CONFIRMED_MISMATCH
+ * findings; the API refuses any other category as UNSUPPORTED.
+ */
+export function findingExportable(category: string): boolean {
+  return category === "CONFIRMED_MISMATCH";
+}
+
 /** Workbench filter order: what needs attention first. */
 export const CATEGORY_ORDER = [
   "CONFIRMED_MISMATCH",

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/stateforensics/stateforensics/internal/service"
 )
 
 // Source completeness and reconciliation cutoff (SF-FR-18/§8.3): absence is only inferred
@@ -122,5 +124,27 @@ func TestSnapshotAbsenceIsModelled(t *testing.T) {
 	}
 	if w.lastCounts["MATCHED"] != 1 || len(got) != 0 {
 		t.Fatalf("only the present line must be evaluated (and match): %v %v", w.lastCounts, got)
+	}
+}
+
+// a finding that is not a CONFIRMED_MISMATCH can never hold an
+// export approval (approvals live on recovery plans, which only confirmed mismatches get).
+// Its export is refused as UNSUPPORTED with a message naming that limitation, not as an
+// APPROVAL_REQUIRED that asks for an approval nobody can create.
+func TestFindingExportOfNonConfirmedFindingIsUnsupported(t *testing.T) {
+	wms := `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"10","ts":"2026-12-19T10:00:05Z"}
+{"event_id":"W-2","external_order_id":"10483","line_no":"1","reserved_qty":"5","ts":"2026-12-19T10:00:05Z","drift_column":"x"}
+`
+	w := setup(t, s1ERP, wms)
+	w.ingest(t, w.erp)
+	w.ingest(t, w.wms)
+	w.reconcile(t, "2026-12-19T10:30:00Z")
+	fs, _ := must2(w.svc.ListFindings(w.alice, w.project, service.FindingFilter{Category: "SOURCE_GAP"}))
+	if len(fs) == 0 {
+		t.Fatal("no SOURCE_GAP finding")
+	}
+	_, err := w.svc.ExportBundle(w.alice, w.project, service.ExportRequest{FindingID: fs[0].ID})
+	if code(err) != service.CodeUnsupported || !strings.Contains(err.Error(), "CONFIRMED_MISMATCH") {
+		t.Fatalf("export of a SOURCE_GAP finding: %v", err)
 	}
 }

@@ -23,3 +23,16 @@ func TestValidateSpecRejectsPlatformEnvSecret(t *testing.T) {
 		t.Fatalf("SF_SECRET_* must be accepted: %v", errs)
 	}
 }
+
+// a source spec in a project may only name that project's env secrets.
+func TestValidateSpecScopesEnvSecretToProject(t *testing.T) {
+	spec := webhookSpec("env://SF_SECRET_TEAM_A_DSN")
+	spec.Project = "prj_b"
+	if errs := service.ValidateSpec(spec); errs["secretRef"] == "" {
+		t.Fatal("another project's env secret must be rejected")
+	}
+	spec.SecretRef = "env://SF_SECRET_PRJ_B__WH"
+	if errs := service.ValidateSpec(spec); errs["secretRef"] != "" {
+		t.Fatalf("own project env secret must be accepted: %v", errs)
+	}
+}

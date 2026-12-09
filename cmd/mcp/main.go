@@ -2,7 +2,8 @@
 // SF_MCP_HTTP) it serves Streamable HTTP, where every caller authenticates with its own
 // StateForensics bearer token and acts with that token's project scopes. With
 // SF_SERVER/SF_TOKEN it is a thin client of a running API; otherwise it serves the local
-// data directory in-process. It never approves plans or executes anything outside the lab.
+// data directory in-process, opening the embedded store only per request so the CLI can use
+// the same directory between calls. It never approves plans or executes anything outside the lab.
 package main
 
 import (
@@ -41,12 +42,26 @@ func main() {
 	if srv := os.Getenv("SF_SERVER"); srv != "" {
 		newClient = func(tok string) *client.Client { return client.New(srv, tok) }
 	} else {
-		rt, err := sfrt.Open(ctx, sfrt.Options{InlineJobs: true, Local: false})
-		if err != nil {
-			fail(err)
+		opts := sfrt.Options{InlineJobs: true, Local: false}
+		var h http.Handler
+		var issue func(subject string, scopes []string) (string, error)
+		if os.Getenv("SF_DATABASE_URL") == "" {
+			// Embedded file store: open it per request so the CLI can share the directory.
+			lh := newLocalHandler(opts, 30*time.Second)
+			h = lh
+			issue = func(subject string, scopes []string) (string, error) { return lh.issueToken(ctx, subject, scopes) }
+		} else {
+			rt, err := sfrt.Open(ctx, opts)
+			if err != nil {
+				fail(err)
+			}
+			defer rt.Close()
+			h = api.New(rt.Svc).Handler()
+			issue = func(subject string, scopes []string) (string, error) {
+				tok, _, err := auth.IssueToken(ctx, rt.Svc.Store, subject, scopes, nil, 12*time.Hour)
+				return tok, err
+			}
 		}
-		defer rt.Close()
-		h := api.New(rt.Svc).Handler()
 		newClient = func(tok string) *client.Client { return client.InProcess(h, tok) }
 		if *httpAddr == "" {
 			// Local stdio mode: the agent gets a non-admin token limited to the scopes an
@@ -55,7 +70,7 @@ func main() {
 			if subject == "" {
 				subject = "svc:mcp-agent"
 			}
-			tok, _, err := auth.IssueToken(ctx, rt.Svc.Store, subject, []string{"read", "reconcile", "lab", "export"}, nil, 12*time.Hour)
+			tok, err := issue(subject, []string{"read", "reconcile", "lab", "export"})
 			if err != nil {
 				fail(err)
 			}

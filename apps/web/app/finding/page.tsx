@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Suspense, useState } from "react";
 import { ApiError, call, proj, useGet } from "@/lib/api";
 import { fmtTime, useI18n } from "@/lib/i18n";
-import { meta, typedValue } from "@/lib/status";
+import { findingExportable, meta, typedValue } from "@/lib/status";
 import type { GraphEdge, GraphNode, TimelineNode } from "@/lib/timeline";
 import { ProjectPage, qs } from "@/components/ProjectPage";
 import { Timeline } from "@/components/Timeline";
@@ -259,12 +259,15 @@ function Case({ p, id }: { p: string; id: string }) {
                     {t("proposePlan")}
                   </button>
                 ) : null}
-                <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => act(async () => {
-                  await call("POST", proj(p, "findings", id, "export"));
-                })}>
-                  {t("exportBundle")}
-                </button>
+                {findingExportable(f.category) ? (
+                  <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => act(async () => {
+                    await call("POST", proj(p, "findings", id, "export"));
+                  })}>
+                    {t("exportBundle")}
+                  </button>
+                ) : null}
               </div>
+              {findingExportable(f.category) ? null : <p className="dim">{t("exportUnavailable")}</p>}
               {err ? <ErrorNote error={err} /> : null}
             </Section>
             <Investigation p={p} id={id} highlight={highlight} onNew={ver} />
