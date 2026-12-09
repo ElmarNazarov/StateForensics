@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -41,17 +42,24 @@ func (s *Service) keys(ctx context.Context) (string, string, error) {
 
 func (s *Service) loadKeys(ctx context.Context) (string, string, error) {
 	if s.Cfg.SigningKey != "" {
+		// A configured key (SF_BUNDLE_SIGNING_KEY, shared by every pod) is a base64 Ed25519
+		// seed. Its public key is derived here; a supplied SF_BUNDLE_PUBLIC_KEY must match it,
+		// or bundles would be signed by a key that replay does not trust.
+		seed, err := base64.StdEncoding.DecodeString(s.Cfg.SigningKey)
+		if err != nil || len(seed) != ed25519.SeedSize {
+			return "", "", errors.New("SF_BUNDLE_SIGNING_KEY must be a base64 32-byte Ed25519 seed; generate a pair with `stateforensics keygen`")
+		}
+		derived := base64.StdEncoding.EncodeToString(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey))
+		if pk := os.Getenv("SF_BUNDLE_PUBLIC_KEY"); pk != "" && pk != derived {
+			return "", "", errors.New("SF_BUNDLE_PUBLIC_KEY does not match SF_BUNDLE_SIGNING_KEY; use the pair printed by `stateforensics keygen`")
+		}
 		var k struct {
 			PublicKey string `json:"public_key"`
 		}
 		if err := s.Engine.Call(ctx, "keygen", nil, &k); err != nil { // validate engine availability
 			return "", "", err
 		}
-		pk := os.Getenv("SF_BUNDLE_PUBLIC_KEY")
-		if pk == "" {
-			return "", "", errors.New("SF_BUNDLE_PUBLIC_KEY must accompany a configured signing key")
-		}
-		return s.Cfg.SigningKey, pk, nil
+		return s.Cfg.SigningKey, derived, nil
 	}
 	p := filepath.Join(s.Cfg.DataDir, "keys", "bundle-signing.json")
 	var k struct {

@@ -195,7 +195,7 @@ func newRoot() *cobra.Command {
 		}
 	}
 	root.AddCommand(cmdInit(a), cmdDoctor(a), cmdProject(a), cmdToken(a), cmdSource(a), cmdSnapshot(a), cmdRules(a), cmdReconcile(a), cmdStatus(a), cmdFindings(a),
-		cmdExplain(a), cmdPlan(a), cmdApprove(a), cmdRehearse(a), cmdVerify(a), cmdExport(a), cmdReplay(a), cmdSchedule(a), cmdCrosswalk(a), cmdBackup(a), cmdRestore(a), cmdAudit(a))
+		cmdExplain(a), cmdPlan(a), cmdApprove(a), cmdRehearse(a), cmdVerify(a), cmdExport(a), cmdReplay(a), cmdSchedule(a), cmdCrosswalk(a), cmdBackup(a), cmdRestore(a), cmdAudit(a), cmdKeygen(a))
 	return root
 }
 
