@@ -1,0 +1,3 @@
+# Host directory mounted read-only at /imports (SF_IMPORT_ROOT) by docker-compose.yml.
+*
+!.gitignore
