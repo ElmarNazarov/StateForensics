@@ -2,13 +2,17 @@ package service
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -44,35 +48,81 @@ func (s *Service) keys(ctx context.Context) (string, string, error) {
 
 func (s *Service) loadKeys(ctx context.Context) (string, string, error) {
 	if s.Cfg.SigningKey != "" {
+		// A configured key (SF_BUNDLE_SIGNING_KEY, shared by every pod) is a base64 Ed25519
+		// seed. Its public key is derived here; a supplied SF_BUNDLE_PUBLIC_KEY must match it,
+		// or bundles would be signed by a key that replay does not trust.
+		seed, err := base64.StdEncoding.DecodeString(s.Cfg.SigningKey)
+		if err != nil || len(seed) != ed25519.SeedSize {
+			return "", "", errors.New("SF_BUNDLE_SIGNING_KEY must be a base64 32-byte Ed25519 seed; generate a pair with `stateforensics keygen`")
+		}
+		derived := base64.StdEncoding.EncodeToString(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey))
+		if pk := os.Getenv("SF_BUNDLE_PUBLIC_KEY"); pk != "" && pk != derived {
+			return "", "", errors.New("SF_BUNDLE_PUBLIC_KEY does not match SF_BUNDLE_SIGNING_KEY; use the pair printed by `stateforensics keygen`")
+		}
 		var k struct {
 			PublicKey string `json:"public_key"`
 		}
 		if err := s.Engine.Call(ctx, "keygen", nil, &k); err != nil { // validate engine availability
 			return "", "", err
 		}
-		pk := os.Getenv("SF_BUNDLE_PUBLIC_KEY")
-		if pk == "" {
-			return "", "", errors.New("SF_BUNDLE_PUBLIC_KEY must accompany a configured signing key")
-		}
-		return s.Cfg.SigningKey, pk, nil
+		return s.Cfg.SigningKey, derived, nil
 	}
 	p := filepath.Join(s.Cfg.DataDir, "keys", "bundle-signing.json")
 	var k struct {
 		SigningKey string `json:"signing_key"`
 		PublicKey  string `json:"public_key"`
 	}
-	if b, err := os.ReadFile(p); err == nil {
-		if err := json.Unmarshal(b, &k); err != nil {
-			return "", "", err
+	read := func() (bool, error) {
+		b, err := os.ReadFile(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
 		}
-		return k.SigningKey, k.PublicKey, nil
+		if err != nil {
+			return false, err
+		}
+		if err := json.Unmarshal(b, &k); err != nil || k.SigningKey == "" || k.PublicKey == "" {
+			return false, fmt.Errorf("bundle signing key file %s is unreadable or incomplete", p)
+		}
+		return true, nil
+	}
+	if ok, err := read(); ok || err != nil {
+		return k.SigningKey, k.PublicKey, err
 	}
 	if err := s.Engine.Call(ctx, "keygen", nil, &k); err != nil {
 		return "", "", err
 	}
 	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	// Pods sharing /data may start together: publish the key with an exclusive link of a
+	// complete temporary file, so exactly one generated key wins and every pod reads it.
 	b, _ := json.Marshal(k)
-	if err := os.WriteFile(p, b, 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".bundle-signing-*.tmp")
+	if err != nil {
+		return "", "", err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
+		tmp.Close()
+		return "", "", err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return "", "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return "", "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", "", err
+	}
+	if err := os.Link(tmp.Name(), p); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", "", fmt.Errorf("publish bundle signing key: %w", err)
+	}
+	k.SigningKey, k.PublicKey = "", ""
+	if ok, err := read(); !ok || err != nil {
+		if err == nil {
+			err = errors.New("bundle signing key was not persisted")
+		}
 		return "", "", err
 	}
 	return k.SigningKey, k.PublicKey, nil

@@ -1,6 +1,7 @@
 // Command 1c-odata-mock serves a synthetic, read-only OData v3 feed shaped like a 1C:Enterprise
 // standard.odata publication (verbose JSON "d.results" with "__next" paging). Data is fake.
-// It rejects anything but GET and records nothing.
+// It rejects anything but GET and records nothing. With MOCK_TOKEN set it also requires
+// "Authorization: Bearer $MOCK_TOKEN", like a 1C publication behind basic/bearer auth.
 package main
 
 import (
@@ -34,9 +35,14 @@ func main() {
 		addr = "127.0.0.1:8098"
 	}
 	const set = "/odata/standard.odata/Document_ЗаказКлиента_Товары"
+	token := os.Getenv("MOCK_TOKEN")
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "read-only mock", http.StatusMethodNotAllowed)
+			return
+		}
+		if token != "" && r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		if r.URL.Path != set {

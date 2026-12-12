@@ -1,0 +1,19 @@
+{{- if and .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+# Shared /data for every API, worker and connector pod (CAS, bundle signing key, secrets,
+# bootstrap token). Kept on uninstall so evidence and the signing key are not lost.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "sf.name" . }}-data
+  labels: {{- include "sf.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteMany]
+  {{- with .Values.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}
+{{- end }}

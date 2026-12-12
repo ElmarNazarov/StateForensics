@@ -3757,7 +3757,7 @@ paths:
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/Object"
+                $ref: "#/components/schemas/VerificationResult"
         "400":
           description: "invalid input"
           content:
@@ -4389,9 +4389,22 @@ components:
           type: "string"
         ai_enabled:
           type: "boolean"
+        ai_provider:
+          type: "string"
+          enum:
+            - ""
+            - "off"
+            - "local"
+            - "openai"
+            - "anthropic"
+        created_by:
+          type: "string"
         created_at:
           type: "string"
           format: "date-time"
+        retention:
+          type: "object"
+          additionalProperties: true
     AISetting:
       type: "object"
       required:
@@ -4536,18 +4549,68 @@ components:
           type: "string"
         valid:
           type: "boolean"
+        signer:
+          type: "string"
         trusted:
           type: "boolean"
         signer_matches_supplied_key:
           type: "boolean"
         finding_reproduced:
           type: "boolean"
+        reproduced_category:
+          type: "string"
         graph_digest_match:
           type: "boolean"
-        notes:
-          type: "array"
+        files:
+          type:
+            - "array"
+            - "null"
           items:
             type: "string"
+        notes:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "string"
+    VerificationResult:
+      type: "object"
+      required:
+        - "id"
+        - "plan_id"
+        - "status"
+      properties:
+        id:
+          type: "string"
+        project_id:
+          type: "string"
+        plan_id:
+          type: "string"
+        status:
+          type: "string"
+          enum:
+            - "RESOLVED"
+            - "STILL_MISMATCHED"
+            - "INCONCLUSIVE"
+            - "UNKNOWN"
+        details:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "object"
+            additionalProperties: true
+        snapshot_digest:
+          type: "string"
+        source_batches:
+          type: "object"
+          additionalProperties:
+            type: "string"
+        created_at:
+          type: "string"
+          format: "date-time"
+        note:
+          type: "string"
     ScheduleRequest:
       type: "object"
       required:

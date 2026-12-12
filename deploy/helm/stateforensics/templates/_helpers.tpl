@@ -4,15 +4,18 @@ app.kubernetes.io/name: stateforensics
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end -}}
+{{- define "sf.sharedData" -}}
+{{- if .Values.persistence.existingClaim }}{{ .Values.persistence.existingClaim }}{{ else if .Values.persistence.enabled }}{{ include "sf.name" . }}-data{{ end }}
+{{- end -}}
 {{- define "sf.validate" -}}
-{{- if not (or .Values.s3.enabled .Values.persistence.existingClaim) }}
-{{- fail "stateforensics: API and worker pods share content-addressed artifacts; set s3.enabled=true (with s3.endpoint) or persistence.existingClaim (ReadWriteMany)" }}
+{{- if not (or .Values.s3.enabled (include "sf.sharedData" .)) }}
+{{- fail "stateforensics: API and worker pods share content-addressed artifacts; set s3.enabled=true (with s3.endpoint), persistence.enabled=true or persistence.existingClaim (ReadWriteMany)" }}
 {{- end }}
 {{- if and .Values.s3.enabled (not .Values.s3.endpoint) }}
 {{- fail "stateforensics: s3.enabled=true requires s3.endpoint" }}
 {{- end }}
-{{- if not (or .Values.persistence.existingClaim .Values.bundleSigning.existingSecret) }}
-{{- fail "stateforensics: pods would each generate their own bundle signing key; set bundleSigning.existingSecret (SF_BUNDLE_SIGNING_KEY, SF_BUNDLE_PUBLIC_KEY) or persistence.existingClaim" }}
+{{- if not (or (include "sf.sharedData" .) .Values.bundleSigning.existingSecret) }}
+{{- fail "stateforensics: pods would each generate their own bundle signing key; create a Secret from `stateforensics keygen` (SF_BUNDLE_SIGNING_KEY, SF_BUNDLE_PUBLIC_KEY) and set bundleSigning.existingSecret, or use a shared /data volume (persistence)" }}
 {{- end }}
 {{- end -}}
 {{- define "sf.env" -}}
@@ -62,8 +65,8 @@ containers:
       - { name: tmp, mountPath: /tmp }
 volumes:
   - name: data
-    {{- if .root.Values.persistence.existingClaim }}
-    persistentVolumeClaim: { claimName: {{ .root.Values.persistence.existingClaim }} }
+    {{- with (include "sf.sharedData" .root) }}
+    persistentVolumeClaim: { claimName: {{ . }} }
     {{- else }}
     emptyDir: {}
     {{- end }}

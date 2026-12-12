@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"os"
 	"strings"
 	"testing"
@@ -87,5 +89,48 @@ func TestBundleSigningKeyFromEnvironment(t *testing.T) {
 	defer rt.Close()
 	if rt.Svc.Cfg.SigningKey != "c2VlZA==" {
 		t.Fatalf("SF_BUNDLE_SIGNING_KEY not wired into the service config: %q", rt.Svc.Cfg.SigningKey)
+	}
+}
+
+// A configured signing key must come with its own public key: a mismatched pair would sign
+// bundles that fail trust on replay, so startup refuses it.
+func TestBundleSigningKeyPairMustMatch(t *testing.T) {
+	if os.Getenv("SF_ENGINE_BIN") == "" {
+		t.Skip("SF_ENGINE_BIN not set (build the engine: just engine)")
+	}
+	seed := make([]byte, ed25519.SeedSize)
+	seed[0] = 7
+	pub := base64.StdEncoding.EncodeToString(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey))
+	other := base64.StdEncoding.EncodeToString(make([]byte, ed25519.PublicKeySize))
+	t.Setenv("SF_DATABASE_URL", "")
+	t.Setenv("SF_S3_ENDPOINT", "")
+	t.Setenv("SF_BUNDLE_SIGNING_KEY", base64.StdEncoding.EncodeToString(seed))
+	for _, tc := range []struct {
+		pub string
+		ok  bool
+	}{{pub, true}, {"", true}, {other, false}} {
+		t.Setenv("SF_BUNDLE_PUBLIC_KEY", tc.pub)
+		rt, err := Open(context.Background(), Options{DataDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := rt.Svc.PublicKey(context.Background())
+		rt.Close()
+		if tc.ok && (err != nil || got != pub) {
+			t.Fatalf("public %q: got %q, %v; want the key derived from the seed", tc.pub, got, err)
+		}
+		if !tc.ok && (err == nil || !strings.Contains(err.Error(), "does not match")) {
+			t.Fatalf("mismatched SF_BUNDLE_PUBLIC_KEY must be refused, got %q, %v", got, err)
+		}
+	}
+	t.Setenv("SF_BUNDLE_SIGNING_KEY", "c2VlZA==")
+	t.Setenv("SF_BUNDLE_PUBLIC_KEY", "")
+	rt, err := Open(context.Background(), Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	if _, err := rt.Svc.PublicKey(context.Background()); err == nil || !strings.Contains(err.Error(), "stateforensics keygen") {
+		t.Fatalf("a malformed seed must be refused with the keygen hint, got %v", err)
 	}
 }

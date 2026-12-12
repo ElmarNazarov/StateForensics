@@ -13,25 +13,43 @@ export type ErrorCode =
 
 export type JobState = "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED" | "BLOCKED";
 
-export interface Job { id: string; kind: string; state: JobState; result?: Record<string, unknown>; error?: string; error_code?: ErrorCode }
+export interface Job {
+  id: string; project_id?: string; kind: string; state: JobState; attempts?: number; result?: Record<string, unknown>; error?: string; error_code?: ErrorCode;
+  idempotency_key?: string; input_hash?: string; cancel_requested?: boolean; created_by?: string; created_at?: string; updated_at?: string;
+}
 export interface Page<T> { items: T[]; next?: string }
-export interface Project { id: string; name: string; ai_enabled?: boolean; created_at?: string }
+export interface Project {
+  id: string; name: string; ai_enabled?: boolean; ai_provider?: "off" | "local" | "openai" | "anthropic" | ""; created_by?: string; created_at?: string;
+  retention?: Record<string, unknown>;
+}
+/** A stored finding (FindingRecord); `finding` is the finding.v1 document with its evidence. */
 export interface Finding {
-  id: string; category: Category; logical_id: string; rule_id: string; severity: string; revision: number;
-  reconciliation_id: string; finding?: Record<string, unknown>;
+  id: string; project_id?: string; category: Category; status: string; logical_id: string; entity_type: string; rule_id: string; rule_version: number;
+  severity: string; revision: number; signature: string; reconciliation_id: string; superseded: boolean; superseded_by?: string;
+  review?: string; reviewed_by?: string; finding?: Record<string, unknown>; created_at?: string;
 }
 export interface Hypothesis { id: string; kind: string; statement: string; evidence_class: string; origin: string; supporting_refs: string[]; missing_evidence: string[] }
 export interface RecoveryPlan {
-  id: string; project_id?: string; finding_ids: string[]; verdict: string; state: string; selected?: string;
-  candidates?: unknown[]; rejected?: unknown[]; expires_at?: string;
+  id: string; project_id?: string; finding_ids: string[]; case_digest?: string; precondition_hash?: string; verdict: string; state: string; selected?: string;
+  candidates?: unknown[] | null; rejected?: unknown[] | null; model_result?: Record<string, unknown>; approved_by?: string; approval_id?: string;
+  expires_at?: string; created_by?: string; created_at?: string; live_state_warning?: string;
 }
 /** UNKNOWN: no verification target was evaluated, so nothing can be said about the current state. */
 export type VerifyStatus = "RESOLVED" | "STILL_MISMATCHED" | "INCONCLUSIVE" | "UNKNOWN";
 export interface VerificationResult {
   id: string; project_id?: string; plan_id: string; status: VerifyStatus; snapshot_digest?: string; created_at?: string; note: string;
-  details: { logical_id: string; rule_id: string; category: string }[];
+  details: { logical_id: string; rule_id: string; category: string }[] | null;
+  /** Source id → the ingest batch (snapshot) this verification read. */
+  source_batches?: Record<string, string>;
 }
-export interface ReplayResult { case_id: string; valid: boolean; trusted: boolean; finding_reproduced: boolean; graph_digest_match: boolean; notes?: string[] }
+/**
+ * `trusted` is true only when the deployment's own key signed the bundle. A key passed to
+ * `replay(zip, key)` is the caller's claim: a match is reported in `signer_matches_supplied_key`.
+ */
+export interface ReplayResult {
+  case_id: string; valid: boolean; signer: string; trusted: boolean; signer_matches_supplied_key?: boolean;
+  finding_reproduced: boolean; reproduced_category: string; graph_digest_match: boolean; files: string[] | null; notes: string[] | null;
+}
 
 export class APIError extends Error {
   constructor(public status: number, public code: ErrorCode, public detail: string, public requestId = "", public fields: Record<string, string> = {}) {
