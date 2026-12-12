@@ -8,6 +8,8 @@ root := replace(justfile_directory(), "\\", "/")
 go_image := "golang:1.27"
 rust_image := "rust:1.100-trixie"
 target_vol := env_var_or_default("SF_TARGET_VOL", "sf-target")
+# Go packages only: apps/web/node_modules may contain stray .go files from npm packages.
+go_pkgs := "./cmd/... ./internal/... ./benchmarks/... ./examples/..."
 py_image := "python:3.12-slim"
 node_image := "node:22-bookworm"
 
@@ -34,7 +36,7 @@ engine:
 
 # --- Go control plane ---------------------------------------------------------
 go-test: engine
-    {{go_run}} go test ./...
+    {{go_run}} go test {{go_pkgs}}
 
 # PostgreSQL contract tests against a throwaway container.
 go-test-pg:
@@ -46,7 +48,7 @@ go-test-pg:
     docker rm -f sf-test-pg >/dev/null
 
 go-vet:
-    {{go_run}} go vet ./...
+    {{go_run}} go vet {{go_pkgs}}
 
 go-build:
     {{go_run}} sh -c "mkdir -p bin && for c in cli api worker connector mcp labsvc; do CGO_ENABLED=0 go build -o bin/linux/$c ./cmd/$c || exit 1; done && GOOS=windows CGO_ENABLED=0 go build -o bin/windows/stateforensics.exe ./cmd/cli"

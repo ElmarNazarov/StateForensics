@@ -5,7 +5,7 @@ adapter: odata-v3
 location: http://127.0.0.1:8098/odata/standard.odata
 # Bearer token of a read-only 1C user, from the server environment (synthetic in run.sh).
 # env:// refs must name SF_SECRET_* variables; file://<name> reads $SF_DATA_DIR/secrets/<project-id>/<name>.
-secretRef: env://SF_SECRET_<PROJECT>__ONEC_TOKEN   # run.sh substitutes the project id
+secretRef: env://SF_SECRET_PROJECT__ONEC_TOKEN   # run.sh puts the real project id in place of PROJECT
 schemaVersion: onec-orders-v1
 scope: {entityType: order_line, entitySets: ["Document_ЗаказКлиента_Товары"]}
 keys: {order_line: [Number, LineNumber]}
