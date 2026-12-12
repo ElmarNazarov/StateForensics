@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"sort"
@@ -58,13 +59,11 @@ func ValidateSpec(spec domain.SourceSpec) map[string]string {
 	if spec.SecretRef != "" && !strings.HasPrefix(spec.SecretRef, "env://") && !strings.HasPrefix(spec.SecretRef, "file://") && !strings.HasPrefix(spec.SecretRef, "vault://") {
 		errs["secretRef"] = "must be a reference (env://, file://, vault://), never an inline secret"
 	}
-	if name, ok := strings.CutPrefix(spec.SecretRef, "env://"); ok && !sources.ValidSecretEnvName(name) {
-		errs["secretRef"] = "env:// references must name a " + sources.SecretEnvPrefix + "* variable; platform configuration is never a source secret"
-	} else if ok && spec.Project != "" && !sources.ValidProjectSecretEnvName(spec.Project, name) {
+	if p := sources.SecretRefProblem(spec.SecretRef); p != "" && errs["secretRef"] == "" {
+		// Names the current form (env://SF_SECRET_*, file:// in the project's secrets directory).
+		errs["secretRef"] = p
+	} else if name, ok := strings.CutPrefix(spec.SecretRef, "env://"); ok && spec.Project != "" && !sources.ValidProjectSecretEnvName(spec.Project, name) {
 		errs["secretRef"] = "env:// references in this project must name a " + sources.ProjectSecretEnvPrefix(spec.Project) + "* variable; another project's secret is never usable"
-	}
-	if rel, ok := strings.CutPrefix(spec.SecretRef, "file://"); ok && (rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..")) {
-		errs["secretRef"] = "file:// references are relative to the project's secrets directory"
 	}
 	if strings.Contains(spec.Location, "@") && strings.Contains(spec.Location, "://") {
 		errs["location"] = "credentials must not be embedded in location; use secretRef"
@@ -797,6 +796,11 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 	}
 	secret, err := s.sourceEnv(project).Secrets.Resolve(src.Spec.SecretRef)
 	if err != nil || secret == "" {
+		// The sender only learns "unavailable"; the operator log names the fix (for example a
+		// pre-upgrade env:// name that must become SF_SECRET_*). Never the value.
+		if err != nil {
+			slog.Warn("webhook secret unavailable", "project", project, "source", src.Spec.SourceID, "error", err.Error())
+		}
 		return 0, Denied("webhook secret unavailable")
 	}
 	recs, err := sources.VerifyWebhook(ctx, src.Spec, []byte(secret), sig, nonce, body, s.Now(), s.nonceStore(project))

@@ -83,6 +83,10 @@ bench split="all": engine
 # --- Everything --------------------------------------------------------------------
 test: spec-check spec-contract-check rust-test go-test py-test web-test
 
+# Helm lint/template (defaults and replicas>1 + S3) and Compose config checks.
+deploy-check:
+    sh scripts/dev/deploy-check.sh
+
 demo:
     docker compose -f deploy/compose/docker-compose.yml up --build -d
 

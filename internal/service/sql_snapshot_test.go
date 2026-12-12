@@ -13,8 +13,8 @@ import (
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-func sqlSpec() domain.SourceSpec {
-	return domain.SourceSpec{SourceID: "erp", Adapter: "postgres-snapshot-v1", SecretRef: "env://SF_SECRET_ERPDSN", SchemaVersion: "erp-v1",
+func sqlSpec(project string) domain.SourceSpec {
+	return domain.SourceSpec{SourceID: "erp", Adapter: "postgres-snapshot-v1", SecretRef: "env://" + sources.ProjectSecretEnvPrefix(project) + "ERPDSN", SchemaVersion: "erp-v1",
 		Scope: domain.SourceScope{EntityType: "order_line", Tables: []string{"order_lines"}}, Keys: map[string][]string{"order_line": {"order_no", "line"}},
 		Fields: map[string]domain.FieldDef{"order_no": {Type: "id"}, "line": {Type: "id"}, "qty": {Type: "integer"}}}
 }
@@ -46,12 +46,12 @@ func latestQty(t *testing.T, svc *service.Service, project, source string) map[s
 // snapshot in the ledger (no ledger_conflict, no gap); the changed value becomes the latest
 // state, also when the snapshot id did not change and when a value returns to an old one.
 func TestSQLReSnapshotIsNewObservationNotConflict(t *testing.T) {
-	t.Setenv("SF_SECRET_ERPDSN", "postgres://ro:synthetic@db.test:5432/erp")
 	svc := newSvc(t)
 	svc.Env.AllowHosts = []string{"db.test"}
 	alice := as("alice")
 	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "sql"}))
-	src := m(svc.CreateSource(alice, prj.ID, sqlSpec()))
+	t.Setenv(sources.ProjectSecretEnvPrefix(prj.ID)+"ERPDSN", "postgres://ro:synthetic@db.test:5432/erp")
+	src := m(svc.CreateSource(alice, prj.ID, sqlSpec(prj.ID)))
 	m(svc.ApproveSource(alice, prj.ID, src.ID))
 	s := func(v string) *string { return &v }
 	qty, snap := "10", "100:100:"

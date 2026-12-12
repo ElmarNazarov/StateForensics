@@ -71,9 +71,9 @@ func TestWebhookReplayAcrossReplicasAndProjectScopedSecrets(t *testing.T) {
 func TestWebhookRetryAfterFailedIngestIsAccepted(t *testing.T) {
 	svc := newSvc(t)
 	ctx := as("alice")
-	t.Setenv("SF_SECRET_WH_RETRY", "whsec-retry")
 	prj := m(svc.CreateProject(ctx, service.CreateProject{Name: "wh"}))
-	src := m(svc.CreateSource(ctx, prj.ID, webhookSpec("env://SF_SECRET_WH_RETRY")))
+	t.Setenv(sources.ProjectSecretEnvPrefix(prj.ID)+"WH_RETRY", "whsec-retry")
+	src := m(svc.CreateSource(ctx, prj.ID, webhookSpec("env://"+sources.ProjectSecretEnvPrefix(prj.ID)+"WH_RETRY")))
 	m(svc.ApproveSource(ctx, prj.ID, src.ID))
 	payload := []byte(`{"event_id":"e-1","order_id":"A1"}`)
 	sig := sources.SignWebhook([]byte("whsec-retry"), fixed, payload)
