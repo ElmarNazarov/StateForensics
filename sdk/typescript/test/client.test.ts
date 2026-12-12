@@ -72,3 +72,49 @@ test("plan and verification types match the API (finding_ids, UNKNOWN status)", 
   };
   assert.equal(label(v.status), "unknown");
 });
+
+test("replay, verification, finding, plan, job and project types match the API", async () => {
+  const { f } = fake({
+    "POST /v1/bundles/replay?trusted_key=pk%2B1": () =>
+      json({ valid: true, signer: "pk+1", trusted: false, signer_matches_supplied_key: true, case_id: "case_1", finding_reproduced: true,
+        reproduced_category: "CONFIRMED_MISMATCH", graph_digest_match: true, files: ["manifest.json"], notes: null }),
+    "POST /v1/projects/p/recovery-plans/plan_1/verify-current-state": () =>
+      json({ id: "ver_1", project_id: "p", plan_id: "plan_1", status: "RESOLVED", details: [], snapshot_digest: "sha256:x",
+        source_batches: { erp: "batch_1", warehouse: "batch_2" }, created_at: "2026-12-19T11:00:00Z", note: "read-only" }),
+    "GET /v1/projects/p/findings/f1": () =>
+      json({ id: "f1", project_id: "p", reconciliation_id: "rec_1", category: "CONFIRMED_MISMATCH", status: "OPEN", logical_id: "o:1",
+        entity_type: "order", rule_id: "r", rule_version: 2, revision: 1, signature: "sig", severity: "high", superseded: false, finding: {}, created_at: "2026-12-19T11:00:00Z" }),
+    "POST /v1/projects/p/findings/f1/recovery-plans": () =>
+      json({ id: "plan_1", project_id: "p", finding_ids: ["f1"], case_digest: "sha256:c", precondition_hash: "h", candidates: [], rejected: [], selected: "",
+        verdict: "MODEL_ONLY", state: "PROPOSED", expires_at: "2026-12-20T11:00:00Z", created_by: "alice", created_at: "2026-12-19T11:00:00Z",
+        live_state_warning: "lab only" }, 201),
+    "GET /v1/jobs/job_1": () =>
+      json({ id: "job_1", project_id: "p", kind: "ingest", state: "FAILED", attempts: 3, error: "secret env://X is no longer accepted", error_code: "INVALID_INPUT",
+        cancel_requested: false, created_by: "alice", created_at: "2026-12-19T11:00:00Z", updated_at: "2026-12-19T11:00:01Z" }),
+    "POST /v1/projects": () => json({ id: "p", name: "n", ai_enabled: true, ai_provider: "local", created_by: "alice", created_at: "2026-12-19T11:00:00Z" }, 201),
+  });
+  const c = new Client("http://sf", "t", { fetch: f });
+  const r = await c.replay(new Uint8Array([1]), "pk+1");
+  // A caller-supplied key is a claim: trusted stays false, the match is reported separately.
+  assert.equal(r.trusted, false);
+  assert.equal(r.signer_matches_supplied_key, true);
+  assert.equal(r.signer, "pk+1");
+  assert.equal(r.reproduced_category, "CONFIRMED_MISMATCH");
+  assert.deepEqual(r.files, ["manifest.json"]);
+  const notes: string[] | null | undefined = r.notes; // Go encodes an empty list as null
+  assert.equal(notes, null);
+  const v = await c.verifyCurrentState("p", "plan_1");
+  const batches: Record<string, string> | undefined = v.source_batches;
+  assert.equal(batches?.warehouse, "batch_2");
+  const fd = await c.finding("p", "f1");
+  const fields: [string, string, number, string, boolean] = [fd.status, fd.entity_type, fd.rule_version, fd.signature, fd.superseded];
+  assert.deepEqual(fields, ["OPEN", "order", 2, "sig", false]);
+  const plan = await c.proposePlan("p", "f1");
+  const planFields: (string | undefined)[] = [plan.case_digest, plan.precondition_hash, plan.live_state_warning, plan.created_by];
+  assert.deepEqual(planFields, ["sha256:c", "h", "lab only", "alice"]);
+  const j = await c.job("job_1");
+  const jobFields: (string | number | boolean | undefined)[] = [j.project_id, j.attempts, j.cancel_requested];
+  assert.deepEqual(jobFields, ["p", 3, false]);
+  const p = await c.createProject("n");
+  assert.equal(p.ai_provider, "local");
+});
