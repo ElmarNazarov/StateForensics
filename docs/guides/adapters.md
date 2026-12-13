@@ -15,14 +15,20 @@ type Connector interface {
 Streaming adapters also implement `Committer.AfterCommit`. It is called only after the
 ledger append and checkpoint are durable.
 
-Rules every adapter must follow, each with a test in `internal/sources/sources_test.go`:
+Rules every adapter must follow. Tests live in `internal/sources/*_test.go`; rule 1 for SQL
+(the `READ ONLY` transaction) is not exercised against a live database (SF-T-04).
 
 1. It is read-only. It issues no writes, no business acknowledgements and no consumer-group
    commits. SQL runs inside a `READ ONLY` transaction on approved tables, and there is no
    free-form SQL.
-2. Credentials come only from `secretRef` (`env://` or `file://` inside the import root).
-   They never appear in `location`, evidence, logs or errors.
-3. Remote hosts must be in `SF_ALLOW_HOSTS`.
+2. Credentials come only from `secretRef`, resolved by the service's `EnvSecrets`:
+   `env://SF_SECRET_<PROJECT>__<NAME>` (the project's own prefix) or `file://<name>` under
+   `$SF_DATA_DIR/secrets/<project-id>/` (never the import root). They never appear in
+   `location` (credential-like query parameters are refused), evidence, logs or errors.
+3. Every remote connection must target a host in `SF_ALLOW_HOSTS`, including redirects,
+   `next` links, database fallback hosts and Kafka brokers advertised by the cluster. Use
+   the `egressClient` / `egressDialer` helpers in `internal/sources/egress.go`; a redirect
+   may never downgrade `https` to `http`.
 4. Malformed input is quarantined with a reason and its raw digest.
 5. A page that cannot be read is a gap, not an empty page.
 6. Numbers are passed as text, and ids keep leading zeros. Typing is the engine's job.
