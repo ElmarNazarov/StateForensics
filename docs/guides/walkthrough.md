@@ -23,13 +23,17 @@ approve their own rules and plans. Team mode requires a different reviewer.
 ## 3. Onboard the two sources (read-only)
 
 ```sh
-stateforensics source validate --spec erp.source.yaml        # schema, sample, PII preview
+stateforensics source validate --spec erp.source.yaml        # registers; static checks only
 stateforensics source validate --spec warehouse.source.yaml
 stateforensics source approve erp                            # owner accepts read scopes
 stateforensics source approve warehouse
 stateforensics snapshot pull --source erp
 stateforensics snapshot pull --source warehouse
 ```
+
+Before approval, `validate` reads nothing: it checks the spec, the `secretRef` form and the
+`location`. Connectivity, sampling and the PII preview need the approval first; run
+`source validate` again after approving to see them.
 
 Each record lands in an ingest ledger with its batch, offset and digest. A malformed row is
 quarantined with its reason; it is never dropped and never guessed. A file is only
@@ -40,9 +44,13 @@ a confirmed mismatch.
 
 ```sh
 stateforensics reconcile run --spec rules.json --cutoff 2026-12-19T12:00:00Z
-echo $?     # 3 = at least one confirmed mismatch (use --fail-on none in scripts that only report)
+echo $?     # 3 = at least one confirmed mismatch, 4 = inconclusive results, 0 = clean
 stateforensics findings --status confirmed
 ```
+
+`--fail-on none` skips only the confirmed-mismatch gate: the command still exits 4 when any
+finding is pending, ambiguous, a gap, unknown or a possible mismatch, or when a source is
+incomplete. A script that only reports should accept exit codes 0, 3 and 4.
 
 `rules.json` maps both sources onto the logical entity `order_line` (key `order_no`,
 `line`). It declares ERP as the authority for `quantity` while the line is `APPROVED`. It
@@ -62,7 +70,9 @@ You get three things:
 - a timeline that is a partial order, not a wall-clock sort;
 - ranked hypotheses, each with an evidence class (`OBSERVED_FACT`, `EXPERIMENT_SUPPORTED`,
   `MECHANISM_SUPPORTED`, `CORRELATED` or `UNKNOWN`), supporting references, missing
-  evidence and what to check next.
+  evidence and what to check next. A lab rehearsal is listed as recovery evidence and does
+  not raise a hypothesis to `EXPERIMENT_SUPPORTED`; no hypothesis reaches that class in
+  this build.
 
 When the evidence does not support a cause, it says so.
 
@@ -70,7 +80,7 @@ When the evidence does not support a cause, it says so.
 
 ```sh
 stateforensics plan <finding-id>          # typed candidates; direct mutation is rejected by policy
-stateforensics approve <plan-id>          # reviewer decision, scoped to lab_rehearsal, expiring
+stateforensics approve <plan-id>          # reviewer decision, scoped to lab_rehearsal, expires in 24 h
 stateforensics rehearse <plan-id>         # isolated lab fixture; outbound effects are mocks
 ```
 
@@ -86,7 +96,9 @@ stateforensics verify-current-state <plan-id>    # RESOLVED | STILL_MISMATCHED |
 ```
 
 After a person repairs production through their own change process, this re-reads the
-sources and reconciles again. It never calls a repair.
+plan's sources (read-only; with `source.ingest` permission) and reconciles again at the
+current time. Without ingest permission it uses snapshots pulled after the plan was
+created, or answers `INCONCLUSIVE`. It never calls a repair.
 
 ## 8. Hand the case over
 
@@ -95,5 +107,9 @@ stateforensics approve <plan-id> --scope export
 stateforensics export <plan-id> --out case.zip
 stateforensics replay case.zip                 # offline: no server, no network, no model
 ```
+
+The plan export needs its own `export` approval; the `lab_rehearsal` approval does not
+count. Offline, the CLI trusts the public key in the local data directory and any
+`--trusted-key`.
 
 See [bundles](bundles.md).
