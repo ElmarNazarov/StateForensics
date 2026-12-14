@@ -59,8 +59,9 @@ func ValidateSpec(spec domain.SourceSpec) map[string]string {
 	if spec.SecretRef != "" && !strings.HasPrefix(spec.SecretRef, "env://") && !strings.HasPrefix(spec.SecretRef, "file://") && !strings.HasPrefix(spec.SecretRef, "vault://") {
 		errs["secretRef"] = "must be a reference (env://, file://, vault://), never an inline secret"
 	}
-	if p := sources.SecretRefProblem(spec.SecretRef); p != "" && errs["secretRef"] == "" {
-		// Names the current form (env://SF_SECRET_*, file:// in the project's secrets directory).
+	if p := sources.SecretRefProblemFor(spec.Project, spec.SecretRef); p != "" && errs["secretRef"] == "" {
+		// Names the current form: env://SF_SECRET_<PROJECT>__<NAME> of this project, or file://
+		// in the project's secrets directory.
 		errs["secretRef"] = p
 	} else if name, ok := strings.CutPrefix(spec.SecretRef, "env://"); ok && spec.Project != "" && !sources.ValidProjectSecretEnvName(spec.Project, name) {
 		errs["secretRef"] = "env:// references in this project must name a " + sources.ProjectSecretEnvPrefix(spec.Project) + "* variable; another project's secret is never usable"
