@@ -209,24 +209,43 @@ func ValidProjectSecretEnvName(project, name string) bool {
 // SecretFileDirHint names where file:// secrets live, for messages shown to operators.
 const SecretFileDirHint = "$SF_DATA_DIR/secrets/<project-id>/"
 
-// SecretRefProblem returns why ref is not a usable secretRef, naming the form that works now,
-// or "" when its form is valid. It covers references written before the hardening: env://
-// names outside SF_SECRET_* and file:// paths outside the project's secrets directory (they
-// used to resolve against the import root). It never reads a secret value.
-func SecretRefProblem(ref string) string {
+// GenericProjectSecretEnvPrefix stands for ProjectSecretEnvPrefix in messages that have no
+// project to name.
+const GenericProjectSecretEnvPrefix = SecretEnvPrefix + "<PROJECT>__"
+
+// SecretRefProblem is SecretRefProblemFor without a project: the advice names the generic
+// SF_SECRET_<PROJECT>__<NAME> form, and SF_SECRET_* names are not checked against a scope.
+func SecretRefProblem(ref string) string { return SecretRefProblemFor("", ref) }
+
+// SecretRefProblemFor returns why ref is not a usable secretRef in project, naming the form
+// that works now, or "" when its form is valid. It covers references written before the
+// hardening: env:// names outside SF_SECRET_*, env:// names outside the project's own
+// SF_SECRET_<PROJECT>__ prefix (the unscoped form, or another project's variable), and
+// file:// paths outside the project's secrets directory (they used to resolve against the
+// import root). With project "" the scope is not checked and the advice uses the generic
+// SF_SECRET_<PROJECT>__ placeholder. It never reads a secret value.
+func SecretRefProblemFor(project, ref string) string {
+	pre := GenericProjectSecretEnvPrefix
+	if project != "" {
+		pre = ProjectSecretEnvPrefix(project)
+	}
 	switch {
 	case ref == "" || strings.HasPrefix(ref, "vault://"):
 		return ""
 	case strings.HasPrefix(ref, "env://"):
 		name := strings.TrimPrefix(ref, "env://")
 		if ValidSecretEnvName(name) {
-			return ""
+			if project == "" || ValidProjectSecretEnvName(project, name) {
+				return ""
+			}
+			suggested := pre + suggestSecretEnvSuffix(name)
+			return fmt.Sprintf("%s is not scoped to this project: env:// secretRefs must name this project's %s* variable (a shared or another project's secret is never usable); set %s=<value> in the server environment (api, worker and connector; restart them) and use secretRef env://%s", ref, pre, suggested, suggested)
 		}
 		if strings.HasPrefix(name, "SF_") && !strings.HasPrefix(name, SecretEnvPrefix) {
-			return fmt.Sprintf("%s is platform configuration and never a source secret: put the source credential in its own %s<NAME> variable and use secretRef env://%s<NAME>", ref, SecretEnvPrefix, SecretEnvPrefix)
+			return fmt.Sprintf("%s is platform configuration and never a source secret: put the source credential in its own %s<NAME> variable and use secretRef env://%s<NAME>", ref, pre, pre)
 		}
-		suggested := suggestSecretEnvName(name)
-		return fmt.Sprintf("%s is no longer accepted: env:// secretRefs must name a %s* variable (A-Z, 0-9, _); set %s=<value> in the server environment and use secretRef env://%s", ref, SecretEnvPrefix, suggested, suggested)
+		suggested := pre + suggestSecretEnvSuffix(name)
+		return fmt.Sprintf("%s is no longer accepted: env:// secretRefs must name the project's %s* variable (A-Z, 0-9, _); set %s=<value> in the server environment (api, worker and connector; restart them) and use secretRef env://%s", ref, pre, suggested, suggested)
 	case strings.HasPrefix(ref, "file://"):
 		rel := strings.TrimPrefix(ref, "file://")
 		if rel != "" && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, "/") && !strings.Contains(rel, "..") && !strings.ContainsAny(rel, ":\\") {
@@ -238,13 +257,20 @@ func SecretRefProblem(ref string) string {
 		}
 		return fmt.Sprintf("%s is no longer accepted: file:// secretRefs are relative to the project's secrets directory %s (not the import root); copy the file there and use secretRef file://%s", ref, SecretFileDirHint, base)
 	default:
-		return fmt.Sprintf("unsupported secret reference scheme in %q (use env://%s<NAME>, file://<name> in %s, or vault://)", ref, SecretEnvPrefix, SecretFileDirHint)
+		return fmt.Sprintf("unsupported secret reference scheme in %q (use env://%s<NAME>, file://<name> in %s, or vault://)", ref, pre, SecretFileDirHint)
 	}
 }
 
-func suggestSecretEnvName(name string) string {
+// suggestSecretEnvSuffix maps a legacy env name to the <NAME> part of SF_SECRET_<PROJECT>__<NAME>:
+// it drops SF_SECRET_ and any project prefix (everything up to the first "__"), upper-cases it
+// and maps other characters to '_'.
+func suggestSecretEnvSuffix(name string) string {
+	name = strings.TrimPrefix(name, SecretEnvPrefix)
+	if i := strings.Index(name, "__"); i >= 0 && i+2 < len(name) {
+		name = name[i+2:]
+	}
 	var b strings.Builder
-	for _, r := range strings.ToUpper(strings.TrimPrefix(name, SecretEnvPrefix)) {
+	for _, r := range strings.ToUpper(name) {
 		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
 			b.WriteRune(r)
 		} else {
@@ -252,9 +278,9 @@ func suggestSecretEnvName(name string) string {
 		}
 	}
 	if strings.Trim(b.String(), "_") == "" {
-		return SecretEnvPrefix + "<NAME>"
+		return "<NAME>"
 	}
-	return SecretEnvPrefix + b.String()
+	return b.String()
 }
 
 // EnvSecrets resolves env:// (SF_SECRET_* only) and file:// references (inside FileRoot,
@@ -271,7 +297,11 @@ func (e EnvSecrets) Resolve(ref string) (string, error) {
 	if ref == "" {
 		return "", nil
 	}
-	if p := SecretRefProblem(ref); p != "" {
+	scope := ""
+	if e.Scoped {
+		scope = e.Project
+	}
+	if p := SecretRefProblemFor(scope, ref); p != "" {
 		return "", errors.New("secret " + p)
 	}
 	switch {

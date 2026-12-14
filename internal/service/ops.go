@@ -322,7 +322,8 @@ func (s *Service) Doctor(ctx context.Context) []DoctorCheck {
 }
 
 // sourceSecretsCheck lists stored sources whose secretRef no longer resolves after the
-// secretRef hardening: env:// names outside SF_SECRET_*, file:// paths outside the project's
+// secretRef hardening: env:// names outside the project's SF_SECRET_<PROJECT>__* prefix
+// (including the unscoped SF_SECRET_* form), file:// paths outside the project's
 // secrets directory, and file:// secrets missing from it (they used to live in the import
 // root). Sources are validated only on create, so sources approved before an upgrade keep
 // their old refs. It names each source and the form to migrate to; it never reads a value.
@@ -337,7 +338,7 @@ func (s *Service) sourceSecretsCheck(ctx context.Context) (string, bool, string)
 		if src.Revoked || ref == "" {
 			continue
 		}
-		p := sources.SecretRefProblem(ref)
+		p := sources.SecretRefProblemFor(src.ProjectID, ref)
 		if rel, ok := strings.CutPrefix(ref, "file://"); ok && p == "" {
 			if es, ok := s.sourceEnv(src.ProjectID).Secrets.(sources.EnvSecrets); ok {
 				if fp, err := sources.SafeJoin(es.FileRoot, rel); err != nil {
