@@ -1,0 +1,106 @@
+# ADR-0003: Decisions taken while fixing the 2026-12-20 audit
+
+- Status: accepted for the current build; the cutoff model and audit retention are to be
+  revisited (see "Open")
+- Date: 2026-12-20
+
+## Context
+
+An internal audit of the first complete build, followed by two fix rounds and a
+re-verification, changed behaviour in several places where the specification allowed more
+than one reading or where a full fix needed a product decision. This record states the
+choices that were made, so that the guides, tests and traceability can point to one place.
+The technical specification itself is unchanged.
+
+## Decisions
+
+### 1. Cutoff semantics: event time, with "unknown" instead of "absent"
+
+A reconciliation evaluates the state at its cutoff by **event time**:
+
+- events whose `event_time` is after cutoff + the source's clock uncertainty are not
+  projected; an entity whose every observation in a source is that late is *unknown at the
+  cutoff* for that source, and every result that depends on it (including parent aggregates
+  and authorities on that source) is `SOURCE_GAP`, never a confirmed absence;
+- rows missing from a complete snapshot are absent only from that snapshot's ingest time
+  on; at earlier cutoffs they are `SOURCE_GAP`;
+- events without an `event_time` are treated as known at the cutoff, because their observed
+  time is the read time; filtering them by observed time would empty every historical
+  re-run of a snapshot source;
+- source completeness, watermarks and open gaps are the current state; a cutoff earlier than
+  `history_purged_until` makes the source a gap;
+- an omitted cutoff is resolved when the job starts, so a retried request is the same job.
+
+Alternative rejected for now: a full knowledge-time model (what was known at the cutoff).
+It needs completeness and membership history per source and a product decision on which
+time a user means by "cutoff".
+
+### 2. Retention prunes only superseded history; audit is kept
+
+Ledger retention removes, per source and entity key, only the prefix of events observed
+before `now - sanitized_days`. The current-state event and the newest event of each entity
+are always kept, so a purge never changes current state and needs no gap. The source records
+`history_purged_until`, and an earlier cutoff sees that source as a gap. CAS objects are
+deleted only when no project references them. `legal_hold` stops deletion.
+
+Audit events are **not** purged: all projects share one hash chain, and deleting entries
+would break its verification. `audit_days` stays in the data model, recorded but not
+enforced. Alternatives (per-project chains, chain checkpoints) need a design change.
+
+Restore recomputes every audit hash over a canonical encoding, requires the chain to start
+at sequence 1, archives the replaced chain in the CAS and records an `ops.restore` event.
+
+### 3. Secrets are scoped per project; files are read from a dedicated import root
+
+- `env://` secret references must name `SF_SECRET_<PROJECT>__<NAME>` (project id upper-cased,
+  other characters as `_`). A project can never reference another project's secret, a
+  shared secret or platform configuration. The operator sets these variables per project.
+- `file://` secrets resolve under `$SF_DATA_DIR/secrets/<project-id>/`, never under the
+  import root.
+- File sources read only the import root: `$SF_DATA_DIR/imports` for servers, `/imports`
+  in the image, `.` for the local CLI. Servers refuse an import root that is, contains or
+  sits inside reserved parts of the data directory.
+- Old references are refused with a message naming the new form; `doctor` lists stored
+  sources that need migration. There is no automatic migration.
+
+Alternatives rejected: a per-project allowlist of env names held in project settings (more
+moving parts, still shared variables), and keeping the import root as the secret root (a
+file source could read secrets).
+
+### 4. Schedule `alert_webhook` is rejected
+
+No alert delivery exists, and a safe one would need the egress allowlist, redirect checks,
+signing and a sanitized payload, while the project rules forbid adding paths that send
+real messages without that review. Creating a schedule with `alert_webhook` returns
+`UNSUPPORTED`; results are read from findings and the audit trail. The field remains in
+the stored schedule so that legacy schedules keep their signatures. Scenario S10's
+sanitized result alert remains unimplemented.
+
+### 5. Related choices
+
+- Unresolved identity blocks absence conclusions per (entity type, source), which is
+  conservative: fewer `CONFIRMED_MISMATCH` results, never a false one from that cause.
+- Lab rehearsals are recovery evidence and never raise a hypothesis to
+  `EXPERIMENT_SUPPORTED`; that class needs a cause-injection trial, which does not exist.
+- Finding-level export is limited to `CONFIRMED_MISMATCH` findings with an export-approved
+  recovery plan; no finding-scoped approval kind was added. Restricted values inside
+  identifiers refuse the export instead of being tokenized.
+- The local MCP server opens the file store per request, so the CLI can approve between
+  calls; the file store itself stays single-process.
+- Helm defaults to a ReadWriteMany claim for `/data`, and refuses to render without shared
+  storage or a shared signing key.
+
+## Consequences
+
+Upgrades need operator action (secret names, file secrets, import files, Helm storage); see
+[operations](../guides/operations.md#upgrading-from-a-build-before-the-audit-hardening).
+Historical re-runs can still use data read after their cutoff, audit storage grows without
+bound, and schedules cannot alert. These are listed in
+[known limits](../guides/known-limits.md) and in `docs/specifications/traceability.yaml`.
+
+## Open
+
+- Knowledge-time cutoffs (as-of completeness and membership).
+- Audit retention that keeps the chain verifiable.
+- A finding-scoped export approval.
+- Safe alert delivery for schedules.
