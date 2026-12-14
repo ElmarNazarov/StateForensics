@@ -2,19 +2,19 @@
 
 Positive, negative, missing-information and denial cases are covered where listed.
 
-| Requirement | Tests |
-|---|---|
-| SF-FR-25 | `crates/plan/tests/plan.rs::invalid_actions_rejected`<br>`crates/plan/tests/plan.rs::synthesis_ranks_and_rejects` |
-| SF-FR-26 | `crates/plan/tests/plan.rs::invalid_actions_rejected`<br>`crates/plan/tests/plan.rs::synthesis_ranks_and_rejects` |
-| SF-FR-27 | `crates/plan/tests/plan.rs::model_simulation_verdicts` |
-| SF-FR-28 | `examples/erp-demo/run.sh`<br>`internal/service/s1_test.go::TestS1EndToEnd` |
-| SF-FR-29 | `crates/plan/tests/plan.rs::lab_verdict_requires_every_guard`<br>`internal/service/s1_test.go::TestS1EndToEnd` |
-| SF-FR-30 | `crates/plan/tests/plan.rs::lab_verdict_requires_every_guard`<br>`internal/service/s1_test.go::TestS1EndToEnd` |
-| SF-FR-32 | `examples/erp-demo/run.sh`<br>`internal/service/s1_test.go::TestS1EndToEnd` |
-| SF-NFR-13 | `internal/mcpserver/mcpserver_test.go::TestToolSurfaceIsExactAndHasNoDangerousTools` |
-| SF-T-24 | `crates/plan/tests/plan.rs::invalid_actions_rejected` |
-| SF-T-25 | `crates/plan/tests/plan.rs::synthesis_ranks_and_rejects` |
-| SF-T-26 | `crates/plan/tests/plan.rs::model_simulation_verdicts` |
-| SF-T-27 | `internal/service/s1_test.go::TestS1EndToEnd`<br>`examples/erp-demo/run.sh` |
-| SF-T-28 | `crates/plan/tests/plan.rs::lab_verdict_requires_every_guard`<br>`internal/service/s1_test.go::TestS1EndToEnd` |
-| SF-T-30 | `examples/erp-demo/run.sh`<br>`internal/service/s1_test.go::TestS1EndToEnd` |
+| Requirement | Status | Tests and evidence |
+|---|---|---|
+| SF-FR-25 | verified | `crates/plan/tests/plan.rs::invalid_actions_rejected`<br>`crates/plan/tests/plan.rs::synthesis_ranks_and_rejects` |
+| SF-FR-26 | verified | `crates/plan/tests/plan.rs::invalid_actions_rejected`<br>`crates/plan/tests/plan.rs::synthesis_ranks_and_rejects` |
+| SF-FR-27 | verified | `crates/plan/tests/plan.rs::model_simulation_verdicts` |
+| SF-FR-28 | verified | `examples/erp-demo/run.sh`<br>`internal/service/s1_test.go::TestS1EndToEnd`<br>`internal/service/recovery_test.go::TestRehearsalRechecksApprovalAtRunTime`<br>`internal/service/recovery_test.go::TestRehearsalRefusesExpiredPlan`<br>`internal/service/recovery_test.go::TestRehearsalStaleGuardFailsClosed`<br>`internal/lab/lab_test.go::TestRunnerRefusesNonAllowlistedHosts`<br>`internal/lab/lab_test.go::TestRunnerRequiresIsolationHandshake`<br>`internal/service/errors_keys_test.go::TestMissingCASObjectIsNotInternal` |
+| SF-FR-29 | verified | `crates/plan/tests/plan.rs::lab_verdict_requires_every_guard`<br>`internal/service/s1_test.go::TestS1EndToEnd`<br>`crates/plan/tests/plan.rs::ambiguous_authority_needs_review`<br>`internal/lab/lab_test.go::TestNaiveRedeliveryWithoutWarehouseState`<br>`internal/service/recovery_test.go::TestRehearsalStaleGuardFailsClosed` |
+| SF-FR-30 | verified | `crates/plan/tests/plan.rs::lab_verdict_requires_every_guard`<br>`internal/service/s1_test.go::TestS1EndToEnd`<br>`crates/plan/tests/plan.rs::ambiguous_authority_needs_review`<br>`internal/lab/lab_test.go::TestNaiveRedeliveryWithoutWarehouseState`<br>`internal/service/recovery_test.go::TestRehearsalStaleGuardFailsClosed` |
+| SF-FR-32 | verified | `examples/erp-demo/run.sh`<br>`internal/service/s1_test.go::TestS1EndToEnd`<br>`internal/service/recovery_test.go::TestVerifyCurrentStateRereadsSources` |
+| SF-NFR-13 | implemented: Egress allowlist tests exist for every network adapter and the lab runner; the SQL READ ONLY transaction is not exercised against a live database and the lab network isolation (Compose internal network, Helm NetworkPolicy) is not tested at runtime. Downgraded from verified on 2026-12-20. | `internal/mcpserver/mcpserver_test.go::TestToolSurfaceIsExactAndHasNoDangerousTools`<br>`internal/sources/sources_test.go::TestHTTPEgressDeniedByDefault`<br>`internal/sources/egress_test.go::TestHTTPRedirectToDisallowedHostRefused`<br>`internal/sources/egress_test.go::TestHTTPRedirectSchemeDowngradeRefused`<br>`internal/sources/egress_test.go::TestHTTPNextLinkSchemeDowngradeRefused`<br>`internal/sources/egress_test.go::TestKafkaDialerEnforcesAllowlist`<br>`internal/sources/egress_test.go::TestSQLAndRabbitHostsMustBeAllowlisted`<br>`internal/lab/lab_test.go::TestRunnerRefusesNonAllowlistedHosts`<br>`internal/sources/sources_test.go::TestRabbitRefusesNonMirrorQueue`<br>`internal/sources/protected_test.go::TestFileSourceRefusesProtectedPaths`<br>evidence: `benchmarks/results/` |
+| SF-T-24 | verified | `crates/plan/tests/plan.rs::invalid_actions_rejected` |
+| SF-T-25 | verified | `crates/plan/tests/plan.rs::synthesis_ranks_and_rejects` |
+| SF-T-26 | verified | `crates/plan/tests/plan.rs::model_simulation_verdicts` |
+| SF-T-27 | verified | `internal/service/s1_test.go::TestS1EndToEnd`<br>`examples/erp-demo/run.sh`<br>`internal/service/recovery_test.go::TestRehearsalRechecksApprovalAtRunTime`<br>`internal/service/recovery_test.go::TestRehearsalRefusesExpiredPlan`<br>`internal/service/recovery_test.go::TestRehearsalStaleGuardFailsClosed`<br>`internal/lab/lab_test.go::TestRunnerRefusesNonAllowlistedHosts`<br>`internal/lab/lab_test.go::TestRunnerRequiresIsolationHandshake`<br>`internal/service/errors_keys_test.go::TestMissingCASObjectIsNotInternal` |
+| SF-T-28 | verified | `crates/plan/tests/plan.rs::lab_verdict_requires_every_guard`<br>`internal/service/s1_test.go::TestS1EndToEnd`<br>`crates/plan/tests/plan.rs::ambiguous_authority_needs_review`<br>`internal/lab/lab_test.go::TestNaiveRedeliveryWithoutWarehouseState`<br>`internal/service/recovery_test.go::TestRehearsalStaleGuardFailsClosed` |
+| SF-T-30 | verified | `examples/erp-demo/run.sh`<br>`internal/service/s1_test.go::TestS1EndToEnd`<br>`internal/service/recovery_test.go::TestVerifyCurrentStateRereadsSources` |

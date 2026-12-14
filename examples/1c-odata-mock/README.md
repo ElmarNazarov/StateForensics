@@ -5,8 +5,8 @@ paging, Cyrillic field names) is compared with a warehouse feed. The connector o
 GET requests to an allowlisted host (`SF_ALLOW_HOSTS`), follows pagination and records a
 gap if a page cannot be read.
 
-The connector authenticates with a project-scoped secret,
-`secretRef: env://SF_SECRET_<PROJECT>__ONEC_TOKEN`; `run.sh` derives the variable name from the
+The connector authenticates with a project-scoped secret. `onec.source.yaml` holds the
+placeholder `secretRef: env://SF_SECRET_PROJECT__ONEC_TOKEN`; `run.sh` replaces `PROJECT` with the
 project it creates and sets a synthetic token that the mock also requires. Source secrets
 must be `SF_SECRET_<PROJECT>__*` variables (or `file://<name>` under
 `$SF_DATA_DIR/secrets/<project-id>/`); older forms such as `env://SF_ONEC_TOKEN` are refused
