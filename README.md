@@ -68,9 +68,16 @@ docker compose -f deploy/compose/docker-compose.yml exec api cat /data/bootstrap
 ```
 
 The stack runs PostgreSQL, the API with the web UI, a worker, a connector and the lab
-fixture. The lab sits on an internal Docker network with no route out. For Kubernetes, use
-the Helm chart in [deploy/helm](deploy/helm/stateforensics). It renders a NetworkPolicy
-that denies the lab all egress. See [operations](docs/guides/operations.md).
+fixture. The lab sits on an internal Docker network with no route out. Files for file
+sources go in `deploy/compose/imports/` (mounted read-only at `/imports`). Source
+credentials are environment variables named `SF_SECRET_<PROJECT>__<NAME>`, scoped to one
+project, or files in `/data/secrets/<project-id>/`; see [sources](docs/guides/sources.md).
+
+For Kubernetes, use the Helm chart in [deploy/helm](deploy/helm/stateforensics). By default
+it creates a ReadWriteMany volume for `/data`; without one, use S3 and a signing key from
+`stateforensics keygen`. It renders a NetworkPolicy that denies the lab all egress. See
+[operations](docs/guides/operations.md), which also lists the upgrade steps for operators
+of earlier builds.
 
 ## Surfaces
 
@@ -78,7 +85,7 @@ that denies the lab all egress. See [operations](docs/guides/operations.md).
 |---|---|
 | REST API `/v1` (problem+json, SSE, Idempotency-Key) | [api/openapi.yaml](api/openapi.yaml) (80 operations, drift-tested against the router) |
 | CLI `stateforensics` (local or `--server`) | `cmd/cli` |
-| MCP server (11 tools, stdio) | `cmd/mcp`, [integrations](docs/guides/integrations.md) |
+| MCP server (11 tools, 2 resource templates; stdio, or Streamable HTTP with per-caller tokens) | `cmd/mcp`, [integrations](docs/guides/integrations.md) |
 | Python SDK (stdlib only) / TypeScript SDK (fetch) | [sdk/python](sdk/python), [sdk/typescript](sdk/typescript) |
 | Web UI, English and Russian | [apps/web](apps/web) |
 | Optional AI assistance (off by default) | [ai/](ai/README.md) |
@@ -87,7 +94,9 @@ that denies the lab all egress. See [operations](docs/guides/operations.md).
 
 Benchmark: the labelled synthetic suite `benchmarks/sfbench`, results committed on 2026-12-12. It has
 80 public cases and 24 holdout cases, and the holdout is locked by digest. Artifacts are
-in [benchmarks/results](benchmarks/results).
+in [benchmarks/results](benchmarks/results). The committed artifact was produced before
+the audit fixes of the same day; the re-runs after each fix round reported the same
+numbers but were not committed (see [known limits](docs/guides/known-limits.md#what-the-benchmark-does-and-does-not-show)).
 
 | Metric | StateForensics | Naive key join |
 |---|---|---|
@@ -107,14 +116,18 @@ requirement.
 ## Documentation
 
 - [Walkthrough: fictional ERP and warehouse](docs/guides/walkthrough.md)
-- [Sources and connectors](docs/guides/sources.md): files, SQL, OData limits, CDC, events, lateness
-- [Rules, authority and review](docs/guides/rules.md): invariant DSL, four-eyes approval
+- [Sources and connectors](docs/guides/sources.md): import root, secrets, egress, SQL, OData limits, CDC, webhooks, lateness
+- [Rules, authority and review](docs/guides/rules.md): invariant DSL, identity, cutoffs, four-eyes approval
 - [Recovery lab](docs/guides/recovery-lab.md): what each verdict means and what it does not
 - [Case bundles and offline replay](docs/guides/bundles.md)
 - [Operations](docs/guides/operations.md): configuration, backup/restore, retention, metrics
 - [Integrations](docs/guides/integrations.md): API, SDKs, MCP, AI providers
 - [Writing an adapter or plugin](docs/guides/adapters.md)
 - [Known limits](docs/guides/known-limits.md) and [security model](docs/security/threat-model.md)
+- Decisions: [ADR-0001 toolchain](docs/adr/0001-toolchain-and-build-environment.md),
+  [ADR-0002 scope](docs/adr/0002-scope-and-deviations.md),
+  [ADR-0003 audit-driven hardening](docs/adr/0003-audit-driven-hardening.md) (cutoffs,
+  retention, secret scoping)
 - Specification: [technical specification](docs/specifications/technical-specification.md)
   (original, unchanged), [requirements](docs/specifications/requirements.yaml),
   [feature folders](specs/)
