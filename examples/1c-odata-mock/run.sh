@@ -22,8 +22,8 @@ PROJECT=$($SF init --name onec | awk '$1 == "project" {print $2}')
 # other characters mapped to '_'.
 VAR="SF_SECRET_$(printf %s "$PROJECT" | tr 'a-z' 'A-Z' | sed 's/[^A-Z0-9]/_/g')__ONEC_TOKEN"
 export "$VAR=$MOCK_TOKEN"
-sed "s#env://SF_SECRET_<PROJECT>__ONEC_TOKEN#env://$VAR#" onec.source.yaml >"$SF_DATA_DIR/onec.source.yaml"
-sed -e 's/^sourceId: onec$/sourceId: onec-legacy/' -e 's#env://SF_SECRET_<PROJECT>__ONEC_TOKEN#env://ONEC_TOKEN#' onec.source.yaml >"$SF_DATA_DIR/legacy.source.yaml"
+sed "s#env://SF_SECRET_PROJECT__ONEC_TOKEN#env://$VAR#" onec.source.yaml >"$SF_DATA_DIR/onec.source.yaml"
+sed -e 's/^sourceId: onec$/sourceId: onec-legacy/' -e 's#env://SF_SECRET_PROJECT__ONEC_TOKEN#env://ONEC_TOKEN#' onec.source.yaml >"$SF_DATA_DIR/legacy.source.yaml"
 $SF source validate --spec "$SF_DATA_DIR/legacy.source.yaml" >/dev/null 2>"$SF_DATA_DIR/legacy.err"; got=$?
 [ "$got" = 2 ] && grep -q 'env://SF_SECRET_ONEC_TOKEN' "$SF_DATA_DIR/legacy.err" || { echo "FAIL: legacy secretRef must be refused naming env://SF_SECRET_ONEC_TOKEN (exit $got)"; cat "$SF_DATA_DIR/legacy.err"; exit 1; }
 expect 0 $SF source validate --spec "$SF_DATA_DIR/onec.source.yaml"

@@ -2,17 +2,17 @@
 
 Positive, negative, missing-information and denial cases are covered where listed.
 
-| Requirement | Tests |
-|---|---|
-| SF-FR-38 | `internal/cas/cas_test.go::TestFSRoundTripAndIntegrity`<br>`internal/storage/store_test.go::TestFileStorePersistsAcrossRestart`<br>`internal/storage/store_test.go::TestPGStoreContract`<br>`internal/service/retention_test.go::TestRetentionPurgeNeverCreatesConfirmedMismatch`<br>`internal/service/retention_test.go::TestRetentionPurgesOnlySupersededHistory`<br>`internal/service/retention_test.go::TestLegacyRetentionGapNeedsFreshCompleteRead` |
-| SF-FR-39 |  |
-| SF-FR-40 |  |
-| SF-NFR-01 |  |
-| SF-NFR-03 |  |
-| SF-NFR-04 |  |
-| SF-NFR-17 |  |
-| SF-NFR-18 |  |
-| SF-NFR-19 |  |
-| SF-NFR-22 |  |
-| SF-T-33 | `internal/storage/store_test.go::TestFileStorePersistsAcrossRestart`<br>`internal/storage/store_test.go::TestPGStoreContract`<br>`internal/cas/cas_test.go::TestFSRoundTripAndIntegrity` |
-| SF-T-34 |  |
+| Requirement | Status | Tests and evidence |
+|---|---|---|
+| SF-FR-38 | implemented: Store, restore, retention and lease ownership are tested on the file store; no test re-queues a job through the reaper, and the PostgreSQL contract runs only with SF_TEST_PG_DSN (not run for the changes). Inherits SF-T-33. Downgraded from verified on 2026-12-20. | `internal/cas/cas_test.go::TestFSRoundTripAndIntegrity`<br>`internal/storage/store_test.go::TestFileStorePersistsAcrossRestart`<br>`internal/storage/store_test.go::TestPGStoreContract`<br>`internal/storage/store_test.go::TestFileStoreContract`<br>`internal/storage/store_test.go::TestFileStoreDirectoryIsExclusive`<br>`internal/storage/store_test.go::TestFileStoreToleratesTornTail`<br>`internal/storage/store_test.go::TestFileStoreRepairsMissingFinalNewline`<br>`internal/storage/store_test.go::TestRestoreRecomputesAuditHashChain`<br>`internal/service/backup_test.go::TestRestoreRejectsMalformedBackupAsInvalidInput`<br>`internal/service/backup_test.go::TestRestoreIsAuditedAndArchivesReplacedChain`<br>`internal/service/retention_test.go::TestRetentionPurgesOnlySupersededHistory`<br>`internal/service/jobs_test.go::TestJobLostLeaseDoesNotOverwriteNewOwner`<br>`internal/service/jobs_test.go::TestJobLeaseIsPerExecution`<br>`internal/daemon/daemon_test.go::TestBootstrapAdminIssuesOnlyOnce`<br>`internal/service/ingest_state_test.go::TestBatchRevisionIsMonotonicPastListPage` |
+| SF-FR-39 | implemented: OIDC, RBAC and Helm exist; the ClickHouse/Kafka production profile is not built. | evidence: `deploy/helm/stateforensics/Chart.yaml` |
+| SF-FR-40 | planned: No signed release; requires owner authority (SD-11). |  |
+| SF-NFR-01 | implemented: Not measured: no 1M-row run on the reference machine. |  |
+| SF-NFR-03 | planned: Team streaming throughput not measured; no 3-node reference cluster. |  |
+| SF-NFR-04 | planned: Latency target not measured. |  |
+| SF-NFR-17 | implemented: Lease reaper exists; recovery time not measured. |  |
+| SF-NFR-18 | implemented: Backup/restore commands exist; RPO/RTO not measured. |  |
+| SF-NFR-19 | implemented: Coverage not measured. |  |
+| SF-NFR-22 | implemented: No independent clean install yet. | evidence: `deploy/compose/docker-compose.yml`<br>evidence: `deploy/helm/stateforensics/Chart.yaml`<br>evidence: `scripts/dev/deploy-check.sh` |
+| SF-T-33 | implemented: No reaper re-queue test and no cross-project lab attack test; TestPGStoreContract skips without SF_TEST_PG_DSN. Downgraded from verified on 2026-12-20. | `internal/storage/store_test.go::TestFileStorePersistsAcrossRestart`<br>`internal/storage/store_test.go::TestPGStoreContract`<br>`internal/cas/cas_test.go::TestFSRoundTripAndIntegrity`<br>`internal/storage/store_test.go::TestFileStoreContract`<br>`internal/storage/store_test.go::TestFileStoreDirectoryIsExclusive`<br>`internal/storage/store_test.go::TestFileStoreToleratesTornTail`<br>`internal/storage/store_test.go::TestFileStoreRepairsMissingFinalNewline`<br>`internal/storage/store_test.go::TestRestoreRecomputesAuditHashChain`<br>`internal/service/backup_test.go::TestRestoreRejectsMalformedBackupAsInvalidInput`<br>`internal/service/backup_test.go::TestRestoreIsAuditedAndArchivesReplacedChain`<br>`internal/service/retention_test.go::TestRetentionPurgesOnlySupersededHistory`<br>`internal/service/jobs_test.go::TestJobLostLeaseDoesNotOverwriteNewOwner`<br>`internal/service/jobs_test.go::TestJobLeaseIsPerExecution`<br>`internal/daemon/daemon_test.go::TestBootstrapAdminIssuesOnlyOnce`<br>`internal/service/ingest_state_test.go::TestBatchRevisionIsMonotonicPastListPage` |
+| SF-T-34 | implemented: Helm chart passes lint and template checks (scripts/dev/deploy-check.sh); Compose stack, a cluster install and a signed release not yet run end to end. | evidence: `deploy/helm/stateforensics/Chart.yaml`<br>evidence: `deploy/compose/docker-compose.yml`<br>evidence: `scripts/dev/deploy-check.sh` |
