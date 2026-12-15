@@ -179,7 +179,11 @@ docker compose -f deploy/compose/docker-compose.yml cp api:/data/orders.csv depl
 ```
 
 Add `SF_SECRET_<PROJECT>__<NAME>` variables to the `environment` block; put `file://`
-secrets in `/data/secrets/<project-id>/`.
+secrets in `/data/secrets/<project-id>/`. Env secrets are per project: each new project
+needs its own variables, which you can only name once the project exists (its id is
+generated), and the containers read them at start, so run `docker compose up -d` again to
+recreate `api`, `worker` and `connector`. `file://` secrets need no restart, which suits
+deployments that add projects often.
 
 ## Kubernetes
 
@@ -188,11 +192,14 @@ kubectl create secret generic stateforensics --from-literal=SF_DATABASE_URL=post
 helm install sf deploy/helm/stateforensics --set api.bootstrapAdmin=admin
 ```
 
-The default install creates a ReadWriteMany claim `<release>-stateforensics-data`
+Without S3 the install creates a ReadWriteMany claim `<release>-stateforensics-data`
 (`persistence.enabled`, `size`, `storageClass`; kept on uninstall) and mounts it at `/data`
 in every pod, so the CAS, file secrets, the generated signing key and the bootstrap token
 file are shared. The cluster needs a ReadWriteMany storage class, otherwise the claim stays
-`Pending`; `persistence.existingClaim` uses your own claim. Without RWX storage:
+`Pending`; `persistence.existingClaim` uses your own claim. `persistence.enabled` is unset
+(`null`) by default, which means "on unless `s3.enabled`": an S3 install keeps its per-pod
+`/data` on upgrade and gets no new claim. Set `persistence.enabled=true` to add the shared
+claim to an S3 install, or `false` to opt out explicitly. Without RWX storage:
 
 ```sh
 stateforensics keygen --out bundle-signing.env
@@ -206,7 +213,11 @@ Rendering fails without shared storage (S3 with an endpoint, or a claim) and whe
 each generate their own signing key (S3 without a shared `/data` and without
 `bundleSigning.existingSecret`). Every key of the `existingSecret` Secret becomes an
 environment variable of the pods: `SF_DATABASE_URL`, the S3 keys when `s3.enabled`, and the
-`SF_SECRET_<PROJECT>__<NAME>` source credentials. With `persistence.enabled=false`, `/data` is
+`SF_SECRET_<PROJECT>__<NAME>` source credentials. Each project needs its own keys, added
+after the project exists; pods read them at start, so run
+`kubectl rollout restart deployment -l app.kubernetes.io/instance=<release>` after changing
+the Secret. For projects added at runtime prefer `file://` secrets on the shared `/data`
+volume. Without a shared claim (S3 with `persistence.enabled` unset or `false`), `/data` is
 per pod, so `file://` secrets and the bootstrap token file are not shared. Files for file
 sources come from `imports.existingClaim`, mounted read-only at `/imports`.
 
@@ -224,7 +235,8 @@ These changes need operator action:
    `secretRef`; move `file://` secrets into `$SF_DATA_DIR/secrets/<project-id>/`.
 2. Put import files in the import directory (`$SF_DATA_DIR/imports`, `/imports` in
    containers), not in the data directory.
-3. Helm now creates a ReadWriteMany claim by default, or needs S3 plus a signing-key Secret.
+3. Helm now needs shared storage: without S3 it creates a ReadWriteMany claim; an S3
+   install keeps its per-pod `/data` (no new claim) and needs a signing-key Secret.
 4. Run `stateforensics doctor` and fix every source listed by `source-secrets`.
 5. Re-ingest event, stream and webhook sources that held non-canonical numeric keys
    (`007`, `+7`) before the numeric-key change; snapshot sources recover on their next

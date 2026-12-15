@@ -47,12 +47,15 @@ docker compose -f deploy/compose/docker-compose.yml exec api cat /data/bootstrap
 только для чтения в `/imports`. Учётные данные источников задаются переменными окружения
 вида `SF_SECRET_<PROJECT>__<NAME>`, где `<PROJECT>` — идентификатор проекта в верхнем
 регистре, а все символы, кроме A–Z и 0–9, заменены на `_`. Такая переменная доступна только
-своему проекту. Секреты-файлы лежат в `/data/secrets/<project-id>/`. Подробности:
+своему проекту, поэтому для каждого нового проекта нужны свои переменные, а контейнеры
+нужно перезапустить, чтобы они их увидели. Секреты-файлы лежат в
+`/data/secrets/<project-id>/` и перезапуска не требуют. Подробности:
 [источники](docs/guides/sources.md).
 
-Для Kubernetes есть Helm-чарт [deploy/helm](deploy/helm/stateforensics). По умолчанию он
-создаёт том ReadWriteMany для `/data`. Если такого класса хранилища нет, нужны S3 и общий
-ключ подписи из `stateforensics keygen`. Шаги обновления со старых сборок описаны в
+Для Kubernetes есть Helm-чарт [deploy/helm](deploy/helm/stateforensics). Без S3 он
+создаёт том ReadWriteMany для `/data`. С S3 и общим ключом подписи из
+`stateforensics keygen` каждый под сохраняет свой `/data`, пока не задано
+`persistence.enabled=true`. Шаги обновления со старых сборок описаны в
 [руководстве по эксплуатации](docs/guides/operations.md).
 
 MCP-сервер `stateforensics-mcp` даёт 11 инструментов и 2 шаблона ресурсов, работает через

@@ -31,7 +31,10 @@ x-app: &app
     #   docker compose -f deploy/compose/docker-compose.yml cp api:/data/orders.csv deploy/compose/imports/
     # File secrets (secretRef file://<name>) belong in /data/secrets/<project-id>/, and env
     # secrets must be named SF_SECRET_<PROJECT>__<NAME> for the project that uses them
-    # (project id upper-cased, other characters as _; add them under environment below).
+    # (project id upper-cased, other characters as _; prj_01abc + DSN -> SF_SECRET_PRJ_01ABC__DSN;
+    # add them under environment below). Each project needs its own variables, named after
+    # the project exists; run 'docker compose up -d' to recreate api, worker and connector so
+    # they see a new one. file:// secrets need no restart.
     - ${SF_IMPORTS_DIR:-./imports}:/imports:ro
   depends_on:
     db:

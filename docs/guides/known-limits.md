@@ -62,8 +62,11 @@ These are not verdicts. A verdict outside the truth set would count as a false p
 - **Streaming retries** have no backoff: a failing stream is re-polled every interval.
 - **`vault://` secretRefs** pass validation but cannot be resolved in this build.
 - **Secret migration** is manual: nothing renames env variables or moves files. `doctor`
-  checks the `SF_SECRET_*` form and missing `file://` secrets, but not the per-project
-  prefix, so an unscoped name passes `doctor` and fails at ingest.
+  lists refs outside the project's `SF_SECRET_<PROJECT>__*` prefix (with the variable to
+  set) and missing `file://` secrets, but not env variables that are unset.
+- **Env secrets per project** can be named only after the project exists, and the server
+  reads its environment at start: adding one means restarting `api`, `worker` and
+  `connector`. `file://` secrets avoid the restart.
 - **Source approval is not four-eyes**: whoever has `source.approve` may approve a source
   they registered.
 - **Numeric keys** (*mitigated*): events, streams and webhooks that delivered non-canonical
