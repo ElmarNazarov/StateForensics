@@ -83,13 +83,19 @@ at validation and at ingest, with a message naming the replacement:
 
 Sources are validated when they are created, so a source approved before the upgrade keeps
 its old reference until ingest fails. `stateforensics doctor` (and `GET /v1/ops/doctor`) has
-a `source-secrets` check that lists such sources. It checks the env-name *form*
-(`SF_SECRET_*`) and whether `file://` secrets exist. It does **not** check the per-project
-prefix, so an unscoped `SF_SECRET_*` name passes doctor and still fails at ingest.
+a `source-secrets` check that lists such sources, each with the exact variable to set
+(`SF_SECRET_<PROJECT>__<NAME>` for that source's project). It flags env names outside the
+project's own prefix, including the unscoped `SF_SECRET_*` names an earlier build accepted,
+`file://` paths outside the project's secrets directory and missing `file://` secrets. It
+does not check that an env variable is set.
 
-In Compose, add `SF_SECRET_<PROJECT>__<NAME>` variables to the `environment` block. In
-Helm, add them as keys of the `existingSecret` Secret: every key of that Secret becomes an
-environment variable of the pods. `file://` secrets need the shared `/data` volume
+Each project needs its own env variables: project ids are generated, so you can name them
+only after the project exists, and the server reads its environment at start, so the
+`api`, `worker` and `connector` processes must be restarted after you add one. In Compose,
+add `SF_SECRET_<PROJECT>__<NAME>` variables to the `environment` block and run
+`docker compose up -d`. In Helm, add them as keys of the `existingSecret` Secret (every key
+becomes an environment variable of the pods) and restart the pods. If projects are added at
+runtime, prefer `file://<name>` under `/data/secrets/<project-id>/`, which needs no restart. `file://` secrets need the shared `/data` volume
 (`persistence`); with `persistence.enabled=false`, `/data` is per pod and file secrets are
 not shared.
 

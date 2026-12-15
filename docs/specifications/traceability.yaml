@@ -36,6 +36,7 @@ requirements:
   - internal/service/secrets_test.go::TestValidateSpecRejectsPlatformEnvSecret
   - internal/service/secrets_test.go::TestValidateSpecScopesEnvSecretToProject
   - internal/service/secrets_test.go::TestValidateSpecNamesNewSecretRefForm
+  - internal/service/secrets_test.go::TestCreateSourceLegacyEnvAdviceIsAccepted
   - internal/service/secrets_test.go::TestDoctorListsSourcesWithLegacySecretRefs
   - internal/sources/safejoin_test.go::TestSafeJoinRejectsSymlinkedDirectory
   - internal/sources/protected_test.go::TestFileSourceRefusesProtectedPaths
@@ -787,6 +788,7 @@ requirements:
   - internal/service/secrets_test.go::TestValidateSpecRejectsPlatformEnvSecret
   - internal/service/secrets_test.go::TestValidateSpecScopesEnvSecretToProject
   - internal/service/secrets_test.go::TestValidateSpecNamesNewSecretRefForm
+  - internal/service/secrets_test.go::TestCreateSourceLegacyEnvAdviceIsAccepted
   - internal/service/secrets_test.go::TestDoctorListsSourcesWithLegacySecretRefs
   - internal/sources/safejoin_test.go::TestSafeJoinRejectsSymlinkedDirectory
   - internal/sources/protected_test.go::TestFileSourceRefusesProtectedPaths

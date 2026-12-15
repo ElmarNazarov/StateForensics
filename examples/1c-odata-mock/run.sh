@@ -3,8 +3,8 @@
 # → one CONFIRMED_MISMATCH (exit 3). ЗК-000104 is not posted, so 1C is not authoritative for it.
 # Egress is restricted to the mock's loopback address. The connector authenticates with a
 # project-scoped secretRef env://SF_SECRET_<PROJECT>__ONEC_TOKEN (a synthetic token the mock
-# also expects); the pre-upgrade form env://ONEC_TOKEN is refused with an error naming the
-# SF_SECRET_ form.
+# also expects); the pre-upgrade form env://ONEC_TOKEN is refused with an error naming this
+# project's variable, env://SF_SECRET_<PROJECT>__ONEC_TOKEN.
 set -u
 SF=${SF:-stateforensics}
 GO=${GO:-go}
@@ -25,7 +25,7 @@ export "$VAR=$MOCK_TOKEN"
 sed "s#env://SF_SECRET_PROJECT__ONEC_TOKEN#env://$VAR#" onec.source.yaml >"$SF_DATA_DIR/onec.source.yaml"
 sed -e 's/^sourceId: onec$/sourceId: onec-legacy/' -e 's#env://SF_SECRET_PROJECT__ONEC_TOKEN#env://ONEC_TOKEN#' onec.source.yaml >"$SF_DATA_DIR/legacy.source.yaml"
 $SF source validate --spec "$SF_DATA_DIR/legacy.source.yaml" >/dev/null 2>"$SF_DATA_DIR/legacy.err"; got=$?
-[ "$got" = 2 ] && grep -q 'env://SF_SECRET_ONEC_TOKEN' "$SF_DATA_DIR/legacy.err" || { echo "FAIL: legacy secretRef must be refused naming env://SF_SECRET_ONEC_TOKEN (exit $got)"; cat "$SF_DATA_DIR/legacy.err"; exit 1; }
+[ "$got" = 2 ] && grep -qF "env://$VAR" "$SF_DATA_DIR/legacy.err" || { echo "FAIL: legacy secretRef must be refused naming env://$VAR (exit $got)"; cat "$SF_DATA_DIR/legacy.err"; exit 1; }
 expect 0 $SF source validate --spec "$SF_DATA_DIR/onec.source.yaml"
 expect 0 $SF source validate --spec warehouse.source.yaml
 for s in onec warehouse; do expect 0 $SF source approve $s >/dev/null; expect 0 $SF snapshot pull --source $s; done

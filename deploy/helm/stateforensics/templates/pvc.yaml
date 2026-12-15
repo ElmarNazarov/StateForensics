@@ -1,4 +1,4 @@
-{{- if and .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+{{- if and (include "sf.persistenceOn" .) (not .Values.persistence.existingClaim) }}
 # Shared /data for every API, worker and connector pod (CAS, bundle signing key, secrets,
 # bootstrap token). Kept on uninstall so evidence and the signing key are not lost.
 apiVersion: v1

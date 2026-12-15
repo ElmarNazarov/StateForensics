@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -40,13 +41,36 @@ func TestValidateSpecScopesEnvSecretToProject(t *testing.T) {
 	}
 }
 
-// Validation names the new form for a pre-upgrade secretRef.
+// Validation names the new, project-scoped form for a pre-upgrade secretRef.
 func TestValidateSpecNamesNewSecretRefForm(t *testing.T) {
-	for ref, want := range map[string]string{"env://ONEC_TOKEN": "env://SF_SECRET_ONEC_TOKEN", "file:///etc/sf/erp.dsn": "file://erp.dsn"} {
-		if msg := service.ValidateSpec(webhookSpec(ref))["secretRef"]; !strings.Contains(msg, want) {
+	for ref, want := range map[string]string{
+		"env://ONEC_TOKEN":           "env://SF_SECRET_PRJ_01ABC__ONEC_TOKEN",
+		"env://SF_SECRET_ONEC_TOKEN": "env://SF_SECRET_PRJ_01ABC__ONEC_TOKEN",
+		"file:///etc/sf/erp.dsn":     "file://erp.dsn",
+	} {
+		spec := webhookSpec(ref)
+		spec.Project = "prj_01abc"
+		if msg := service.ValidateSpec(spec)["secretRef"]; !strings.Contains(msg, want) {
 			t.Errorf("%s: %q must name %s", ref, msg, want)
 		}
 	}
+}
+
+// Following the CreateSource advice for a legacy env:// ref must be accepted, not refused a
+// second time by the project scope.
+func TestCreateSourceLegacyEnvAdviceIsAccepted(t *testing.T) {
+	svc := newSvc(t)
+	ctx := as("alice")
+	p := m(svc.CreateProject(ctx, service.CreateProject{Name: "advice"}))
+	scoped := "env://" + sources.ProjectSecretEnvPrefix(p.ID) + "ONEC_TOKEN"
+	for _, legacy := range []string{"env://ONEC_TOKEN", "env://SF_SECRET_ONEC_TOKEN"} {
+		_, err := svc.CreateSource(ctx, p.ID, webhookSpec(legacy))
+		var se *service.Error
+		if !errors.As(err, &se) || !strings.Contains(se.Fields["secretRef"], scoped) {
+			t.Fatalf("%s: error %v must name %s", legacy, err, scoped)
+		}
+	}
+	m(svc.CreateSource(ctx, p.ID, webhookSpec(scoped)))
 }
 
 // Sources approved before the upgrade keep their stored secretRef; doctor lists the ones that
@@ -72,9 +96,19 @@ func TestDoctorListsSourcesWithLegacySecretRefs(t *testing.T) {
 	if err := svc.Store.Update(ctx, storage.KSource, p.ID, src.ID, &s, func() error { s.Spec.SecretRef = "env://WEBHOOK_SECRET"; return nil }); err != nil {
 		t.Fatal(err)
 	}
+	scoped := "env://" + sources.ProjectSecretEnvPrefix(p.ID) + "WEBHOOK_SECRET"
 	c := check()
-	if c.OK || !strings.Contains(c.Detail, "shop") || !strings.Contains(c.Detail, "env://SF_SECRET_WEBHOOK_SECRET") {
-		t.Fatalf("legacy ref must fail doctor and name the new form: %+v", c)
+	if c.OK || !strings.Contains(c.Detail, "shop") || !strings.Contains(c.Detail, scoped) {
+		t.Fatalf("legacy ref must fail doctor and name the new form %s: %+v", scoped, c)
+	}
+	// A unscoped SF_SECRET_* name no longer resolves inside a project: doctor must
+	// list it too.
+	if err := svc.Store.Update(ctx, storage.KSource, p.ID, src.ID, &s, func() error { s.Spec.SecretRef = "env://SF_SECRET_SHOP_WH"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	c = check()
+	if want := "env://" + sources.ProjectSecretEnvPrefix(p.ID) + "SHOP_WH"; c.OK || !strings.Contains(c.Detail, "shop") || !strings.Contains(c.Detail, want) {
+		t.Fatalf("unscoped SF_SECRET_* ref must fail doctor and name %s: %+v", want, c)
 	}
 	if strings.Contains(c.Detail, "whsec") {
 		t.Fatal("doctor must never print secret values")
