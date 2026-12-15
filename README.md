@@ -71,11 +71,14 @@ The stack runs PostgreSQL, the API with the web UI, a worker, a connector and th
 fixture. The lab sits on an internal Docker network with no route out. Files for file
 sources go in `deploy/compose/imports/` (mounted read-only at `/imports`). Source
 credentials are environment variables named `SF_SECRET_<PROJECT>__<NAME>`, scoped to one
-project, or files in `/data/secrets/<project-id>/`; see [sources](docs/guides/sources.md).
+project, or files in `/data/secrets/<project-id>/`. Each project needs its own variables,
+and the containers must be restarted to see a new one; file secrets need no restart. An
+older `secretRef` is refused with an error that names the project's variable; see
+[sources](docs/guides/sources.md).
 
-For Kubernetes, use the Helm chart in [deploy/helm](deploy/helm/stateforensics). By default
-it creates a ReadWriteMany volume for `/data`; without one, use S3 and a signing key from
-`stateforensics keygen`. It renders a NetworkPolicy that denies the lab all egress. See
+For Kubernetes, use the Helm chart in [deploy/helm](deploy/helm/stateforensics). Without S3
+it creates a ReadWriteMany volume for `/data`; with S3 (and a signing key from
+`stateforensics keygen`) it keeps per-pod `/data` unless `persistence.enabled=true`. It renders a NetworkPolicy that denies the lab all egress. See
 [operations](docs/guides/operations.md), which also lists the upgrade steps for operators
 of earlier builds.
 

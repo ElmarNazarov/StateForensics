@@ -44,19 +44,25 @@ func TestEnvSecretsScopedToProject(t *testing.T) {
 }
 
 // After the secretRef hardening, refs stored or documented before the upgrade must fail with
-// an error that names the form that works now, not a bare "not allowed".
+// an error that names the form that works now, not a bare "not allowed". Env secrets
+// are scoped per project, so the advice names this project's SF_SECRET_<PROJECT>__ variable
+//: following it must make the reference resolve.
 func TestLegacySecretRefsNameTheNewForm(t *testing.T) {
 	t.Setenv("ERP_DSN", "postgres://ro@db/erp")
+	t.Setenv("SF_SECRET_ERP_DSN", "postgres://ro@db/erp")
+	const prj = "prj_01abc"
 	cases := map[string][]string{
-		"env://ERP_DSN":         {"env://SF_SECRET_ERP_DSN", "SF_SECRET_ERP_DSN="},
-		"env://onec-token":      {"env://SF_SECRET_ONEC_TOKEN"},
-		"env://SF_DATABASE_URL": {"platform configuration", "SF_SECRET_"},
-		"file:///run/erp.dsn":   {"secrets/<project-id>/", "file://erp.dsn"},
-		"file://../erp.dsn":     {"secrets/<project-id>/", "file://erp.dsn"},
+		"env://ERP_DSN":              {"env://SF_SECRET_PRJ_01ABC__ERP_DSN", "SF_SECRET_PRJ_01ABC__ERP_DSN="},
+		"env://onec-token":           {"env://SF_SECRET_PRJ_01ABC__ONEC_TOKEN"},
+		"env://SF_DATABASE_URL":      {"platform configuration", "SF_SECRET_PRJ_01ABC__<NAME>"},
+		"env://SF_SECRET_ERP_DSN":    {"env://SF_SECRET_PRJ_01ABC__ERP_DSN", "SF_SECRET_PRJ_01ABC__ERP_DSN="},
+		"env://SF_SECRET_PRJ_B__DSN": {"env://SF_SECRET_PRJ_01ABC__DSN", "another project"},
+		"file:///run/erp.dsn":        {"secrets/<project-id>/", "file://erp.dsn"},
+		"file://../erp.dsn":          {"secrets/<project-id>/", "file://erp.dsn"},
 	}
 	for ref, want := range cases {
-		msg := SecretRefProblem(ref)
-		_, err := (EnvSecrets{FileRoot: t.TempDir()}).Resolve(ref)
+		msg := SecretRefProblemFor(prj, ref)
+		_, err := (EnvSecrets{FileRoot: t.TempDir(), Project: prj, Scoped: true}).Resolve(ref)
 		if err == nil {
 			t.Fatalf("%s must not resolve", ref)
 		}
@@ -65,9 +71,24 @@ func TestLegacySecretRefsNameTheNewForm(t *testing.T) {
 				t.Errorf("%s: problem %q / error %q must mention %q", ref, msg, err, w)
 			}
 		}
+		if strings.Contains(msg, "secretRef env://SF_SECRET_ERP_DSN") || strings.Contains(msg, "set SF_SECRET_ERP_DSN=") {
+			t.Errorf("%s: advice %q names the unscoped form", ref, msg)
+		}
 	}
-	for _, ok := range []string{"", "env://SF_SECRET_ERP_DSN", "file://erp.dsn", "file://onec/token", "vault://kv/erp"} {
-		if p := SecretRefProblem(ok); p != "" {
+	// Following the advice works.
+	t.Setenv("SF_SECRET_PRJ_01ABC__ERP_DSN", "postgres://ro@db/erp")
+	if v, err := (EnvSecrets{Project: prj, Scoped: true}).Resolve("env://SF_SECRET_PRJ_01ABC__ERP_DSN"); err != nil || v == "" {
+		t.Fatalf("advised name must resolve: %q %v", v, err)
+	}
+	// Without a project the advice keeps the generic per-project placeholder, never the
+	// unscoped SF_SECRET_<NAME>.
+	for ref, w := range map[string]string{"env://ERP_DSN": "SF_SECRET_<PROJECT>__ERP_DSN", "env://SF_DATABASE_URL": "SF_SECRET_<PROJECT>__<NAME>"} {
+		if msg := SecretRefProblem(ref); !strings.Contains(msg, w) {
+			t.Errorf("%s: %q must mention %q", ref, msg, w)
+		}
+	}
+	for _, ok := range []string{"", "env://SF_SECRET_PRJ_01ABC__ERP_DSN", "file://erp.dsn", "file://onec/token", "vault://kv/erp"} {
+		if p := SecretRefProblemFor(prj, ok); p != "" {
 			t.Errorf("%s is the current form, got %q", ok, p)
 		}
 	}

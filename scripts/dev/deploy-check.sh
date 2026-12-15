@@ -31,6 +31,18 @@ if [ $? -ne 0 ]; then bad "helm template (replicas>1 + s3): $out"; else
   has "$out" "replicas: 3" && has "$out" "SF_S3_ENDPOINT" && ok "multi-replica S3 values applied" || bad "multi-replica S3 values not applied"
   [ "$(printf '%s' "$out" | grep -c 'name: sf-bundle-signing')" -ge 3 ] && ok "signing-key secret wired into api, worker and connector" || bad "signing-key secret must be wired into every pod"
 fi
+# An existing S3 install (s3 + bundleSigning.existingSecret, no persistence value) must keep
+# its per-pod /data on upgrade: the default must not create a ReadWriteMany claim, which stays
+# Pending on clusters without RWX storage.
+s3upg="--set s3.enabled=true --set s3.endpoint=https://s3.example.test --set bundleSigning.existingSecret=sf-bundle-signing"
+out=$(helm template sf "$CHART" $s3upg 2>&1)
+if [ $? -ne 0 ]; then bad "helm template (s3 upgrade, default persistence): $out"; else
+  has "$out" "kind: PersistentVolumeClaim" && bad "s3 install with default persistence must not create a data claim" || ok "s3 install with default persistence keeps per-pod /data (no claim)"
+fi
+out=$(helm template sf "$CHART" $s3upg --set persistence.enabled=true 2>&1)
+if [ $? -ne 0 ]; then bad "helm template (s3 + persistence.enabled=true): $out"; else
+  has "$out" "claimName: sf-stateforensics-data" && ok "persistence.enabled=true opts an s3 install into the shared claim" || bad "persistence.enabled=true must create the shared claim with s3"
+fi
 helm lint "$CHART" $multi >/dev/null 2>&1 && ok "helm lint (replicas>1 + s3)" || bad "helm lint (replicas>1 + s3)"
 
 out=$(helm template sf "$CHART" --set persistence.enabled=false 2>&1) && bad "no shared storage must be refused" || { has "$out" "s3.enabled" && ok "no shared storage refused" || bad "unexpected error: $out"; }
