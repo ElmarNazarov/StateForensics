@@ -4,8 +4,16 @@ app.kubernetes.io/name: stateforensics
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end -}}
+{{- /* persistence.enabled: true or false as set; unset (null) means "only when s3 is off", so
+an existing S3 install is never moved to a new ReadWriteMany claim by an upgrade. */ -}}
+{{- define "sf.persistenceOn" -}}
+{{- $p := .Values.persistence | default dict -}}
+{{- $s3 := and .Values.s3 .Values.s3.enabled -}}
+{{- if kindIs "invalid" (get $p "enabled") }}{{ if not $s3 }}true{{ end }}{{ else if (get $p "enabled") }}true{{ end }}
+{{- end -}}
 {{- define "sf.sharedData" -}}
-{{- if .Values.persistence.existingClaim }}{{ .Values.persistence.existingClaim }}{{ else if .Values.persistence.enabled }}{{ include "sf.name" . }}-data{{ end }}
+{{- $p := .Values.persistence | default dict -}}
+{{- if (get $p "existingClaim") }}{{ get $p "existingClaim" }}{{ else if (include "sf.persistenceOn" .) }}{{ include "sf.name" . }}-data{{ end }}
 {{- end -}}
 {{- define "sf.validate" -}}
 {{- if not (or .Values.s3.enabled (include "sf.sharedData" .)) }}
