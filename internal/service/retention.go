@@ -57,10 +57,14 @@ func byOffset(evs []retainedEvent) bool {
 // entity's remaining events in the engine's order and were observed before cut. The event that
 // defines the entity's current state, its newest ledger event (snapshot absence) and every
 // event observed after cut are kept, so a purge never changes the current state the engine
-// projects, never makes a present entity absent, and needs no gap. History
-// before the remaining events is gone, so the source records the latest time up to which an
-// entity's earlier states were purged: a reconciliation with an earlier cutoff treats the
-// source as not complete (completenessFor).
+// projects, never makes a present entity absent, and needs no gap.
+//
+// History before an entity's remaining events is gone: its state at a cutoff before its
+// earliest remaining event is unknown, while at any later cutoff the state the engine projects
+// rests on a remaining event that every purged event precedes. The source therefore records as
+// history_purged_until the latest, over the purged entities, of that earliest remaining event
+// time (compared as times, not strings): a reconciliation with an earlier cutoff treats the
+// source as not complete (completenessFor), and later cutoffs are unaffected.
 func (s *Service) purgeSupersededEvents(ctx context.Context, project string, src domain.Source, cut time.Time) (int, error) {
 	groups := map[string][]retainedEvent{}
 	err := s.eachEvent(ctx, project, []string{src.Spec.SourceID}, func(e domain.LedgerEvent) error {
@@ -100,10 +104,8 @@ func (s *Service) purgeSupersededEvents(ctx context.Context, project string, src
 			continue
 		}
 		purge = append(purge, p...)
-		for _, e := range evs {
-			if e.eff > horizon {
-				horizon = e.eff
-			}
+		if h := keptFrom(evs, p); laterTime(h, horizon) {
+			horizon = h
 		}
 	}
 	if len(purge) == 0 {
@@ -174,6 +176,43 @@ func supersededPrefix(evs []retainedEvent, cut time.Time) []int64 {
 		out = append(out, e.seq)
 	}
 	return out
+}
+
+// keptFrom returns the time from which one entity's remaining history is complete after the
+// purged seqs are removed: the earliest event time (observed time for events without one)
+// among its remaining events, as an RFC 3339 UTC time. The engine projects the state at a
+// cutoff from the events up to the cutoff; at a cutoff at or after this time a remaining
+// event is among them, and every purged event precedes it in the engine's order (time or
+// offset order), so the projected state is unchanged. When a time cannot be parsed, the
+// latest time of all the entity's events is returned instead (the conservative bound).
+func keptFrom(evs []retainedEvent, purged []int64) string {
+	gone := make(map[int64]bool, len(purged))
+	for _, q := range purged {
+		gone[q] = true
+	}
+	var first time.Time
+	for _, e := range evs {
+		if gone[e.seq] {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, e.eff)
+		if err != nil {
+			latest := ""
+			for _, x := range evs {
+				if laterTime(x.eff, latest) {
+					latest = x.eff
+				}
+			}
+			return latest
+		}
+		if first.IsZero() || t.Before(first) {
+			first = t
+		}
+	}
+	if first.IsZero() {
+		return ""
+	}
+	return first.UTC().Format(time.RFC3339Nano)
 }
 
 // laterTime reports whether RFC 3339 time a is after b ("" is the earliest; unparseable
