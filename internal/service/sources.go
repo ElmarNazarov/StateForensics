@@ -825,6 +825,12 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 		return 0, err
 	}
 	batch := domain.IngestBatch{ID: domain.NewID("bat"), SourceID: src.ID, Method: "push", CreatedAt: s.Now(), Completeness: "unknown"}
+	// Push batches take their revision from the same monotonic per-source counter as pulls,
+	// before anything is appended, so a counter failure ingests nothing.
+	if batch.Revision, err = s.nextBatchRevision(ctx, project, src.ID); err != nil {
+		release()
+		return 0, err
+	}
 	digests := []string{}
 	if err := s.ingestPage(ctx, project, src, salt, &batch, sources.Page{Records: recs}, &digests, nil); err != nil {
 		release()

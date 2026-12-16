@@ -91,3 +91,31 @@ func TestWebhookRetryAfterFailedIngestIsAccepted(t *testing.T) {
 		t.Fatalf("replay of an ingested delivery must be a conflict, got %v", err)
 	}
 }
+
+// push batches take their revision from the monotonic per-source batch counter, like
+// pull batches, so batch listings of a webhook source are ordered.
+func TestWebhookBatchesUseMonotonicRevision(t *testing.T) {
+	svc := newSvc(t)
+	ctx := as("alice")
+	prj := m(svc.CreateProject(ctx, service.CreateProject{Name: "wh-rev"}))
+	t.Setenv(sources.ProjectSecretEnvPrefix(prj.ID)+"WH_REV", "whsec-rev")
+	src := m(svc.CreateSource(ctx, prj.ID, webhookSpec("env://"+sources.ProjectSecretEnvPrefix(prj.ID)+"WH_REV")))
+	m(svc.ApproveSource(ctx, prj.ID, src.ID))
+	for i, body := range []string{`{"event_id":"e-1","order_id":"A1"}`, `{"event_id":"e-2","order_id":"A2"}`} {
+		svc.Now = func() time.Time { return fixed.Add(time.Duration(i) * time.Minute) }
+		payload := []byte(body)
+		if _, err := svc.ReceiveWebhook(ctx, prj.ID, src.ID, sources.SignWebhook([]byte("whsec-rev"), svc.Now(), payload), "", payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revs := map[int]bool{}
+	for _, b := range m(svc.ListBatches(ctx, prj.ID, src.ID)) {
+		revs[b.Revision] = true
+	}
+	if !revs[1] || !revs[2] || len(revs) != 2 {
+		t.Fatalf("webhook batch revisions %v, want 1 and 2", revs)
+	}
+	if got := m(svc.GetSource(ctx, prj.ID, src.ID)).BatchRevision; got != 2 {
+		t.Fatalf("source batch_revision = %d, want 2", got)
+	}
+}
