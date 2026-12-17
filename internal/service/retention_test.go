@@ -3,7 +3,9 @@ package service_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -267,5 +269,64 @@ func TestRetentionHorizonWithRepeatedSQLSnapshots(t *testing.T) {
 	want := fixed.Add(10 * 24 * time.Hour)
 	if tg, err := time.Parse(time.RFC3339Nano, got); err != nil || !tg.Equal(want) {
 		t.Fatalf("history_purged_until = %q, want the day-10 read (%s), the first kept observation", got, want.Format(time.RFC3339))
+	}
+}
+
+// a streaming source has no complete snapshot
+// membership, so its legacy retention gap is resolvable after a Debezium re-snapshot read
+// entirely after the gap: from the first snapshot record to the "last" one, without offset
+// gaps or quarantined records. Ordinary stream reads, or a snapshot that began before the
+// gap, do not bring purged entities back and are refused.
+func TestLegacyRetentionGapOnStreamNeedsResnapshotAfterGap(t *testing.T) {
+	dir := t.TempDir()
+	w := &world{svc: newSvcAt(t, dir), alice: as("alice"), dir: dir}
+	prj := m(w.svc.CreateProject(w.alice, service.CreateProject{Name: "cdc"}))
+	spec := domain.SourceSpec{SourceID: "erp-cdc", Adapter: "debezium-postgres-v1", Location: "cdc.jsonl", SchemaVersion: "v1",
+		Scope: domain.SourceScope{EntityType: "order"}, Keys: map[string][]string{"order": {"id"}}, Fields: map[string]domain.FieldDef{"id": {Type: "id"}, "status": {Type: "string"}}}
+	src := m(w.svc.CreateSource(w.alice, prj.ID, spec))
+	m(w.svc.ApproveSource(w.alice, prj.ID, src.ID))
+	var lines []string
+	add := func(op, id, status, snapshot string) {
+		lines = append(lines, fmt.Sprintf(`{"topic":"erp.orders","partition":0,"offset":%d,"value":{"payload":{"op":%q,"after":{"id":%q,"status":%q},"source":{"snapshot":%q,"lsn":%d}}}}`,
+			len(lines), op, id, status, snapshot, 10+len(lines)))
+		put(t, dir, "cdc.jsonl", strings.Join(lines, "\n")+"\n")
+	}
+	ingestAt := func(d time.Duration) {
+		w.svc.Now = func() time.Time { return fixed.Add(d) }
+		if _, err := w.svc.Ingest(w.alice, prj.ID, src.ID, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("r", "O-1", "NEW", "true")
+	add("r", "O-2", "NEW", "last")
+	ingestAt(0)
+	// A re-snapshot starts before the gap is recorded ...
+	add("r", "O-1", "NEW", "first")
+	ingestAt(30 * 24 * time.Hour)
+	detected := fixed.Add(31 * 24 * time.Hour)
+	g := domain.Gap{ID: "gap_legacy_cdc", SourceID: src.ID, Source: "erp-cdc", Reason: "retention purged ledger events observed before the cutoff", DetectedAt: detected}
+	if err := w.svc.Store.Create(context.Background(), storage.KGap, prj.ID, g.ID, g); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func() error { _, err := w.svc.ResolveGap(w.alice, prj.ID, g.ID, "re-read"); return err }
+	// ... and ends after it: it does not cover the rows read before the gap was opened.
+	add("r", "O-2", "NEW", "last")
+	ingestAt(31*24*time.Hour + time.Hour)
+	if err := resolve(); code(err) != service.CodeConflict {
+		t.Fatalf("gap resolved by a snapshot that began before it: %v", err)
+	}
+	// An ordinary change event after the gap is not a re-read either.
+	add("u", "O-1", "PAID", "false")
+	ingestAt(31*24*time.Hour + 2*time.Hour)
+	if err := resolve(); code(err) != service.CodeConflict {
+		t.Fatalf("gap resolved by a plain stream read: %v", err)
+	}
+	// A full re-snapshot read after the gap: the gap may be resolved.
+	add("r", "O-1", "PAID", "first")
+	ingestAt(31*24*time.Hour + 3*time.Hour)
+	add("r", "O-2", "NEW", "last")
+	ingestAt(31*24*time.Hour + 4*time.Hour)
+	if err := resolve(); err != nil {
+		t.Fatalf("resolve after a Debezium re-snapshot read after the gap: %v", err)
 	}
 }
