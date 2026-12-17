@@ -222,6 +222,9 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	views := tok.views(c.Views)
 	replay := map[string]any{"rules": c.Doc.engineRules(), "cutoff": c.Rec.Cutoff, "completeness": c.Completeness, "parents": c.Parents, "gaps": c.Gaps,
 		"logical_id": c.Finding.LogicalID, "rule_id": c.Finding.RuleID, "signature": c.Finding.Signature}
+	for k, v := range c.CaseInputs {
+		replay[k] = v
+	}
 	files := []map[string]string{
 		{"path": "finding.json", "content": string(c.Finding.Finding), "classification": "sanitized"},
 		{"path": "events.jsonl", "content": jsonl(events), "classification": "sanitized"},
@@ -582,6 +585,10 @@ func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string,
 		LogicalID    string            `json:"logical_id"`
 		RuleID       string            `json:"rule_id"`
 		Signature    string            `json:"signature"`
+		// Case inputs besides the views (bundles from earlier builds have none).
+		UnknownAtCutoff json.RawMessage `json:"unknown_at_cutoff"`
+		Unresolved      json.RawMessage `json:"unresolved"`
+		Orphaned        json.RawMessage `json:"orphaned"`
 	}
 	if err := json.Unmarshal([]byte(v.Files["replay.json"]), &rp); err != nil {
 		return res, Invalid("replay.json missing or invalid")
@@ -590,7 +597,8 @@ func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string,
 	var out struct {
 		Findings []finding `json:"findings"`
 	}
-	if err := call(ctx, "reconcile", map[string]any{"rules": rp.Rules, "cutoff": rp.Cutoff, "entities": views, "completeness": rp.Completeness, "include_matched": true}, &out); err != nil {
+	inputs := map[string]json.RawMessage{"unknown_at_cutoff": rp.UnknownAtCutoff, "unresolved": rp.Unresolved, "orphaned": rp.Orphaned}
+	if err := call(ctx, "reconcile", reconcileRequest(rp.Rules, rp.Cutoff, views, rp.Completeness, inputs), &out); err != nil {
 		return res, err
 	}
 	for _, f := range out.Findings {

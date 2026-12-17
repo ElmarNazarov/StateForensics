@@ -28,6 +28,12 @@ func setupS1Plan(t *testing.T) s1Case {
 
 func setupS1PlanWith(t *testing.T, importRoot string, specs ...domain.SourceSpec) s1Case {
 	t.Helper()
+	return setupS1PlanAt(t, importRoot, "2026-12-19T10:30:00Z", specs...)
+}
+
+// setupS1PlanAt is setupS1PlanWith with the reconciliation cutoff given.
+func setupS1PlanAt(t *testing.T, importRoot, cutoff string, specs ...domain.SourceSpec) s1Case {
+	t.Helper()
 	svc := newSvcAt(t, importRoot)
 	alice, bob := as("alice"), as("bob")
 	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "S1 recovery"}))
@@ -47,7 +53,7 @@ func setupS1PlanWith(t *testing.T, importRoot string, specs ...domain.SourceSpec
 	}
 	rs := m(svc.CreateRuleSet(alice, prj.ID, doc))
 	m(svc.ApproveRuleSet(bob, prj.ID, rs.ID))
-	job := m(svc.StartReconciliation(alice, prj.ID, service.ReconcileRequest{RuleSetID: rs.ID, Cutoff: "2026-12-19T10:30:00Z"}, ""))
+	job := m(svc.StartReconciliation(alice, prj.ID, service.ReconcileRequest{RuleSetID: rs.ID, Cutoff: cutoff}, ""))
 	if job.State != domain.JobSucceeded {
 		t.Fatalf("reconcile: %s %s", job.State, job.Error)
 	}
@@ -222,5 +228,35 @@ func TestVerifyCurrentStateRereadsSources(t *testing.T) {
 	// Now that fresh snapshots exist, the reviewer gets an answer from them.
 	if vr := m(c.svc.VerifyCurrentState(c.bob, c.prj, c.plan.ID)); vr.Status != "RESOLVED" {
 		t.Fatalf("reviewer after a fresh read: %s", vr.Status)
+	}
+}
+
+// verify-current-state re-reconciles the case views
+// with the pipeline's other inputs. A warehouse record whose only event lies after the
+// verification time has no observation at that cutoff: its state is unknown (SOURCE_GAP),
+// never "expected record missing" (a false STILL_MISMATCHED).
+func TestVerifyCurrentStateTreatsRecordObservedOnlyLaterAsUnknown(t *testing.T) {
+	root := t.TempDir()
+	for _, f := range []string{"erp_order_lines.csv", "rules.json"} {
+		b, err := os.ReadFile("testdata/s1/" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, root, f, string(b))
+	}
+	put(t, root, "wms_reservations.jsonl", `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"8","ts":"2026-12-19T12:00:05Z"}
+{"event_id":"W-2","external_order_id":"10483","line_no":"1","reserved_qty":"5","ts":"2026-12-19T10:00:05Z"}
+`)
+	// The finding is confirmed at a cutoff after the warehouse event.
+	c := setupS1PlanAt(t, root, "2026-12-19T13:00:00Z", erpSpec(), wmsSpec())
+	// Verification at 11:01: the warehouse record of 10482 is observed only after that time.
+	c.svc.Now = func() time.Time { return fixed.Add(time.Minute) }
+	vr := m(c.svc.VerifyCurrentState(c.alice, c.prj, c.plan.ID))
+	var details []map[string]string
+	if err := json.Unmarshal(vr.Details, &details); err != nil {
+		t.Fatal(err)
+	}
+	if vr.Status == "STILL_MISMATCHED" || len(details) != 1 || details[0]["category"] != "SOURCE_GAP" {
+		t.Fatalf("verify with a record observed only after the cutoff: %s %s", vr.Status, vr.Details)
 	}
 }
