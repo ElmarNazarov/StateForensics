@@ -529,14 +529,17 @@ func (s *Service) VerifyCurrentState(ctx context.Context, project, planID string
 	if err != nil {
 		return domain.VerificationResult{}, err
 	}
-	c, err := s.loadCase(ctx, project, plan.FindingIDs[0], s.Now().Format(time.RFC3339))
+	cutoff := s.Now().Format(time.RFC3339)
+	c, err := s.loadCase(ctx, project, plan.FindingIDs[0], cutoff)
 	if err != nil {
 		return domain.VerificationResult{}, err
 	}
 	var out struct {
 		Findings []finding `json:"findings"`
 	}
-	if err := s.Engine.Call(ctx, "reconcile", map[string]any{"rules": in.Rules, "cutoff": s.Now().Format(time.RFC3339), "entities": c.Views, "completeness": c.Completeness, "include_matched": true}, &out); err != nil {
+	// The same inputs as the pipeline: records unknown at the cutoff, unresolved or orphaned
+	// make a result SOURCE_GAP or AMBIGUOUS_IDENTITY, never "expected record missing".
+	if err := s.Engine.Call(ctx, "reconcile", reconcileRequest(in.Rules, cutoff, c.Views, c.Completeness, c.CaseInputs), &out); err != nil {
 		return domain.VerificationResult{}, err
 	}
 	status := "UNKNOWN"
