@@ -96,7 +96,10 @@ targets against fresh data, read-only:
 - Without it, it uses the newest batch of each source taken after the plan was created.
   If a source has none, the result is `INCONCLUSIVE` ("pull fresh snapshots first").
 
-The cutoff is the time of the call. The result names the batch used per source
+The cutoff is the time of the call. The re-reconciliation uses the same inputs as a
+reconciliation run: a record with no observation at that cutoff (observed only later)
+makes its target `SOURCE_GAP`, and unresolved identities make it `AMBIGUOUS_IDENTITY`, never
+"expected record missing". The result names the batch used per source
 (`source_batches`) and is one of `RESOLVED` (every target matched), `STILL_MISMATCHED` (a
 target is still `CONFIRMED_MISMATCH`), `INCONCLUSIVE` (a target is in any other category or
 was not evaluated) or `UNKNOWN` (no target evaluated). It never calls a repair.

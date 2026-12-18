@@ -158,8 +158,13 @@ Ledger pruning: per source and entity key, in the engine's projection order, the
 events observed more than `sanitized_days` ago is deleted. The event that defines the
 entity's current state and the entity's newest ledger event are always kept, as are events
 without an entity key. Pruning never changes the current state and opens no gap. The
-source records `history_purged_until`; a reconciliation or investigation whose cutoff is
-earlier treats that source as a gap (`SOURCE_GAP`). Pruning works per source key, so when a
+source records `history_purged_until`: the latest, over the entities whose history was
+pruned, of the earliest event time (observed time for events without one) that each of
+them still has. From that time on the ledger still holds the state of every entity; a
+reconciliation or investigation whose cutoff is earlier treats that source as a gap
+(`SOURCE_GAP`). Later cutoffs are unaffected, so with repeated SQL snapshot reads only
+cutoffs before the oldest kept read become gaps. A value recorded by an earlier build
+(which used the newest kept event) is kept, because the value only moves forward. Pruning works per source key, so when a
 crosswalk maps several keys of one source to one logical entity, the history kept for that
 entity may not be contiguous.
 
