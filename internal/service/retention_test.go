@@ -330,3 +330,23 @@ func TestLegacyRetentionGapOnStreamNeedsResnapshotAfterGap(t *testing.T) {
 		t.Fatalf("resolve after a Debezium re-snapshot read after the gap: %v", err)
 	}
 }
+
+// SQL snapshot reads grow the ledger until retention removes superseded reads. When a
+// run's ledger exceeds the event budget, the reconciliation fails (nothing is concluded from a
+// partial ledger) and the error names the sources by event count and the remedies.
+func TestEventBudgetErrorNamesSourcesAndRemedy(t *testing.T) {
+	w := setup(t, s1ERP, `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"8","ts":"2026-12-19T10:00:05Z"}
+`)
+	w.ingest(t, w.erp)
+	w.ingest(t, w.wms)
+	w.svc.Cfg.MaxEvents = 2
+	job := m(w.svc.StartReconciliation(w.alice, w.project, service.ReconcileRequest{RuleSetID: w.rules}, ""))
+	if job.State == domain.JobSucceeded {
+		t.Fatal("reconciliation over the event budget succeeded")
+	}
+	for _, want := range []string{"event budget 2 exceeded", "erp=2", "sanitized_days", "SQL snapshot"} {
+		if !strings.Contains(job.Error, want) {
+			t.Fatalf("budget error %q lacks %q", job.Error, want)
+		}
+	}
+}
