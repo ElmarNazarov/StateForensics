@@ -65,6 +65,8 @@ requirements:
   - internal/service/sql_snapshot_test.go::TestSQLReSnapshotIsNewObservationNotConflict
   - internal/sources/sources_test.go::TestSQLNewSnapshotIgnoresStaleCursor
   - internal/sources/egress_test.go::TestSQLAndRabbitHostsMustBeAllowlisted
+  - internal/service/retention_test.go::TestRetentionHorizonWithRepeatedSQLSnapshots
+  - internal/service/retention_test.go::TestEventBudgetErrorNamesSourcesAndRemedy
   note: Inherits the open gap of SF-T-04
 - id: SF-FR-05
   feature: 003-sources-ingest
@@ -106,6 +108,7 @@ requirements:
   - internal/service/webhook_test.go::TestWebhookReplayAcrossReplicasAndProjectScopedSecrets
   - internal/sources/egress_test.go::TestKafkaDialerEnforcesAllowlist
   - internal/sources/egress_test.go::TestSQLAndRabbitHostsMustBeAllowlisted
+  - internal/service/webhook_test.go::TestWebhookBatchesUseMonotonicRevision
   note: Kafka and RabbitMQ are tested with fixtures only; the group-less Kafka reader is not tested against a broker.
 - id: SF-FR-08
   feature: 004-canonical-semantics
@@ -423,6 +426,8 @@ requirements:
   - internal/runtime/runtime_test.go::TestBundleSigningKeyPairMustMatch
   - internal/service/signingkey_test.go::TestPodsSharingDataDirAgreeOnGeneratedSigningKey
   - internal/service/errors_keys_test.go::TestSigningKeyInitRetriesAfterTransientError
+  - internal/service/bundle_internal_test.go::TestReplayPassesCaseInputsToReconcile
+  - internal/service/bundle_internal_test.go::TestLeakIgnoresStructuralTokens
   note: Finding-level export only for CONFIRMED_MISMATCH with an export-approved plan; restricted values inside identifiers refuse the export; API replay reports signer_matches_supplied_key=true for any valid non-deployment signer (trusted is correct).
 - id: SF-FR-32
   feature: 008-recovery-lab
@@ -433,6 +438,8 @@ requirements:
   - examples/erp-demo/run.sh
   - internal/service/s1_test.go::TestS1EndToEnd
   - internal/service/recovery_test.go::TestVerifyCurrentStateRereadsSources
+  - internal/service/recovery_test.go::TestVerifyCurrentStateTreatsRecordObservedOnlyLaterAsUnknown
+  - crates/engine/tests/dispatch.rs::case_inputs_let_reconcile_reproduce_the_pipeline_category
 - id: SF-FR-33
   feature: 010-surfaces
   status: implemented
@@ -520,6 +527,8 @@ requirements:
   - internal/service/jobs_test.go::TestJobLeaseIsPerExecution
   - internal/daemon/daemon_test.go::TestBootstrapAdminIssuesOnlyOnce
   - internal/service/ingest_state_test.go::TestBatchRevisionIsMonotonicPastListPage
+  - internal/service/retention_test.go::TestRetentionHorizonIsFirstKeptEventNotNewest
+  - internal/service/retention_test.go::TestEventBudgetErrorNamesSourcesAndRemedy
   note: Store, restore, retention and lease ownership are tested on the file store; no test re-queues a job through the reaper, and the PostgreSQL contract runs only with SF_TEST_PG_DSN (not run for the changes). Inherits SF-T-33. Downgraded from verified on 2026-12-20.
 - id: SF-FR-39
   feature: 012-operations-release
@@ -655,6 +664,10 @@ requirements:
   - internal/service/backup_test.go::TestRestoreIsAuditedAndArchivesReplacedChain
   - internal/service/classification_test.go::TestExportTokenizesRestrictedFields
   - internal/service/classification_test.go::TestExportRefusesRestrictedValueInsideIdentifiers
+  - internal/service/retention_test.go::TestRetentionHorizonIsFirstKeptEventNotNewest
+  - internal/service/retention_test.go::TestRetentionHorizonWithRepeatedSQLSnapshots
+  - internal/service/retention_test.go::TestLegacyRetentionGapOnStreamNeedsResnapshotAfterGap
+  - internal/service/bundle_internal_test.go::TestLeakIgnoresStructuralTokens
   note: 'audit_days is recorded but not enforced: audit events are kept indefinitely (ADR-0003). The audit chain is unkeyed.'
 - id: SF-NFR-16
   feature: 010-surfaces
@@ -813,6 +826,8 @@ requirements:
   - internal/service/sql_snapshot_test.go::TestSQLReSnapshotIsNewObservationNotConflict
   - internal/sources/sources_test.go::TestSQLNewSnapshotIgnoresStaleCursor
   - internal/sources/egress_test.go::TestSQLAndRabbitHostsMustBeAllowlisted
+  - internal/service/retention_test.go::TestRetentionHorizonWithRepeatedSQLSnapshots
+  - internal/service/retention_test.go::TestEventBudgetErrorNamesSourcesAndRemedy
   note: Each SQL pull is a new snapshot (tested with a test hook that returns fixed rows); TestPGStoreContract covers the metadata store and skips without SF_TEST_PG_DSN. The READ ONLY transaction is implemented but not exercised against a live PostgreSQL source.
 - id: SF-T-05
   feature: 003-sources-ingest
@@ -847,6 +862,7 @@ requirements:
   - internal/service/webhook_test.go::TestWebhookReplayAcrossReplicasAndProjectScopedSecrets
   - internal/sources/egress_test.go::TestKafkaDialerEnforcesAllowlist
   - internal/sources/egress_test.go::TestSQLAndRabbitHostsMustBeAllowlisted
+  - internal/service/webhook_test.go::TestWebhookBatchesUseMonotonicRevision
 - id: SF-T-08
   feature: 004-canonical-semantics
   status: verified
@@ -1054,6 +1070,8 @@ requirements:
   - internal/runtime/runtime_test.go::TestBundleSigningKeyPairMustMatch
   - internal/service/signingkey_test.go::TestPodsSharingDataDirAgreeOnGeneratedSigningKey
   - internal/service/errors_keys_test.go::TestSigningKeyInitRetriesAfterTransientError
+  - internal/service/bundle_internal_test.go::TestReplayPassesCaseInputsToReconcile
+  - internal/service/bundle_internal_test.go::TestLeakIgnoresStructuralTokens
 - id: SF-T-30
   feature: 008-recovery-lab
   status: verified
@@ -1061,6 +1079,8 @@ requirements:
   - examples/erp-demo/run.sh
   - internal/service/s1_test.go::TestS1EndToEnd
   - internal/service/recovery_test.go::TestVerifyCurrentStateRereadsSources
+  - internal/service/recovery_test.go::TestVerifyCurrentStateTreatsRecordObservedOnlyLaterAsUnknown
+  - crates/engine/tests/dispatch.rs::case_inputs_let_reconcile_reproduce_the_pipeline_category
 - id: SF-T-31
   feature: 010-surfaces
   status: implemented
@@ -1101,6 +1121,8 @@ requirements:
   - internal/service/jobs_test.go::TestJobLeaseIsPerExecution
   - internal/daemon/daemon_test.go::TestBootstrapAdminIssuesOnlyOnce
   - internal/service/ingest_state_test.go::TestBatchRevisionIsMonotonicPastListPage
+  - internal/service/retention_test.go::TestRetentionHorizonIsFirstKeptEventNotNewest
+  - internal/service/retention_test.go::TestEventBudgetErrorNamesSourcesAndRemedy
   note: No reaper re-queue test and no cross-project lab attack test; TestPGStoreContract skips without SF_TEST_PG_DSN. Downgraded from verified on 2026-12-20.
 - id: SF-T-34
   feature: 012-operations-release

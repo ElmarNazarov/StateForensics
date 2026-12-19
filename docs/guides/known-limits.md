@@ -53,8 +53,19 @@ These are not verdicts. A verdict outside the truth set would count as a false p
 - **HTTP and OData** (*open*): delta links are recorded but not followed, so every pull
   re-reads finished collections in full. A collection whose page failed is kept as a gap in
   its checkpoint and is not read again; the API has no checkpoint reset.
-- **SQL snapshots** grow the ledger by one event per row per read (including
-  `verify-current-state` re-reads) until retention prunes superseded rows.
+- **SQL snapshots** (*open*) grow the ledger by one event per row per read (including
+  `verify-current-state` re-reads). Retention prunes superseded reads only after
+  `sanitized_days` (default 30), not as soon as a newer read exists: pruning earlier would
+  turn every cutoff before the newest read into `SOURCE_GAP`. A 100k-row table read daily
+  holds about 3M events within 30 days; reconciliation fails with `RESOURCE_LIMIT` above
+  5,000,000 events (the error names the sources by event count). Unchanged rows are not
+  deduplicated, and the event budget is not configurable.
+- **Legacy retention gaps on plain streams** (*open*): a gap opened by retention in an
+  earlier build can be resolved on a Debezium source after a re-snapshot read after the
+  gap, but never on a plain Kafka or RabbitMQ source, which cannot re-read its history.
+- **`history_purged_until`** (*mitigated*, conservative) is per source, not per entity:
+  a cutoff before it makes the whole source `gap`. A value written by an earlier build
+  (the newest kept event) is never lowered.
 - **SQL `READ ONLY` transaction** is not exercised against a live database (SF-T-04); the
   SQL tests use a test hook with fixed rows.
 - **Kafka, RabbitMQ and Debezium** are tested with fixtures only. A production Kafka profile
@@ -89,6 +100,10 @@ These are not verdicts. A verdict outside the truth set would count as a false p
   `UNSUPPORTED`; there is no finding-scoped export approval.
 - **Identifiers are not tokenized** (*mitigated*): a `pii`/`secret` field in an entity key,
   or a finding about a restricted field, refuses the export instead of tokenizing it.
+- **Leak check and generated ids** (*mitigated*, fail closed): short or numeric restricted
+  values are not matched inside offsets, partitions, timestamps and event ids generated from
+  ledger positions (SQL, file, stream), but still inside other generated ids (webhook
+  `wh:<signature>:<n>`, Debezium and AMQP digests), which can refuse an export.
 - **`signer_matches_supplied_key`** (API replay) is `true` for every valid bundle not signed
   by the deployment key, even if no matching key was supplied. `trusted` is correct.
 

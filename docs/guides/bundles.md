@@ -3,7 +3,8 @@
 `export` writes a **Forensic Case Bundle**. It is a zip with a manifest, the sanitized
 canonical evidence (`events.jsonl`, `views.jsonl`), the finding, the evidence graph,
 timeline, hypotheses and impact, the replay inputs (`replay.json`: rules, cutoff,
-completeness) and coverage. A plan export adds the plan, its lab trials, its verifications
+completeness, and the pipeline's other reconcile inputs `unknown_at_cutoff`, `unresolved`
+and `orphaned`) and coverage. A plan export adds the plan, its lab trials, its verifications
 and `LIMITATIONS.md`. It is signed with the deployment's Ed25519 key, and every member is
 listed by SHA-256 digest. Bundles are kept for 30 days.
 
@@ -36,7 +37,12 @@ restricted. Records of such a source are stored as `restricted`, other records a
   values: as JSON, and as bare text inside longer strings such as logical ids, graph node
   ids, `replay.json` and the manifest scope. Values of four or more characters match as
   any substring; shorter values and numbers match as a token bounded by non-alphanumeric
-  characters. Any hit refuses the export with `POLICY_DENIED`.
+  characters. Short and numeric values are not matched inside ledger positions and the
+  identifiers generated from them (`offset`, `partition`, `seq`, `revision`, `digest`
+  values, `<partition>/<offset>` deliveries, generated event ids such as
+  `snap:<read id>:<n>` or `<partition>:row:<n>`) or inside RFC 3339 timestamps; they are
+  still matched in field values, logical ids and declared event ids. Any hit refuses the
+  export with `POLICY_DENIED`.
 - Identifiers are not tokenized. A `pii`/`secret` field that is part of an entity key ends
   up in logical ids, so such a finding cannot be exported. The same holds when the finding
   itself is about a restricted field (its expected and actual values are clear text).
@@ -53,7 +59,9 @@ Replay runs fully offline: no server, no network, no model. It reports:
   fails here);
 - `signer` and `trusted`: whether the signer is a key you trust;
 - `finding_reproduced` and `reproduced_category`: the engine re-derives the same finding
-  from the bundled evidence and rules;
+  from the bundled evidence and rules, with the same `unknown_at_cutoff`, `unresolved` and
+  `orphaned` inputs as the original run (bundles from earlier builds lack them and replay
+  without them);
 - `graph_digest_match`: the evidence graph is byte-identical.
 
 Who decides trust differs by surface:

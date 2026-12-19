@@ -12,8 +12,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -222,6 +224,9 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	views := tok.views(c.Views)
 	replay := map[string]any{"rules": c.Doc.engineRules(), "cutoff": c.Rec.Cutoff, "completeness": c.Completeness, "parents": c.Parents, "gaps": c.Gaps,
 		"logical_id": c.Finding.LogicalID, "rule_id": c.Finding.RuleID, "signature": c.Finding.Signature}
+	for k, v := range c.CaseInputs {
+		replay[k] = v
+	}
 	files := []map[string]string{
 		{"path": "finding.json", "content": string(c.Finding.Finding), "classification": "sanitized"},
 		{"path": "events.jsonl", "content": jsonl(events), "classification": "sanitized"},
@@ -370,6 +375,33 @@ type tokenizer struct {
 	salt       string
 	restricted map[string]map[string]bool
 	clear      map[string]bool
+	// structural are ledger positions and identifiers generated from them (partitions,
+	// "<partition>/<offset>" deliveries, generated event ids such as snap:<read>:<n>), seen in
+	// the exported events. Short restricted values are not matched inside them (leak).
+	structural map[string]bool
+}
+
+// noteStructural records the ledger positions of one exported event and its event id when
+// the connector generated it from those positions. A declared event id is data and is kept
+// in the leak check.
+func (t *tokenizer) noteStructural(partition, offset, eventID string) {
+	if t.structural == nil {
+		t.structural = map[string]bool{}
+	}
+	if partition == "" {
+		return
+	}
+	t.structural[partition] = true
+	if offset == "" {
+		return
+	}
+	t.structural[partition+"/"+offset] = true
+	read, isSnap := strings.CutPrefix(partition, "snapshot:")
+	switch {
+	case eventID == partition+":"+offset, eventID == partition+":row:"+offset,
+		isSnap && eventID == "snap:"+read+":"+offset:
+		t.structural[eventID] = true
+	}
 }
 
 func (t *tokenizer) fields(source string, fields map[string]json.RawMessage) {
@@ -398,12 +430,20 @@ func (t *tokenizer) events(evs []json.RawMessage) []json.RawMessage {
 	for _, e := range evs {
 		var m map[string]json.RawMessage
 		var head struct {
-			Source string                     `json:"source"`
-			Fields map[string]json.RawMessage `json:"fields"`
+			Source    string                     `json:"source"`
+			Partition string                     `json:"partition"`
+			Offset    *string                    `json:"offset"`
+			EventID   string                     `json:"event_id"`
+			Fields    map[string]json.RawMessage `json:"fields"`
 		}
 		if json.Unmarshal(e, &m) != nil || json.Unmarshal(e, &head) != nil {
 			continue
 		}
+		off := ""
+		if head.Offset != nil {
+			off = *head.Offset
+		}
+		t.noteStructural(head.Partition, off, head.EventID)
 		if head.Fields != nil {
 			t.fields(head.Source, head.Fields)
 			m["fields"], _ = json.Marshal(head.Fields)
@@ -451,8 +491,12 @@ func (t *tokenizer) views(vs []json.RawMessage) []json.RawMessage {
 // leak names the first file that still contains a clear restricted value: as JSON, or bare
 // (a string's decoded text, or its JSON-escaped text) embedded in a longer string such as a
 // logical id "order_line:<value>:1" or a graph node id. Values of four or more characters
-// match as any substring; shorter values and numbers match as a token delimited by
-// non-alphanumeric characters, so the check stays fail-closed without matching every digit.
+// match as any substring of the file. Shorter values and numbers match as a token delimited
+// by non-alphanumeric characters, and not inside ledger positions and identifiers generated
+// from them (structuralFree): offsets, partitions, sequence numbers, revisions, digests,
+// timestamps and generated event ids carry no field data, and a short value such as "7"
+// would otherwise match an offset and refuse every export. The
+// check stays fail-closed for field values and identifiers derived from data.
 func (t *tokenizer) leak(files []map[string]string) string {
 	type needle struct {
 		s     string
@@ -460,27 +504,121 @@ func (t *tokenizer) leak(files []map[string]string) string {
 	}
 	var needles []needle
 	for raw := range t.clear {
-		needles = append(needles, needle{s: raw})
 		var str string
-		if json.Unmarshal([]byte(raw), &str) == nil {
+		var num json.Number
+		switch {
+		case json.Unmarshal([]byte(raw), &str) == nil:
+			// The quoted JSON form contains the decoded text, so the text forms cover it.
 			esc, _ := json.Marshal(str)
 			for _, form := range []string{str, string(esc[1 : len(esc)-1])} {
 				if form != "" {
 					needles = append(needles, needle{s: form, token: utf8.RuneCountInString(form) < 4})
 				}
 			}
-		} else {
+		case json.Unmarshal([]byte(raw), &num) == nil, raw == "true", raw == "false":
 			needles = append(needles, needle{s: raw, token: true})
+		default:
+			needles = append(needles, needle{s: raw})
 		}
 	}
 	for _, f := range files {
+		content, free := f["content"], ""
 		for _, n := range needles {
-			if n.token && containsToken(f["content"], n.s) || !n.token && strings.Contains(f["content"], n.s) {
+			if !n.token {
+				if strings.Contains(content, n.s) {
+					return f["path"]
+				}
+				continue
+			}
+			if free == "" {
+				free = t.structuralFree(content)
+			}
+			if containsToken(free, n.s) {
 				return f["path"]
 			}
 		}
 	}
 	return ""
+}
+
+// structuralKeys are JSON keys whose values are ledger positions or derived metadata, never
+// field data.
+var structuralKeys = map[string]bool{"offset": true, "partition": true, "seq": true, "revision": true, "batch_revision": true, "digest": true}
+
+// timestampRe matches RFC 3339 timestamps.
+var timestampRe = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?`)
+
+// structuralFree returns content without structural values: the values of structuralKeys in
+// JSON or JSONL content, the recorded ledger positions and generated event ids wherever they
+// occur (also inside graph node ids and labels), and RFC 3339 timestamps. Each removal leaves
+// a space, so neighbouring text stays delimited.
+func (t *tokenizer) structuralFree(content string) string {
+	out := content
+	if v, ok := decodeJSON(content); ok {
+		out = encodeJSON(stripKeys(v))
+	} else if lines := strings.Split(content, "\n"); len(lines) > 1 {
+		parts := make([]string, 0, len(lines))
+		ok := true
+		for _, l := range lines {
+			if strings.TrimSpace(l) == "" {
+				continue
+			}
+			v, good := decodeJSON(l)
+			if !good {
+				ok = false
+				break
+			}
+			parts = append(parts, encodeJSON(stripKeys(v)))
+		}
+		if ok {
+			out = strings.Join(parts, "\n")
+		}
+	}
+	ids := make([]string, 0, len(t.structural))
+	for id := range t.structural {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return len(ids[i]) > len(ids[j]) })
+	for _, id := range ids {
+		out = strings.ReplaceAll(out, id, " ")
+	}
+	return timestampRe.ReplaceAllString(out, " ")
+}
+
+func decodeJSON(s string) (any, bool) {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil || dec.More() {
+		return nil, false
+	}
+	return v, true
+}
+
+func encodeJSON(v any) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func stripKeys(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if structuralKeys[k] {
+				delete(x, k)
+				continue
+			}
+			x[k] = stripKeys(val)
+		}
+	case []any:
+		for i := range x {
+			x[i] = stripKeys(x[i])
+		}
+	}
+	return v
 }
 
 // containsToken reports whether v occurs in s delimited by non-alphanumeric characters.
@@ -582,6 +720,10 @@ func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string,
 		LogicalID    string            `json:"logical_id"`
 		RuleID       string            `json:"rule_id"`
 		Signature    string            `json:"signature"`
+		// Case inputs besides the views (bundles from earlier builds have none).
+		UnknownAtCutoff json.RawMessage `json:"unknown_at_cutoff"`
+		Unresolved      json.RawMessage `json:"unresolved"`
+		Orphaned        json.RawMessage `json:"orphaned"`
 	}
 	if err := json.Unmarshal([]byte(v.Files["replay.json"]), &rp); err != nil {
 		return res, Invalid("replay.json missing or invalid")
@@ -590,7 +732,8 @@ func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string,
 	var out struct {
 		Findings []finding `json:"findings"`
 	}
-	if err := call(ctx, "reconcile", map[string]any{"rules": rp.Rules, "cutoff": rp.Cutoff, "entities": views, "completeness": rp.Completeness, "include_matched": true}, &out); err != nil {
+	inputs := map[string]json.RawMessage{"unknown_at_cutoff": rp.UnknownAtCutoff, "unresolved": rp.Unresolved, "orphaned": rp.Orphaned}
+	if err := call(ctx, "reconcile", reconcileRequest(rp.Rules, rp.Cutoff, views, rp.Completeness, inputs), &out); err != nil {
 		return res, err
 	}
 	for _, f := range out.Findings {

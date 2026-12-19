@@ -726,7 +726,9 @@ func (s *Service) ResolveGap(ctx context.Context, project, gapID, note string) (
 		return domain.Gap{}, err
 	}
 	if g.Reason == legacyRetentionGapReason && !g.Resolved && !s.freshCompleteReadAfter(ctx, project, g.SourceID, g.DetectedAt) {
-		return domain.Gap{}, Conflict("retention purged ledger events of this source: the gap can be resolved only after a fresh complete read of the source taken after %s", g.DetectedAt.UTC().Format(time.RFC3339))
+		return domain.Gap{}, Conflict("retention purged ledger events of this source: the gap can be resolved only after a fresh complete read of the source taken after %s "+
+			"(a snapshot or file read in full from its start; for a Debezium stream, a re-snapshot read from its first to its last record after that time without offset gaps; "+
+			"plain Kafka and RabbitMQ streams cannot re-read their history)", g.DetectedAt.UTC().Format(time.RFC3339))
 	}
 	err = s.Store.Update(ctx, storage.KGap, project, gapID, &g, func() error { g.Resolved, g.ResolvedBy = true, p.Subject; return nil })
 	if err == nil {
@@ -740,18 +742,70 @@ func (s *Service) ResolveGap(ctx context.Context, project, gapID, note string) (
 // back in the ledger after a fresh complete read.
 const legacyRetentionGapReason = "retention purged ledger events observed before the cutoff"
 
-// freshCompleteReadAfter reports whether the source's latest complete snapshot (read in full
-// from its start by one run) was taken after t.
+// freshCompleteReadAfter reports whether the source was read in full again after t: its
+// latest complete snapshot (read in full from its start by one run) was taken after t, or, for
+// a stream, a Debezium re-snapshot was read entirely after t (streamResnapshotAfter).
 func (s *Service) freshCompleteReadAfter(ctx context.Context, project, sourceID string, t time.Time) bool {
 	var sm snapshotMembers
-	if s.Store.Get(ctx, storage.KSnapshotMembers, project, sourceID, &sm) != nil {
+	if s.Store.Get(ctx, storage.KSnapshotMembers, project, sourceID, &sm) == nil {
+		var b domain.IngestBatch
+		if s.Store.Get(ctx, storage.KBatch, project, sm.BatchID, &b) == nil && b.CreatedAt.After(t) {
+			return true
+		}
+	}
+	return s.streamResnapshotAfter(ctx, project, sourceID, t)
+}
+
+// streamResnapshotAfter reports whether a streaming source read a complete Debezium snapshot
+// after t. A stream has no snapshot membership, and an ordinary stream read continues at its
+// checkpoint, so it never brings back entities whose events were purged; a Debezium snapshot
+// emits every current row again. The snapshot counts when every batch from the one in which
+// it was in progress first, up to the batch that read its last record ("snapshot-complete"
+// boundary), was created after t, none of them recorded an offset gap, an unknown or partial
+// read or a quarantined record, and the batch before the first one shows no snapshot in
+// progress (so the snapshot did not begin before t).
+func (s *Service) streamResnapshotAfter(ctx context.Context, project, sourceID string, t time.Time) bool {
+	var batches []domain.IngestBatch
+	if err := listAll(ctx, s.Store, storage.KBatch, project, map[string]any{"source_id": sourceID}, &batches); err != nil {
 		return false
 	}
-	var b domain.IngestBatch
-	if s.Store.Get(ctx, storage.KBatch, project, sm.BatchID, &b) != nil {
+	sort.SliceStable(batches, func(i, j int) bool {
+		if batches[i].Revision != batches[j].Revision {
+			return batches[i].Revision < batches[j].Revision
+		}
+		return batches[i].CreatedAt.Before(batches[j].CreatedAt)
+	})
+	boundary := func(b domain.IngestBatch, prefix string) bool {
+		for _, v := range b.Boundary {
+			if strings.HasPrefix(v, prefix) {
+				return true
+			}
+		}
 		return false
 	}
-	return b.CreatedAt.After(t)
+	clean := func(b domain.IngestBatch) bool {
+		switch b.Completeness {
+		case "gap", "unknown", "partial", "":
+			return false
+		}
+		return b.Quarantined == 0 && b.Revision > 0 && b.CreatedAt.After(t)
+	}
+	for i := len(batches) - 1; i >= 0; i-- {
+		if !boundary(batches[i], "snapshot-complete@") || !clean(batches[i]) {
+			continue
+		}
+		ok := true
+		for j := i - 1; j >= 0 && boundary(batches[j], "snapshot-in-progress@"); j-- {
+			if !clean(batches[j]) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) ListCheckpoints(ctx context.Context, project, sourceID string) ([]domain.Checkpoint, error) {
@@ -826,6 +880,12 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 		return 0, err
 	}
 	batch := domain.IngestBatch{ID: domain.NewID("bat"), SourceID: src.ID, Method: "push", CreatedAt: s.Now(), Completeness: "unknown"}
+	// Push batches take their revision from the same monotonic per-source counter as pulls,
+	// before anything is appended, so a counter failure ingests nothing.
+	if batch.Revision, err = s.nextBatchRevision(ctx, project, src.ID); err != nil {
+		release()
+		return 0, err
+	}
 	digests := []string{}
 	if err := s.ingestPage(ctx, project, src, salt, &batch, sources.Page{Records: recs}, &digests, nil); err != nil {
 		release()

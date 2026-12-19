@@ -297,12 +297,14 @@ func (s *Service) writeEvents(ctx context.Context, project string, srcs []string
 	defer f.Close()
 	w := bufio.NewWriterSize(f, 1<<20)
 	n := 0
+	per := map[string]int{}
 	err = s.eachEvent(ctx, project, srcs, func(e domain.LedgerEvent) error {
 		w.Write(e.Event)
 		w.WriteByte('\n')
 		n++
+		per[e.Source]++
 		if n > s.Cfg.MaxEvents {
-			return errf(CodeResourceLimit, 413, "event budget %d exceeded", s.Cfg.MaxEvents)
+			return budgetError(s.Cfg.MaxEvents, per)
 		}
 		return nil
 	})
@@ -313,6 +315,25 @@ func (s *Service) writeEvents(ctx context.Context, project string, srcs []string
 		absent = []snapshotAbsentKey{}
 	}
 	return n, absent, w.Flush()
+}
+
+// budgetError explains an exceeded event budget: the ledger of the run's sources, superseded
+// history included, holds more events than one run may stream to the engine. SQL snapshot
+// sources add one event per row per read (each read is a new set of observations), and
+// retention removes superseded reads only after the project's sanitized_days.
+func budgetError(limit int, per map[string]int) error {
+	names := make([]string, 0, len(per))
+	for k := range per {
+		names = append(names, k)
+	}
+	sort.Slice(names, func(i, j int) bool { return per[names[i]] > per[names[j]] || per[names[i]] == per[names[j]] && names[i] < names[j] })
+	parts := make([]string, 0, len(names))
+	for _, k := range names {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, per[k]))
+	}
+	return errf(CodeResourceLimit, 413, "event budget %d exceeded: the ledger of this rule set's sources holds more events, superseded history included (counted before stopping: %s). "+
+		"Each SQL snapshot read adds one event per row and retention removes superseded reads only after the project's sanitized_days: "+
+		"read large SQL sources less often, or lower sanitized_days; nothing was concluded from a partial ledger", limit, strings.Join(parts, ", "))
 }
 
 func crosswalkForEngine(rev domain.CrosswalkRevision) []map[string]any {

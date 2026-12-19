@@ -180,7 +180,20 @@ pub struct PipelineOut {
     pub event_count: usize,
     pub views: Option<Vec<EntityView>>,
     pub events: Option<Vec<CanonicalEvent>>,
+    /// With `include_views`: the inputs besides the views that decide a result whose
+    /// records are unresolved, orphaned or unknown at the cutoff, so a later `reconcile` of
+    /// these views (verify-current-state, bundle replay) reaches the same category. With a
+    /// focus, `unknown_at_cutoff` keeps only the focused entities, their parents and children.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub case_inputs: Option<CaseInputs>,
     pub digest: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CaseInputs {
+    pub unresolved: BTreeMap<String, BTreeSet<String>>,
+    pub orphaned: BTreeMap<String, BTreeSet<String>>,
+    pub unknown_at_cutoff: BTreeMap<String, UnknownAtCutoff>,
 }
 
 fn load_events(r: &PipelineReq) -> Result<Vec<CanonicalEvent>, String> {
@@ -394,6 +407,7 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
             sources,
         })
         .collect();
+    let mut case_inputs = r.include_views.then(|| CaseInputs { unresolved: unresolved_sources.clone(), orphaned: orphaned.clone(), unknown_at_cutoff: unknown_at_cutoff.clone() });
     let rec = reconcile(&ReconcileInput {
         rules: r.rules.clone(),
         cutoff: r.cutoff.clone(),
@@ -408,6 +422,12 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     let digest = sha256_ref(&(matching.iter().map(|m| &m.digest).collect::<Vec<_>>(), &rec.digest));
     let entity_count = views.len();
     let (views, mapped_events) = if r.focus.is_empty() { (views, mapped_events) } else { focus_filter(&r.focus, views, mapped_events, &parents) };
+    if let Some(ci) = case_inputs.as_mut()
+        && !r.focus.is_empty()
+    {
+        let kept: BTreeSet<&str> = r.focus.iter().map(String::as_str).chain(views.iter().map(|v| v.logical_id.as_str())).collect();
+        ci.unknown_at_cutoff.retain(|lid, u| kept.contains(lid.as_str()) || u.parent.as_deref().is_some_and(|p| kept.contains(p)));
+    }
     let mut out = PipelineOut {
         matching,
         parents,
@@ -415,6 +435,7 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         event_count: events.iter().filter(|(_, ph)| *ph == Phase::AtCutoff).count(),
         views: r.include_views.then_some(views),
         events: r.include_events.then_some(mapped_events),
+        case_inputs,
         digest,
         reconcile: rec,
     };

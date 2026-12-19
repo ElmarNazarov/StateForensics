@@ -23,6 +23,22 @@ type caseContext struct {
 	Incomplete   []string
 	Completeness map[string]any
 	Siblings     []json.RawMessage
+	// CaseInputs are the pipeline's inputs to reconcile besides the views (unknown_at_cutoff,
+	// unresolved, orphaned). A later reconcile of Views must pass them (caseInputs) to reach
+	// the pipeline's category.
+	CaseInputs map[string]json.RawMessage
+}
+
+// reconcileRequest is the engine's reconcile request for views at a cutoff, with the case
+// inputs besides the views (absent keys keep the engine defaults).
+func reconcileRequest(rules any, cutoff string, views []json.RawMessage, completeness any, inputs map[string]json.RawMessage) map[string]any {
+	req := map[string]any{"rules": rules, "cutoff": cutoff, "entities": views, "completeness": completeness, "include_matched": true}
+	for _, k := range []string{"unknown_at_cutoff", "unresolved", "orphaned"} {
+		if v := inputs[k]; len(v) > 0 && string(v) != "null" {
+			req[k] = v
+		}
+	}
+	return req
 }
 
 // loadCase rebuilds the focused case from the ledger with the same rules/cutoff as the run.
@@ -71,8 +87,9 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 	var out struct {
 		Views     []json.RawMessage `json:"views"`
 		Events    []json.RawMessage `json:"events"`
-		Parents   map[string]string `json:"parents"`
-		Reconcile struct {
+		Parents    map[string]string          `json:"parents"`
+		CaseInputs map[string]json.RawMessage `json:"case_inputs"`
+		Reconcile  struct {
 			Summary struct {
 				Incomplete []string `json:"incomplete_sources"`
 			} `json:"summary"`
@@ -96,7 +113,7 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 		sibs = append(sibs, x.Finding)
 	}
 	return &caseContext{Finding: f, Rec: rec, Doc: doc, Events: out.Events, Views: out.Views, Parents: out.Parents, Gaps: gm, Incomplete: out.Reconcile.Summary.Incomplete,
-		Completeness: completeness, Siblings: sibs}, nil
+		Completeness: completeness, Siblings: sibs, CaseInputs: out.CaseInputs}, nil
 }
 
 type InvestigateRequest struct {

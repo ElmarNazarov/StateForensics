@@ -399,3 +399,31 @@ fn snapshot_absence_applies_only_from_the_snapshot_on() {
     assert_eq!(out["ok"]["event_count"], 1, "{out}");
     assert_eq!(out["ok"]["entity_count"], 1);
 }
+
+/// with `include_views`, the pipeline returns the case inputs besides the
+/// views (unknown_at_cutoff, unresolved, orphaned). A later `reconcile` of the focused views
+/// with them reaches the pipeline's category; without them a record observed only after the
+/// cutoff looks absent and the result could be a false "expected record missing".
+#[test]
+fn case_inputs_let_reconcile_reproduce_the_pipeline_category() {
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete"}});
+    let req = |extra: Value| {
+        let mut v = json!({"op": "pipeline", "rules": s1_eq_rules(), "events": s1_events("2026-12-20T09:00:00Z"), "cutoff": "2026-12-20T00:10:00Z",
+            "completeness": complete, "include_views": true, "focus": ["order_line:10482|1"]});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    let (out, c) = call(req(json!({})));
+    assert_eq!(c, 0, "{out}");
+    assert_eq!(out["ok"]["reconcile"]["findings"][0]["category"], "SOURCE_GAP");
+    let ci = &out["ok"]["case_inputs"];
+    assert_eq!(ci["unknown_at_cutoff"]["order_line:10482|1"]["sources"], json!(["warehouse"]), "{ci}");
+    let views = out["ok"]["views"].clone();
+    let (rec, c) = call(json!({"op": "reconcile", "rules": s1_eq_rules(), "cutoff": "2026-12-20T00:10:00Z", "entities": views, "completeness": complete,
+        "unknown_at_cutoff": ci["unknown_at_cutoff"], "unresolved": ci["unresolved"], "orphaned": ci["orphaned"]}));
+    assert_eq!(c, 0, "{rec}");
+    assert_eq!(rec["ok"]["findings"][0]["category"], "SOURCE_GAP", "{rec}");
+    // Without include_views (batch reconciliation) the case inputs are not returned.
+    let (out, _) = call(req(json!({"include_views": false})));
+    assert!(out["ok"].get("case_inputs").is_none(), "{out}");
+}

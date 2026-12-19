@@ -143,7 +143,13 @@ deleted at an unknown time, and results that depend on it are `SOURCE_GAP`.
 
 Gaps opened by retention in an earlier build ("retention purged ledger events") can be
 resolved only after a fresh complete read of the source taken after the gap; `ResolveGap`
-returns `CONFLICT` otherwise. Current retention opens no gaps; see
+returns `CONFLICT` otherwise. For a file or SQL source that is a snapshot read in full from
+its start. A stream continues at its checkpoint and never re-reads purged entities, so for
+a Debezium source it is a re-snapshot read entirely after the gap: every batch from the one
+in which the snapshot was in progress first up to the one that read its `last` record was
+created after the gap, and none recorded an offset gap, a quarantined record or an
+unfinished read. Plain Kafka and RabbitMQ streams cannot re-read their history, so such a
+gap on them stays open. Current retention opens no gaps; see
 [operations](operations.md#retention).
 
 ## SQL snapshots
@@ -153,7 +159,11 @@ tables from the start. Records of one read share the partition `snapshot:<read i
 without `eventId.field`, get the event id `snap:<read id>:<n>`. Each read is therefore a new
 set of observations: a changed row is a new observation, not a ledger conflict, and the
 newest read wins. The ledger grows by one event per row per read (including the re-reads
-done by `verify-current-state`) until retention prunes superseded rows. The checkpoint key
+done by `verify-current-state`) until retention prunes superseded rows, which happens only
+for reads older than the project's `sanitized_days`. Reconciliation streams the whole
+ledger of the rule set's sources, superseded reads included; above 5,000,000 events it
+fails with `RESOURCE_LIMIT` and names the sources by event count. Read large tables less
+often, or lower `sanitized_days`. The checkpoint key
 is `snapshot`. Between reads, a SQL source counts as complete as of its last successful
 read; a failed read makes it `unknown`.
 
@@ -183,8 +193,8 @@ that an earlier build left in `FAILED` or `GAP_DETECTED`. The next good read cle
 error. There is no backoff: a stream that keeps failing is re-polled every interval. A
 snapshot or file source whose read fails is `FAILED` until it is read again.
 
-Every ingest batch carries `revision`, from a monotonic per-source counter
-(`batch_revision` on the source). The source also records `history_purged_until` once
+Every ingest batch, pull or webhook push, carries `revision`, from a monotonic per-source
+counter (`batch_revision` on the source). The source also records `history_purged_until` once
 retention has pruned its history.
 
 ## Webhooks
