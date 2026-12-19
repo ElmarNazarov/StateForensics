@@ -97,7 +97,7 @@ const (
 // source becomes STOPPED). STOPPED is final for reading until streaming is started again.
 var SourceTransitions = map[string][]string{
 	SrcCreated:      {SrcValidating, SrcSnapshotting, SrcStreaming, SrcPaused, SrcStopping, SrcStopped, SrcFailed},
-	SrcValidating:   {SrcCreated, SrcStreaming, SrcGapDetected, SrcQuarantined, SrcPaused, SrcFailed, SrcStopping, SrcStopped},
+	SrcValidating:   {SrcCreated, SrcSnapshotting, SrcStreaming, SrcGapDetected, SrcQuarantined, SrcPaused, SrcFailed, SrcStopping, SrcStopped},
 	SrcSnapshotting: {SrcCreated, SrcStreaming, SrcGapDetected, SrcQuarantined, SrcFailed, SrcPaused, SrcStopping, SrcStopped},
 	SrcStreaming:    {SrcValidating, SrcSnapshotting, SrcStreaming, SrcPaused, SrcStopping, SrcStopped, SrcFailed},
 	SrcPaused:       {SrcValidating, SrcStreaming, SrcStopping, SrcStopped},
@@ -108,10 +108,14 @@ var SourceTransitions = map[string][]string{
 	SrcFailed:       {SrcValidating, SrcSnapshotting, SrcCreated, SrcStreaming, SrcPaused, SrcStopping, SrcStopped, SrcFailed},
 }
 
-// CanTransitionSource reports whether the lifecycle table allows from → to.
+// CanTransitionSource reports whether the lifecycle table allows from → to (staying in the
+// same state is always allowed).
 func CanTransitionSource(from, to string) bool {
 	if from == "" {
 		from = SrcCreated
+	}
+	if from == to {
+		return true
 	}
 	for _, s := range SourceTransitions[from] {
 		if s == to {
@@ -217,14 +221,14 @@ type Source struct {
 	// the deployment allows self-approval.
 	CreatedBy string `json:"created_by,omitempty"`
 	// SpecRevision counts approved spec revisions (0 = the registered spec).
-	SpecRevision int    `json:"spec_revision,omitempty"`
-	SpecHash     string `json:"spec_hash"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	LastError      string     `json:"last_error,omitempty"`
-	Watermark      string     `json:"watermark,omitempty"`
-	Completeness   string     `json:"completeness"`
-	Revoked        bool       `json:"revoked"`
+	SpecRevision int       `json:"spec_revision,omitempty"`
+	SpecHash     string    `json:"spec_hash"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	LastError    string    `json:"last_error,omitempty"`
+	Watermark    string    `json:"watermark,omitempty"`
+	Completeness string    `json:"completeness"`
+	Revoked      bool      `json:"revoked"`
 	// BatchRevision is the revision of the source's latest ingest batch (a monotonic counter).
 	BatchRevision int `json:"batch_revision,omitempty"`
 	// HistoryPurgedUntil is set when retention removed superseded ledger events: the state of
@@ -266,8 +270,8 @@ type QuarantineRecord struct {
 	Field     string          `json:"field,omitempty"`
 	Detail    json.RawMessage `json:"detail,omitempty"`
 	RawDigest string          `json:"raw_digest"`
-	// RawRef is the digest of the raw record in the restricted CAS buffer (kept only when the
-	// project's raw_days permits it, bounded in size, expiring with ExpiresAt). Reading it
+	// RawRef is the artifact id of the raw input in the restricted CAS buffer (kept only when
+	// the project's raw_days is above 0, at most 64 KiB, expiring with ExpiresAt). Reading it
 	// needs the raw-read permission.
 	RawRef        string    `json:"raw_ref,omitempty"`
 	RawKind       string    `json:"raw_kind,omitempty"` // record (re-normalizable) | row (connector reject, inspection only)

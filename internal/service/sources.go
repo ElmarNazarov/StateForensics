@@ -113,7 +113,8 @@ func credentialQueryParam(location string) string {
 }
 
 func (s *Service) CreateSource(ctx context.Context, project string, spec domain.SourceSpec) (domain.Source, error) {
-	if _, err := s.authorize(ctx, project, auth.SourceWrite); err != nil {
+	p, err := s.authorize(ctx, project, auth.SourceWrite)
+	if err != nil {
 		return domain.Source{}, err
 	}
 	spec.Project = project
@@ -128,7 +129,7 @@ func (s *Service) CreateSource(ctx context.Context, project string, spec domain.
 		}
 	}
 	src := domain.Source{ID: domain.NewID("src"), ProjectID: project, Spec: spec, State: domain.SrcCreated, Capabilities: sources.SupportedAdapters[spec.Adapter],
-		AdapterVersion: spec.Adapter, SpecHash: hashJSON(spec), CreatedAt: s.Now(), UpdatedAt: s.Now(), Completeness: "unknown"}
+		AdapterVersion: spec.Adapter, SpecHash: hashJSON(spec), CreatedAt: s.Now(), UpdatedAt: s.Now(), Completeness: "unknown", CreatedBy: p.Subject}
 	if err := s.Store.Create(ctx, storage.KSource, project, src.ID, src); err != nil {
 		return domain.Source{}, err
 	}
@@ -166,22 +167,36 @@ func (s *Service) sourceByName(ctx context.Context, project, name string) (domai
 	return domain.Source{}, storage.ErrNotFound
 }
 
-// ApproveSource records the source owner's approval of the declared read scopes.
+// ApproveSource records the source owner's approval of the declared read scopes. Approval is
+// four-eyes: the member who registered the source cannot approve it, unless the deployment
+// allows self-approval (local personal mode), which is audited as self-approved. The
+// approved spec's schema version becomes the source's first approved schema version.
 func (s *Service) ApproveSource(ctx context.Context, project, id string) (domain.Source, error) {
 	p, err := s.authorize(ctx, project, auth.SourceApprove)
 	if err != nil {
 		return domain.Source{}, err
 	}
 	var src domain.Source
+	self := false
 	err = s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
 		if src.Revoked {
 			return Denied("source is revoked")
+		}
+		self = false
+		if src.CreatedBy != "" && src.CreatedBy == p.Subject {
+			if !s.Cfg.AllowSelfApproval {
+				return Denied("source approval must come from a member other than its registrant")
+			}
+			self = true
 		}
 		src.Approved, src.ApprovedBy, src.UpdatedAt = true, p.Subject, s.Now()
 		return nil
 	})
 	if err == nil {
-		s.audit(ctx, project, "source.approve", id, map[string]string{"spec_hash": src.SpecHash})
+		if err = s.recordSchemaVersion(ctx, project, src, src.Spec, src.SpecRevision, src.CreatedBy, p.Subject); err != nil {
+			return src, err
+		}
+		s.audit(ctx, project, "source.approve", id, map[string]any{"spec_hash": src.SpecHash, "self_approved": self})
 	}
 	return src, err
 }
@@ -191,12 +206,15 @@ func (s *Service) RevokeSource(ctx context.Context, project, id string) (domain.
 		return domain.Source{}, err
 	}
 	var src domain.Source
+	from := ""
 	err := s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
+		from = src.State
 		src.Revoked, src.Approved, src.State, src.UpdatedAt = true, false, domain.SrcStopped, s.Now()
 		return nil
 	})
 	if err == nil {
 		s.audit(ctx, project, "source.revoke", id, nil)
+		s.auditSourceState(ctx, project, id, from, domain.SrcStopped, map[string]any{"reason": "revoked"})
 	}
 	return src, err
 }
@@ -210,15 +228,25 @@ func (s *Service) SetSourceState(ctx context.Context, project, id, state string)
 		return domain.Source{}, Invalid("state must be PAUSED, STOPPED or STREAMING")
 	}
 	var src domain.Source
+	from, to := "", state
 	err := s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
 		if state == domain.SrcStreaming && (!src.Approved || src.Revoked) {
 			return &Error{Code: CodeApprovalRequired, Status: 403, Message: "source owner approval required"}
 		}
-		src.State, src.UpdatedAt = state, s.Now()
+		from, to = src.State, state
+		// A stop requested while a snapshot is read ends the read first (STOPPING); the
+		// ingest run moves the source to STOPPED after the page in progress.
+		if state == domain.SrcStopped && from == domain.SrcSnapshotting {
+			to = domain.SrcStopping
+		}
+		if !domain.CanTransitionSource(from, to) {
+			return Conflict("source lifecycle: %s -> %s is not allowed", from, to)
+		}
+		src.State, src.UpdatedAt = to, s.Now()
 		return nil
 	})
 	if err == nil {
-		s.audit(ctx, project, "source.state", id, map[string]string{"state": state})
+		s.auditSourceState(ctx, project, id, from, to, map[string]any{"requested": state})
 	}
 	return src, err
 }
@@ -244,27 +272,20 @@ func (s *Service) ValidateSource(ctx context.Context, project, id string) (sourc
 		return sources.Discovery{Capabilities: src.Capabilities, EntityTypes: ets, Fields: []string{}, PIIPreview: map[string]string{},
 			Warnings: []string{"static checks only: connectivity and field discovery read the source and run after source-owner approval"}}, nil
 	}
+	prev := s.beginValidation(ctx, project, id)
 	c, err := sources.Open(src.Spec, s.sourceEnv(project))
 	var d sources.Discovery
 	if err == nil {
 		d, err = c.Discover(ctx)
 		c.Close()
 	}
-	_ = s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
-		src.UpdatedAt = s.Now()
-		if err != nil {
-			src.State, src.LastError = domain.SrcFailed, err.Error()
-		} else {
-			src.LastError = ""
-			if src.State == domain.SrcFailed {
-				src.State = domain.SrcCreated
-			}
-		}
-		return nil
-	})
+	s.endValidation(context.WithoutCancel(ctx), project, id, prev, err)
 	s.audit(ctx, project, "source.validate", id, map[string]any{"ok": err == nil})
 	if err != nil {
 		return d, Invalid("validation failed: %v", err)
+	}
+	if err := s.saveSourceProfile(ctx, project, src, d); err != nil {
+		return d, err
 	}
 	// Undeclared discovered fields are listed as warnings: they would be quarantined.
 	declared := map[string]bool{}
@@ -365,7 +386,7 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	if !src.Approved || src.Revoked {
 		return IngestResult{}, &Error{Code: CodeApprovalRequired, Status: 403, Message: "source owner approval required before reading"}
 	}
-	if src.State == domain.SrcPaused || src.State == domain.SrcStopped {
+	if src.State == domain.SrcPaused || src.State == domain.SrcStopped || src.State == domain.SrcStopping {
 		return IngestResult{}, Conflict("source is %s", src.State)
 	}
 	salt, err := s.projectSalt(ctx, project)
@@ -409,6 +430,12 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	digests := []string{}
 	// Entity keys seen by this run, for snapshot absence (a full complete snapshot read).
 	seen := map[string]bool{}
+	var dd *snapshotDedup
+	if isSQLSnapshot(src.Spec) {
+		if dd, err = s.newSnapshotDedup(ctx, project, src); err != nil {
+			return res, err
+		}
+	}
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return res, err
@@ -429,7 +456,7 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 		for k, v := range pg.Boundary {
 			batch.Boundary[k] = v
 		}
-		if err := s.ingestPage(ctx, project, src, salt, &batch, pg, &digests, seen); err != nil {
+		if err := s.ingestPage(ctx, project, src, salt, &batch, pg, &digests, seen, dd); err != nil {
 			return res, err
 		}
 		for _, g := range pg.Gaps {
@@ -458,6 +485,9 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 			reachedDone = true
 			break
 		}
+		if s.stopRequested(ctx, project, id) {
+			break
+		}
 	}
 	// Stopped at max_pages before the connector reported the end: the unread remainder
 	// (later pages, stream backlog) must not count as absent.
@@ -479,6 +509,11 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	sort.Strings(digests)
 	batch.InputDigest = hashJSON(digests)
 	batch.Completeness = completeness
+	if dd != nil {
+		if err := s.finishSnapshotDedup(ctx, project, dd, &batch, fresh && reachedDone && completeness == "snapshot-boundary"); err != nil {
+			return res, err
+		}
+	}
 	if batch.Revision, err = s.nextBatchRevision(ctx, project, id); err != nil {
 		return res, err
 	}
@@ -502,12 +537,15 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	switch {
 	case streaming:
 		state = domain.SrcStreaming
+	case batch.Quarantined > 0:
+		state = domain.SrcQuarantined
 	case len(res.Gaps) > 0:
 		state = domain.SrcGapDetected
 	}
 	s.markSource(ctx, project, id, state, "", completeness, watermark)
 	res.Batch, res.Completeness = batch, completeness
-	s.audit(ctx, project, "source.ingest", id, map[string]any{"batch": batch.ID, "accepted": batch.Accepted, "quarantined": batch.Quarantined, "conflicts": batch.Conflicts, "gaps": len(res.Gaps)})
+	s.audit(ctx, project, "source.ingest", id, map[string]any{"batch": batch.ID, "accepted": batch.Accepted, "quarantined": batch.Quarantined, "conflicts": batch.Conflicts, "gaps": len(res.Gaps),
+		"unchanged": batch.Unchanged, "deleted": batch.Deleted})
 	return res, nil
 }
 
@@ -549,10 +587,17 @@ func (s *Service) nextBatchRevision(ctx context.Context, project, id string) (in
 // streaming source that stays STREAMING) sets completeness to unknown; a finished read
 // records its completeness and the connector-reported watermark (the time of the read when
 // the connector reports none).
+//
+// The state change follows the lifecycle table (nextSourceState): a stop requested during the
+// read turns the end of the read into STOPPED, and a source paused or stopped meanwhile keeps
+// that state.
 func (s *Service) markSource(ctx context.Context, project, id, state, lastErr, completeness, watermark string) {
 	var src domain.Source
+	from, to := "", state
 	_ = s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
-		src.State, src.LastError, src.UpdatedAt = state, lastErr, s.Now()
+		from = src.State
+		to, _ = nextSourceState(from, state)
+		src.State, src.LastError, src.UpdatedAt = to, lastErr, s.Now()
 		switch {
 		case state == domain.SrcFailed || lastErr != "":
 			src.Completeness = "unknown"
@@ -565,6 +610,7 @@ func (s *Service) markSource(ctx context.Context, project, id, state, lastErr, c
 		}
 		return nil
 	})
+	s.auditSourceState(ctx, project, id, from, to, nil)
 }
 
 // quarantineGap is the open gap that keeps a source with quarantined records from counting
@@ -604,7 +650,11 @@ func entityKey(entityType string, sourceKey *string, sourceKeyRef string) string
 	return entityType + "\x1f" + k
 }
 
-func (s *Service) ingestPage(ctx context.Context, project string, src domain.Source, salt string, batch *domain.IngestBatch, pg sources.Page, digests *[]string, seen map[string]bool) error {
+// ingestPage normalizes one page and appends its events. Records are normalized with the
+// approved schema version they carry (records of an unknown version are quarantined, SF-FR-10);
+// quarantined input is kept in the restricted raw buffer when the project retains raw data;
+// dd (SQL snapshots only, else nil) skips rows unchanged against the ledger.
+func (s *Service) ingestPage(ctx context.Context, project string, src domain.Source, salt string, batch *domain.IngestBatch, pg sources.Page, digests *[]string, seen map[string]bool, dd *snapshotDedup) error {
 	now := s.Now()
 	project_ := project
 	var pr domain.Project
@@ -613,35 +663,43 @@ func (s *Service) ingestPage(ctx context.Context, project string, src domain.Sou
 	if rawTTL == 0 {
 		rawTTL = 7 * 24 * time.Hour
 	}
+	versions := s.schemaVersions(ctx, project, src)
 	for _, r := range pg.Rejects {
-		q := domain.QuarantineRecord{ID: domain.NewID("qr"), SourceID: src.ID, BatchID: batch.ID, Index: r.Index, Reason: r.Reason, RawDigest: r.RawDigest, CreatedAt: now, ExpiresAt: now.Add(rawTTL)}
+		q := domain.QuarantineRecord{ID: domain.NewID("qr"), SourceID: src.ID, BatchID: batch.ID, Index: r.Index, Reason: r.Reason, RawDigest: r.RawDigest, CreatedAt: now, ExpiresAt: now.Add(rawTTL),
+			Partition: r.Partition, Offset: r.Offset}
+		q.RawRef, q.RawKind = s.keepQuarantineRaw(ctx, project, pr, r.Raw, "row", rawTTL)
 		if err := s.Store.Create(ctx, storage.KQuarantine, project_, q.ID, q); err != nil {
 			return err
 		}
 		batch.Quarantined++
 		batch.Count++
 	}
+	// Records are grouped by entity type and schema version, each group normalized with the
+	// approved version it carries.
 	byType := map[string][]sources.RawRecord{}
 	order := []string{}
 	for _, r := range pg.Records {
-		if _, ok := byType[r.EntityType]; !ok {
-			order = append(order, r.EntityType)
+		gk := r.EntityType + "\x1f" + r.SchemaVersion
+		if _, ok := byType[gk]; !ok {
+			order = append(order, gk)
 		}
-		byType[r.EntityType] = append(byType[r.EntityType], r)
+		byType[gk] = append(byType[gk], r)
 	}
-	for _, et := range order {
-		recs := byType[et]
+	for _, gk := range order {
+		recs := byType[gk]
+		et, version, _ := strings.Cut(gk, "\x1f")
 		batch.Count += len(recs)
 		if _, ok := src.Spec.Keys[et]; !ok {
 			for i := range recs {
 				q := domain.QuarantineRecord{ID: domain.NewID("qr"), SourceID: src.ID, BatchID: batch.ID, Index: i, Reason: "unknown_entity_type", Field: et, RawDigest: hashJSON(recs[i]), CreatedAt: now, ExpiresAt: now.Add(rawTTL)}
+				s.describeQuarantined(ctx, project, pr, &q, recs[i], rawTTL)
 				_ = s.Store.Create(ctx, storage.KQuarantine, project_, q.ID, q)
 				batch.Quarantined++
 			}
 			continue
 		}
 		var out normalizeOut
-		if err := s.Engine.Call(ctx, "normalize", map[string]any{"schema": recordSchema(src.Spec, et), "records": recs, "salt": salt}, &out); err != nil {
+		if err := s.Engine.Call(ctx, "normalize", map[string]any{"schema": schemaForVersion(src.Spec, versions, et, version), "records": recs, "salt": salt}, &out); err != nil {
 			return err
 		}
 		*digests = append(*digests, out.InputDigest)
@@ -660,6 +718,9 @@ func (s *Service) ingestPage(ctx context.Context, project string, src domain.Sou
 			if qq.Field != nil {
 				rec.Field = *qq.Field
 			}
+			if idx >= 0 && idx < len(recs) {
+				s.describeQuarantined(ctx, project, pr, &rec, recs[idx], rawTTL)
+			}
 			if err := s.Store.Create(ctx, storage.KQuarantine, project_, rec.ID, rec); err != nil {
 				return err
 			}
@@ -676,6 +737,16 @@ func (s *Service) ingestPage(ctx context.Context, project string, src domain.Sou
 			}
 			if seen != nil {
 				seen[entityKey(h.EntityType, h.SourceKey, h.SourceKeyRef)] = true
+			}
+			if dd != nil {
+				add, err := dd.observe(raw, src.Spec.EventID.Field != "")
+				if err != nil {
+					return err
+				}
+				if !add {
+					batch.Unchanged++
+					continue
+				}
 			}
 			le := domain.LedgerEvent{Source: h.Source, Partition: h.Partition, EventID: h.EventID, ContentDigest: out.ContentDigests[i], Digest: h.Digest,
 				EntityType: h.EntityType, ObservedTime: h.ObservedTime, BatchID: batch.ID, Event: raw}
@@ -734,6 +805,7 @@ func (s *Service) ResolveGap(ctx context.Context, project, gapID, note string) (
 	err = s.Store.Update(ctx, storage.KGap, project, gapID, &g, func() error { g.Resolved, g.ResolvedBy = true, p.Subject; return nil })
 	if err == nil {
 		s.audit(ctx, project, "gap.resolve", gapID, map[string]string{"note": note})
+		s.refreshSourceState(ctx, project, g.SourceID)
 	}
 	return g, err
 }
@@ -888,7 +960,7 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 		return 0, err
 	}
 	digests := []string{}
-	if err := s.ingestPage(ctx, project, src, salt, &batch, sources.Page{Records: recs}, &digests, nil); err != nil {
+	if err := s.ingestPage(ctx, project, src, salt, &batch, sources.Page{Records: recs}, &digests, nil, nil); err != nil {
 		release()
 		return 0, err
 	}
