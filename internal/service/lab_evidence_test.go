@@ -295,3 +295,58 @@ func TestCauseInjectionExperimentEndToEnd(t *testing.T) {
 		t.Fatalf("hypothesis after a reproduced experiment: %v", h)
 	}
 }
+
+// SF-T-28, SF-NFR-06: zero false LAB_VERIFIED where a guard fails. A catalog that mis-declares
+// the naive redelivery adapter as keyed gets it selected; the lab run adds the quantity on top
+// of the existing reservation and the repeat adds it again, so the rehearsal is FAILED.
+func TestRehearsalOfUnsafeAdapterFails(t *testing.T) {
+	root := t.TempDir()
+	for _, f := range []string{"erp_order_lines.csv", "wms_reservations.jsonl"} {
+		b, err := os.ReadFile("testdata/s1/" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, root, f, string(b))
+	}
+	raw, err := os.ReadFile("testdata/s1/rules.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	cat := doc["catalog"].(map[string]any)
+	var keep []any
+	for _, a := range cat["actions"].([]any) {
+		def := a.(map[string]any)
+		if def["adapter"] == "warehouse.naive-redelivery@1" {
+			def["idempotency"] = "keyed" // mis-declared: the adapter does not deduplicate
+			def["lab_profile"] = "compose-demo@1"
+			keep = append(keep, def)
+		}
+	}
+	cat["actions"] = keep
+	b, _ := json.Marshal(doc)
+	put(t, root, "rules.json", string(b))
+	c := setupS1PlanWith(t, root, erpSpec(), wmsSpec())
+	if c.plan.Selected == "" {
+		t.Fatalf("the mis-declared adapter was not selected: %s", c.plan.Rejected)
+	}
+	m(c.svc.ApprovePlan(c.bob, c.prj, c.plan.ID, service.ApprovalRequest{Decision: "approve"}))
+	job := m(c.svc.StartRehearsal(c.alice, c.prj, service.RehearseRequest{PlanID: c.plan.ID}, ""))
+	if job.State != domain.JobSucceeded {
+		t.Fatalf("rehearsal: %s %s", job.State, job.Error)
+	}
+	tr := labTrialOf(t, c)
+	if tr.Verdict != domain.VerdictFailed {
+		t.Fatalf("unsafe adapter verdict = %s: %s", tr.Verdict, tr.Checks)
+	}
+	checks := checksOf(t, tr.Checks)
+	if checks["target_invariants_pass"].Passed || checks["idempotent_repeat"].Passed {
+		t.Fatalf("guards did not catch the unsafe adapter: %s", tr.Checks)
+	}
+	if p := m(c.svc.GetPlan(c.alice, c.prj, c.plan.ID)); p.Verdict == domain.VerdictLabVerified {
+		t.Fatal("plan marked LAB_VERIFIED")
+	}
+}
