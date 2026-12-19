@@ -33,6 +33,9 @@ type Server struct {
 	WebDir string
 	// MaxBody caps JSON request bodies (server-enforced hard limit).
 	MaxBody int64
+	// SecureCookies marks the browser session cookie Secure (and __Host- prefixed): set when
+	// the API serves TLS itself or behind a TLS-terminating proxy.
+	SecureCookies bool
 
 	reqs    *prometheus.CounterVec
 	latency *prometheus.HistogramVec
@@ -147,23 +150,9 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 
 func (s *Server) authn(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := r.Header.Get("Authorization")
-		tok, ok := strings.CutPrefix(h, "Bearer ")
-		if !ok || tok == "" {
-			s.fail(w, r, auth.ErrUnauthenticated)
-			return
-		}
-		var p *auth.Principal
-		var err error
-		if strings.HasPrefix(tok, "sf_") {
-			p, err = auth.Authenticate(r.Context(), s.Svc.Store, tok)
-		} else if s.OIDC != nil {
-			p, err = s.OIDC.Verify(r.Context(), tok)
-		} else {
-			err = auth.ErrUnauthenticated
-		}
+		p, err := s.principal(r)
 		if err != nil {
-			s.fail(w, r, auth.ErrUnauthenticated)
+			s.fail(w, r, err)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(auth.With(r.Context(), p)))
@@ -219,6 +208,11 @@ func (s *Server) routes(r chi.Router) {
 	r.Get("/capabilities", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Svc.Capabilities(r.Context())) })
 	r.Get("/whoami", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, auth.From(r.Context())) })
 	r.Post("/tokens", s.issueToken)
+	r.Get("/tokens", s.listTokens)
+	r.Post("/tokens/{token}/revoke", s.revokeToken)
+	r.Post("/sessions", s.createSession)
+	r.Get("/sessions/current", s.currentSession)
+	r.Delete("/sessions/current", s.endSession)
 	r.Get("/jobs/{job}", s.getJob)
 	r.Post("/jobs/{job}/cancel", s.cancelJob)
 	r.Get("/jobs/{job}/events", s.jobEvents)
@@ -239,6 +233,10 @@ func (s *Server) routes(r chi.Router) {
 		r.Get("/", s.getProject)
 		r.Delete("/", s.deleteProject)
 		r.Put("/ai", s.setAI)
+		r.Get("/policy", s.getPolicy)
+		r.Put("/policy", s.setPolicy)
+		r.Get("/policy/versions/{version}", s.getPolicyVersion)
+		r.Post("/break-glass", s.breakGlass)
 		r.Get("/members", s.listMembers)
 		r.Post("/members", s.addMember)
 		r.Delete("/members/{subject}", s.removeMember)
