@@ -16,7 +16,9 @@
       and nothing was truncated.
 - [ ] `schemas/evidence/evidence-graph.v1.schema.json` still matches engine output
       (`internal/service/evidence_schema_test.go`).
-- [ ] The graph digest still replays from bundle inputs (`internal/service/s1_test.go::TestS1EndToEnd`).
+- [ ] A bundle exported by this engine replays to the same graph digest
+      (`internal/service/s1_test.go::TestS1EndToEnd`). Bundles from the earlier engine do not
+      (D-4).
 - [ ] Tests added first; `docs/specifications/traceability.yaml` updated; `just spec-check` passes.
 
 ## Release checklist

@@ -26,9 +26,16 @@ Pairwise hypotheses are quadratic in group size. A group above `max_context_memb
 
 ## D-4 Coverage is outside the graph digest
 
-`graph.coverage` derives from inputs the bundle already carries (completeness, gaps). Keeping the
-digest over nodes and edges only means bundles exported before this change still replay to the
-same digest when their inputs are unchanged.
+`graph.coverage` derives from inputs the bundle already carries (completeness, gaps). The digest
+stays over nodes and edges only, so coverage, which depends on source state at export time, cannot
+change it.
+
+This change itself alters the digested content: every edge now states its direction, and event
+nodes carry `positions` and `entity_version`. A bundle exported by the earlier engine therefore
+replays with `graph_digest_match: false` on this engine, even when its inputs are unchanged.
+Bundles exported from this change on replay to the same digest (`TestS1EndToEnd`). The bundle
+manifest records `versions.engine`, but the workspace version was not bumped by this change, so it
+does not tell the two engines apart.
 
 ## D-5 The hypothesis shape is unchanged; divergence is returned beside it
 
