@@ -3,12 +3,15 @@ package service_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/service"
+	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
@@ -194,5 +197,156 @@ func TestLegacyRetentionGapNeedsFreshCompleteRead(t *testing.T) {
 	w.ingest(t, w.wms)
 	if _, err := w.svc.ResolveGap(w.alice, w.project, g.ID, "fresh export"); err != nil {
 		t.Fatalf("resolve after a fresh complete read: %v", err)
+	}
+}
+
+// history_purged_until is the time from which the
+// kept history is complete again (the earliest kept event of each purged entity), not the
+// newest kept event. A cutoff between two kept events stays judgeable; only a cutoff before
+// the first kept event of a purged entity is SOURCE_GAP.
+func TestRetentionHorizonIsFirstKeptEventNotNewest(t *testing.T) {
+	w := setup(t, s1ERP, `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"8","ts":"2026-12-19T10:00:05Z"}
+{"event_id":"W-2","external_order_id":"10483","line_no":"1","reserved_qty":"5","ts":"2026-12-19T10:00:05Z"}
+`)
+	w.ingest(t, w.erp)
+	w.ingest(t, w.wms)
+	// Day 10 and day 20: 10482 is corrected (W-3), then updated again to the same value (W-4).
+	w.svc.Now = func() time.Time { return fixed.Add(10 * 24 * time.Hour) }
+	put(t, w.dir, "wms_reservations.jsonl", `{"event_id":"W-3","external_order_id":"10482","line_no":"1","reserved_qty":"10","ts":"2026-12-29T10:00:05+00:00"}
+{"event_id":"W-2","external_order_id":"10483","line_no":"1","reserved_qty":"5","ts":"2026-12-19T10:00:05Z"}
+`)
+	w.ingest(t, w.wms)
+	w.svc.Now = func() time.Time { return fixed.Add(20 * 24 * time.Hour) }
+	put(t, w.dir, "wms_reservations.jsonl", `{"event_id":"W-4","external_order_id":"10482","line_no":"1","reserved_qty":"10","ts":"2027-01-08T10:00:05Z"}
+{"event_id":"W-2","external_order_id":"10483","line_no":"1","reserved_qty":"5","ts":"2026-12-19T10:00:05Z"}
+`)
+	w.ingest(t, w.wms)
+	// Day 31: only W-1 is older than the retention cut and superseded.
+	w.svc.Now = func() time.Time { return fixed.Add(31 * 24 * time.Hour) }
+	if n := w.svc.PurgeExpired(as("system"))["events"]; n != 1 {
+		t.Fatalf("purge removed %d events, want only the superseded W-1", n)
+	}
+	if got := w.source(t, w.wms).HistoryPurgedUntil; got != "2026-12-29T10:00:05Z" {
+		t.Fatalf("history_purged_until = %q, want the event time of W-3 (first kept event), not W-4", got)
+	}
+	// Day 15 lies between W-3 and W-4: W-3 is the state there and it is still in the ledger.
+	got := w.reconcile(t, fixed.Add(15*24*time.Hour).Format(time.RFC3339))
+	if got["order_line:10482|1"] == "SOURCE_GAP" || w.lastCounts["SOURCE_GAP"] != 0 || w.lastCounts["CONFIRMED_MISMATCH"] != 0 {
+		t.Fatalf("cutoff after the purged range became a gap: %v %v", w.lastCounts, got)
+	}
+	// Day 5: W-1 was the state then and is gone.
+	got = w.reconcile(t, fixed.Add(5*24*time.Hour).Format(time.RFC3339))
+	if got["order_line:10482|1"] != "SOURCE_GAP" || w.lastCounts["CONFIRMED_MISMATCH"] != 0 {
+		t.Fatalf("cutoff inside the purged range: %v %v", w.lastCounts, got)
+	}
+}
+
+// With per-read SQL snapshot partitions every row gets a new observation per read, so every
+// entity has superseded history. The horizon must be the first kept read, not the newest
+// read: otherwise every cutoff before the last pull would be SOURCE_GAP.
+func TestRetentionHorizonWithRepeatedSQLSnapshots(t *testing.T) {
+	svc := newSvc(t)
+	svc.Env.AllowHosts = []string{"db.test"}
+	alice := as("alice")
+	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "sql-retention"}))
+	t.Setenv(sources.ProjectSecretEnvPrefix(prj.ID)+"ERPDSN", "postgres://ro:synthetic@db.test:5432/erp")
+	src := m(svc.CreateSource(alice, prj.ID, sqlSpec(prj.ID)))
+	m(svc.ApproveSource(alice, prj.ID, src.ID))
+	s := func(v string) *string { return &v }
+	defer sources.SetSQLSnapshotForTest(func() ([]map[string]*string, map[string]string) {
+		return []map[string]*string{{"order_no": s("10482"), "line": s("1"), "qty": s("10")}, {"order_no": s("10483"), "line": s("1"), "qty": s("5")}},
+			map[string]string{"pg_snapshot": "100:100:"}
+	})()
+	for _, day := range []int{0, 10, 20} {
+		svc.Now = func() time.Time { return fixed.Add(time.Duration(day) * 24 * time.Hour) }
+		m(svc.Ingest(alice, prj.ID, src.ID, 0))
+	}
+	svc.Now = func() time.Time { return fixed.Add(31 * 24 * time.Hour) }
+	if n := svc.PurgeExpired(as("system"))["events"]; n != 2 {
+		t.Fatalf("purge removed %d events, want the two rows of the day-0 read", n)
+	}
+	got := m(svc.GetSource(alice, prj.ID, src.ID)).HistoryPurgedUntil
+	want := fixed.Add(10 * 24 * time.Hour)
+	if tg, err := time.Parse(time.RFC3339Nano, got); err != nil || !tg.Equal(want) {
+		t.Fatalf("history_purged_until = %q, want the day-10 read (%s), the first kept observation", got, want.Format(time.RFC3339))
+	}
+}
+
+// a streaming source has no complete snapshot
+// membership, so its legacy retention gap is resolvable after a Debezium re-snapshot read
+// entirely after the gap: from the first snapshot record to the "last" one, without offset
+// gaps or quarantined records. Ordinary stream reads, or a snapshot that began before the
+// gap, do not bring purged entities back and are refused.
+func TestLegacyRetentionGapOnStreamNeedsResnapshotAfterGap(t *testing.T) {
+	dir := t.TempDir()
+	w := &world{svc: newSvcAt(t, dir), alice: as("alice"), dir: dir}
+	prj := m(w.svc.CreateProject(w.alice, service.CreateProject{Name: "cdc"}))
+	spec := domain.SourceSpec{SourceID: "erp-cdc", Adapter: "debezium-postgres-v1", Location: "cdc.jsonl", SchemaVersion: "v1",
+		Scope: domain.SourceScope{EntityType: "order"}, Keys: map[string][]string{"order": {"id"}}, Fields: map[string]domain.FieldDef{"id": {Type: "id"}, "status": {Type: "string"}}}
+	src := m(w.svc.CreateSource(w.alice, prj.ID, spec))
+	m(w.svc.ApproveSource(w.alice, prj.ID, src.ID))
+	var lines []string
+	add := func(op, id, status, snapshot string) {
+		lines = append(lines, fmt.Sprintf(`{"topic":"erp.orders","partition":0,"offset":%d,"value":{"payload":{"op":%q,"after":{"id":%q,"status":%q},"source":{"snapshot":%q,"lsn":%d}}}}`,
+			len(lines), op, id, status, snapshot, 10+len(lines)))
+		put(t, dir, "cdc.jsonl", strings.Join(lines, "\n")+"\n")
+	}
+	ingestAt := func(d time.Duration) {
+		w.svc.Now = func() time.Time { return fixed.Add(d) }
+		if _, err := w.svc.Ingest(w.alice, prj.ID, src.ID, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("r", "O-1", "NEW", "true")
+	add("r", "O-2", "NEW", "last")
+	ingestAt(0)
+	// A re-snapshot starts before the gap is recorded ...
+	add("r", "O-1", "NEW", "first")
+	ingestAt(30 * 24 * time.Hour)
+	detected := fixed.Add(31 * 24 * time.Hour)
+	g := domain.Gap{ID: "gap_legacy_cdc", SourceID: src.ID, Source: "erp-cdc", Reason: "retention purged ledger events observed before the cutoff", DetectedAt: detected}
+	if err := w.svc.Store.Create(context.Background(), storage.KGap, prj.ID, g.ID, g); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func() error { _, err := w.svc.ResolveGap(w.alice, prj.ID, g.ID, "re-read"); return err }
+	// ... and ends after it: it does not cover the rows read before the gap was opened.
+	add("r", "O-2", "NEW", "last")
+	ingestAt(31*24*time.Hour + time.Hour)
+	if err := resolve(); code(err) != service.CodeConflict {
+		t.Fatalf("gap resolved by a snapshot that began before it: %v", err)
+	}
+	// An ordinary change event after the gap is not a re-read either.
+	add("u", "O-1", "PAID", "false")
+	ingestAt(31*24*time.Hour + 2*time.Hour)
+	if err := resolve(); code(err) != service.CodeConflict {
+		t.Fatalf("gap resolved by a plain stream read: %v", err)
+	}
+	// A full re-snapshot read after the gap: the gap may be resolved.
+	add("r", "O-1", "PAID", "first")
+	ingestAt(31*24*time.Hour + 3*time.Hour)
+	add("r", "O-2", "NEW", "last")
+	ingestAt(31*24*time.Hour + 4*time.Hour)
+	if err := resolve(); err != nil {
+		t.Fatalf("resolve after a Debezium re-snapshot read after the gap: %v", err)
+	}
+}
+
+// SQL snapshot reads grow the ledger until retention removes superseded reads. When a
+// run's ledger exceeds the event budget, the reconciliation fails (nothing is concluded from a
+// partial ledger) and the error names the sources by event count and the remedies.
+func TestEventBudgetErrorNamesSourcesAndRemedy(t *testing.T) {
+	w := setup(t, s1ERP, `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"8","ts":"2026-12-19T10:00:05Z"}
+`)
+	w.ingest(t, w.erp)
+	w.ingest(t, w.wms)
+	w.svc.Cfg.MaxEvents = 2
+	job := m(w.svc.StartReconciliation(w.alice, w.project, service.ReconcileRequest{RuleSetID: w.rules}, ""))
+	if job.State == domain.JobSucceeded {
+		t.Fatal("reconciliation over the event budget succeeded")
+	}
+	for _, want := range []string{"event budget 2 exceeded", "erp=2", "sanitized_days", "SQL snapshot"} {
+		if !strings.Contains(job.Error, want) {
+			t.Fatalf("budget error %q lacks %q", job.Error, want)
+		}
 	}
 }
