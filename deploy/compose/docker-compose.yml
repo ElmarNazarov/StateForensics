@@ -15,8 +15,10 @@ x-app: &app
   restart: unless-stopped
   environment: &env
     SF_DATABASE_URL: postgres://stateforensics:${SF_DB_PASSWORD:-local-dev-only}@db:5432/stateforensics?sslmode=disable
-    SF_LAB_PROFILES: compose-demo@1=http://lab:8099
-    SF_LAB_ALLOW_HOSTS: lab
+    SF_LAB_PROFILES: compose-demo@1=http://lab:8099,shipping-demo@1=http://lab-shipping:8099
+    SF_LAB_ALLOW_HOSTS: lab,lab-shipping
+    # Per-trial HMAC key for runner → lab calls; set your own outside a local demo.
+    SF_LAB_SECRET: ${SF_LAB_SECRET:-local-dev-only-lab-secret}
     SF_DATA_DIR: /data
     # File sources read only this dedicated, read-only directory, never /data (which holds
     # the bootstrap token, signing key, secrets and CAS). Source locations are relative to it.
@@ -79,6 +81,19 @@ services:
     entrypoint: ["/usr/local/bin/stateforensics-labsvc"]
     environment:
       SF_LAB_LISTEN: 0.0.0.0:8099
+      SF_LAB_SECRET: ${SF_LAB_SECRET:-local-dev-only-lab-secret}
+    networks: [lab]
+    depends_on: [api]
+
+  # Second, non-ERP lab profile (order / shipping system).
+  lab-shipping:
+    image: stateforensics:local
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/stateforensics-labsvc"]
+    environment:
+      SF_LAB_LISTEN: 0.0.0.0:8099
+      SF_LAB_FIXTURE: shipping-demo@1
+      SF_LAB_SECRET: ${SF_LAB_SECRET:-local-dev-only-lab-secret}
     networks: [lab]
     depends_on: [api]
 

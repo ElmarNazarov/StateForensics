@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/stateforensics/stateforensics/internal/auth"
@@ -13,7 +15,10 @@ import (
 
 const liveWarning = "StateForensics never executes recovery in production. Verdicts describe the lab/model only; re-run verify-current-state and follow your change process before any manual action."
 
+// LabRequest is a lab rehearsal in synthetic lab identifiers. RunID is the trial id: the lab
+// authenticates every call for (Project, RunID).
 type LabRequest struct {
+	Project  string            `json:"project"`
 	Profile  string            `json:"profile"`
 	RunID    string            `json:"run_id"`
 	Before   []json.RawMessage `json:"before"`
@@ -28,17 +33,89 @@ type LabOutbound struct {
 	Mocked  bool   `json:"mocked"`
 }
 
+// LabEnvironment fingerprints the lab a trial or experiment ran in.
+type LabEnvironment struct {
+	Profile        string `json:"profile"`
+	FixtureVersion string `json:"fixture_version"`
+	Fingerprint    string `json:"fingerprint"`
+	Network        string `json:"network"`
+	Auth           string `json:"auth"`
+	Host           string `json:"host"`
+}
+
+type LabAdapterInfo struct {
+	Kind            string `json:"kind"`
+	Idempotency     string `json:"idempotency"`
+	Description     string `json:"description"`
+	NegativeControl bool   `json:"negative_control,omitempty"`
+}
+
+type LabFaultInfo struct {
+	Description string   `json:"description"`
+	Hypotheses  []string `json:"hypotheses"`
+}
+
+// LabProfileInfo is a lab profile's handshake description.
+type LabProfileInfo struct {
+	Profile         string                    `json:"profile"`
+	FixtureVersion  string                    `json:"fixture_version"`
+	EntityType      string                    `json:"entity_type"`
+	AuthoritySource string                    `json:"authority_source"`
+	Fingerprint     string                    `json:"fingerprint"`
+	Adapters        map[string]LabAdapterInfo `json:"adapters"`
+	Faults          map[string]LabFaultInfo   `json:"faults"`
+}
+
+// LabResult carries every lab run of a rehearsal: the baseline read back after provisioning,
+// main/idempotent/fresh runs, the negative control (with its ledger and refusals), and the
+// restart, out-of-order and newer-version runs.
 type LabResult struct {
-	Profile          string            `json:"profile"`
-	After            []json.RawMessage `json:"after"`
-	IdempotentAfter  []json.RawMessage `json:"idempotent_after"`
-	FreshAfter       []json.RawMessage `json:"fresh_after"`
-	NegativeAfter    []json.RawMessage `json:"negative_after"`
-	Ledger           map[string]int    `json:"ledger"`
-	Outbound         []LabOutbound     `json:"outbound"`
-	Observations     []string          `json:"observations"`
-	Effects          []string          `json:"effects"`
-	PolicyRejections []string          `json:"policy_rejections"`
+	Profile            string            `json:"profile"`
+	Environment        LabEnvironment    `json:"environment"`
+	LabBefore          []json.RawMessage `json:"lab_before"`
+	After              []json.RawMessage `json:"after"`
+	IdempotentAfter    []json.RawMessage `json:"idempotent_after"`
+	FreshAfter         []json.RawMessage `json:"fresh_after"`
+	NegativeAfter      []json.RawMessage `json:"negative_after"`
+	NegativeLedger     map[string]int    `json:"negative_ledger"`
+	NegativeRejections []string          `json:"negative_rejections"`
+	RestartAfter       []json.RawMessage `json:"restart_after"`
+	RestartLedger      map[string]int    `json:"restart_ledger"`
+	ReorderAfter       []json.RawMessage `json:"reorder_after"`
+	ReorderRejections  []string          `json:"reorder_rejections"`
+	ConflictBase       []json.RawMessage `json:"conflict_base"`
+	ConflictAfter      []json.RawMessage `json:"conflict_after"`
+	ConflictRejections []string          `json:"conflict_rejections"`
+	Ledger             map[string]int    `json:"ledger"`
+	Outbound           []LabOutbound     `json:"outbound"`
+	Observations       []string          `json:"observations"`
+	Effects            []string          `json:"effects"`
+	PolicyRejections   []string          `json:"policy_rejections"`
+	Conflicts          []string          `json:"conflicts"`
+}
+
+// LabExperimentRequest provisions Entities with Target in its pre-fault state and delivers
+// the upstream event with Fault injected and, separately, without it.
+type LabExperimentRequest struct {
+	Project  string            `json:"project"`
+	Profile  string            `json:"profile"`
+	RunID    string            `json:"run_id"`
+	Entities []json.RawMessage `json:"entities"`
+	Target   string            `json:"target"`
+	Fault    string            `json:"fault"`
+	Params   map[string]string `json:"params"`
+}
+
+type LabExperimentResult struct {
+	Environment       LabEnvironment    `json:"environment"`
+	InjectedPre       []json.RawMessage `json:"injected_pre"`
+	ControlPre        []json.RawMessage `json:"control_pre"`
+	InjectedAfter     []json.RawMessage `json:"injected_after"`
+	ControlAfter      []json.RawMessage `json:"control_after"`
+	FaultAcknowledged bool              `json:"fault_acknowledged"`
+	ControlFaultFree  bool              `json:"control_fault_free"`
+	Outbound          []LabOutbound     `json:"outbound"`
+	Observations      []string          `json:"observations"`
 }
 
 // planInputs are frozen at plan time and stored in CAS so rehearsal/replay use the same case.
@@ -53,7 +130,14 @@ type planInputs struct {
 	Negative     []json.RawMessage   `json:"negative"`
 	Findings     []json.RawMessage   `json:"findings"`
 	Hypotheses   json.RawMessage     `json:"hypotheses"`
+	// Controls are unaffected MATCHED entities captured with the case (same rule and entity
+	// type); a plan must leave them unchanged.
+	Controls   []json.RawMessage `json:"controls"`
+	ControlIDs []string          `json:"control_ids"`
 }
+
+// controlCount is the number of unaffected control entities captured per plan.
+const controlCount = 3
 
 type candidate struct {
 	ID       string            `json:"id"`
@@ -64,7 +148,8 @@ type candidate struct {
 }
 
 // CreatePlan synthesizes ranked typed-action candidates for confirmed findings and runs the
-// reference model. The best a model can yield is MODEL_ONLY (SF-FR-27..30).
+// reference model. The best a model can yield is MODEL_ONLY (SF-FR-27..30). The approved
+// catalog is validated first; unaffected control entities are captured with the case.
 func (s *Service) CreatePlan(ctx context.Context, project, findingID string) (domain.RecoveryPlan, error) {
 	p, err := s.authorize(ctx, project, auth.PlanCreate)
 	if err != nil {
@@ -80,6 +165,16 @@ func (s *Service) CreatePlan(ctx context.Context, project, findingID string) (do
 	if len(c.Doc.Catalog) == 0 {
 		return domain.RecoveryPlan{}, errf(CodeUnsupported, 400, "the rule set has no approved recovery action catalog")
 	}
+	var cv struct {
+		Valid  bool     `json:"valid"`
+		Errors []string `json:"errors"`
+	}
+	if err := s.Engine.Call(ctx, "validate_catalog", map[string]any{"catalog": c.Doc.Catalog}, &cv); err != nil {
+		return domain.RecoveryPlan{}, err
+	}
+	if !cv.Valid {
+		return domain.RecoveryPlan{}, Invalid("the rule set's recovery action catalog is invalid: %s", strings.Join(cv.Errors, "; "))
+	}
 	inv, err := s.LatestInvestigation(ctx, project, findingID)
 	if err != nil {
 		if inv, err = s.Investigate(ctx, project, findingID, InvestigateRequest{}); err != nil {
@@ -89,14 +184,16 @@ func (s *Service) CreatePlan(ctx context.Context, project, findingID string) (do
 	pre := hashJSON(c.Views)
 	caseDigest := hashJSON([]any{c.Finding.Finding, inv.Graph, pre})
 	var res struct {
-		Candidates []candidate `json:"candidates"`
-		Rejected   []candidate `json:"rejected"`
-		Selected   *string     `json:"selected"`
-		Digest     string      `json:"digest"`
-		Note       string      `json:"note"`
+		Candidates      []candidate     `json:"candidates"`
+		Rejected        []candidate     `json:"rejected"`
+		ManualProposals json.RawMessage `json:"manual_proposals"`
+		Selected        *string         `json:"selected"`
+		Digest          string          `json:"digest"`
+		Note            string          `json:"note"`
+		Constraints     json.RawMessage `json:"constraints"`
 	}
 	if err := s.Engine.Call(ctx, "plan", map[string]any{"case_digest": caseDigest, "findings": []json.RawMessage{c.Finding.Finding}, "hypotheses": inv.Hypotheses,
-		"catalog": c.Doc.Catalog, "precondition_hash": pre}, &res); err != nil {
+		"catalog": c.Doc.Catalog, "precondition_hash": pre, "before": c.Views}, &res); err != nil {
 		return domain.RecoveryPlan{}, err
 	}
 	var f finding
@@ -112,11 +209,21 @@ func (s *Service) CreatePlan(ctx context.Context, project, findingID string) (do
 		Findings: []json.RawMessage{c.Finding.Finding}, Hypotheses: inv.Hypotheses}
 	plan := domain.RecoveryPlan{ID: domain.NewID("plan"), ProjectID: project, FindingIDs: []string{findingID}, CaseDigest: caseDigest, PreconditionHash: pre,
 		State: "PROPOSED", Verdict: domain.VerdictUnknown, ExpiresAt: s.Now().Add(s.Cfg.ApprovalTTL), CreatedBy: p.Subject, CreatedAt: s.Now(), LiveWarning: liveWarning}
+	if in.Controls, in.ControlIDs, err = s.controlViews(ctx, project, plan.ID, c, controlCount); err != nil {
+		return domain.RecoveryPlan{}, err
+	}
 	plan.Candidates, _ = json.Marshal(res.Candidates)
 	plan.Rejected, _ = json.Marshal(res.Rejected)
+	if len(res.ManualProposals) > 0 && string(res.ManualProposals) != "[]" && string(res.ManualProposals) != "null" {
+		plan.ManualProposals = res.ManualProposals
+	}
 	if res.Selected == nil || len(res.Candidates) == 0 {
 		plan.Verdict = domain.VerdictPolicyDenied
 		plan.State = "NO_SAFE_CANDIDATE"
+		if plan.ManualProposals != nil {
+			// Only a manual correction proposal remains: a reviewer decides; nothing executes.
+			plan.Verdict = domain.VerdictNeedsReview
+		}
 	} else {
 		plan.Selected = *res.Selected
 		for _, cand := range res.Candidates {
@@ -124,27 +231,7 @@ func (s *Service) CreatePlan(ctx context.Context, project, findingID string) (do
 				in.Actions = cand.Actions
 			}
 		}
-		// Negative control: an approved-but-unsafe alternative (e.g. naive redelivery) must fail.
-		for _, rj := range res.Rejected {
-			if len(rj.Actions) == 0 {
-				continue
-			}
-			var a map[string]any
-			_ = json.Unmarshal(rj.Actions[0], &a)
-			if adapter, _ := a["adapter"].(string); adapter != "" && !containsStr(rj.Reasons, "direct mutation") {
-				params, _ := a["params"].(map[string]any)
-				if params == nil {
-					params = map[string]any{}
-				}
-				if _, ok := params["qty"]; !ok && fexp.Expected != nil {
-					params["qty"] = fmt.Sprint(fexp.Expected.V)
-				}
-				a["params"] = params
-				b, _ := json.Marshal(a)
-				in.Negative = []json.RawMessage{b}
-				break
-			}
-		}
+		in.Negative = chooseNegative(res.Rejected, fexp.Expected)
 		var sim struct {
 			Verify struct {
 				Verdict string          `json:"verdict"`
@@ -155,7 +242,7 @@ func (s *Service) CreatePlan(ctx context.Context, project, findingID string) (do
 			Rejected    json.RawMessage `json:"rejected"`
 		}
 		simReq := map[string]any{"before": c.Views, "actions": in.Actions, "catalog": c.Doc.Catalog, "rules": in.Rules, "cutoff": in.Cutoff, "completeness": in.Completeness,
-			"targets": targets, "precondition_hash": pre}
+			"targets": targets, "precondition_hash": pre, "controls": nonNilRaw(in.Controls)}
 		if len(in.Negative) > 0 {
 			simReq["negative_control"] = in.Negative
 		}
@@ -181,12 +268,62 @@ func (s *Service) CreatePlan(ctx context.Context, project, findingID string) (do
 		mr = map[string]any{}
 	}
 	mr["inputs_artifact"] = art.Digest
+	mr["constraints"] = res.Constraints
+	mr["synthesis_note"] = res.Note
 	plan.ModelResult, _ = json.Marshal(mr)
 	if err := s.Store.Create(ctx, storage.KPlan, project, plan.ID, plan); err != nil {
 		return plan, err
 	}
-	s.audit(ctx, project, "plan.create", plan.ID, map[string]any{"finding": findingID, "verdict": plan.Verdict, "selected": plan.Selected, "case_digest": caseDigest})
+	s.audit(ctx, project, "plan.create", plan.ID, map[string]any{"finding": findingID, "verdict": plan.Verdict, "selected": plan.Selected, "case_digest": caseDigest, "controls": len(in.ControlIDs)})
 	return plan, nil
+}
+
+// chooseNegative picks the negative control: a known-unsafe approved alternative the
+// synthesis rejected for unknown idempotency (e.g. naive redelivery), never a direct
+// mutation, manual correction or authority write, and the smallest such plan.
+func chooseNegative(rejected []candidate, expected *struct {
+	V any `json:"v"`
+}) []json.RawMessage {
+	var best *candidate
+	for i := range rejected {
+		rj := &rejected[i]
+		if len(rj.Actions) == 0 || !containsStr(rj.Reasons, "idempotency unknown") {
+			continue
+		}
+		if containsStr(rj.Reasons, "direct mutation") || containsStr(rj.Reasons, "manual_correction") || containsStr(rj.Reasons, "authoritative source") ||
+			containsStr(rj.Reasons, "not in the approved catalog") || containsStr(rj.Reasons, "not approved") {
+			continue
+		}
+		if best == nil || len(rj.Actions) < len(best.Actions) {
+			best = rj
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	out := []json.RawMessage{}
+	for _, raw := range best.Actions {
+		var a map[string]any
+		_ = json.Unmarshal(raw, &a)
+		params, _ := a["params"].(map[string]any)
+		if params == nil {
+			params = map[string]any{}
+		}
+		if _, ok := params["qty"]; !ok && expected != nil {
+			params["qty"] = fmt.Sprint(expected.V)
+		}
+		a["params"] = params
+		b, _ := json.Marshal(a)
+		out = append(out, b)
+	}
+	return out
+}
+
+func nonNilRaw(v []json.RawMessage) []json.RawMessage {
+	if v == nil {
+		return []json.RawMessage{}
+	}
+	return v
 }
 
 func containsStr(xs []string, sub string) bool {
@@ -357,6 +494,16 @@ func (s *Service) rehearsable(ctx context.Context, project string, plan domain.R
 	return nil
 }
 
+// acquireLab takes one of the MaxLabs concurrent lab slots (§8.5: 2 labs).
+func (s *Service) acquireLab(ctx context.Context) (func(), error) {
+	select {
+	case s.labSlots <- struct{}{}:
+		return func() { <-s.labSlots }, nil
+	case <-ctx.Done():
+		return nil, errf(CodeInconclusive, 409, "no lab slot became free: %v", ctx.Err())
+	}
+}
+
 func (s *Service) runRehearsal(ctx context.Context, job *domain.Job, req RehearseRequest) (any, error) {
 	project := job.ProjectID
 	var plan domain.RecoveryPlan
@@ -382,33 +529,77 @@ func (s *Service) runRehearsal(ctx context.Context, job *domain.Job, req Rehears
 		return nil, Conflict("precondition changed since the plan was created; re-plan")
 	}
 	trial := domain.LabTrial{ID: domain.NewID("trl"), ProjectID: project, PlanID: plan.ID, CandidateID: plan.Selected, Profile: req.Profile, Mode: "lab", Seed: req.Seed, JobID: job.ID, StartedAt: s.Now()}
-	s.Jobs.Event(ctx, job, "lab", "rehearsing on "+req.Profile)
-	lr, err := s.Lab.Rehearse(ctx, LabRequest{Profile: req.Profile, RunID: trial.ID, Before: in.Before, Actions: in.Actions, Negative: in.Negative, Seed: req.Seed})
-	if err != nil {
-		trial.Verdict, trial.Note = domain.VerdictUnknown, "lab error: "+err.Error()
+	fail := func(note string, err error) (any, error) {
+		trial.Verdict, trial.Note = domain.VerdictUnknown, note
 		now := s.Now()
 		trial.FinishedAt = &now
 		_ = s.Store.Create(ctx, storage.KTrial, project, trial.ID, trial)
 		return nil, err
 	}
-	vreq := map[string]any{"mode": "lab", "rules": in.Rules, "cutoff": in.Cutoff, "completeness": in.Completeness, "before": in.Before, "after": lr.After,
-		"idempotent_after": lr.IdempotentAfter, "fresh_after": lr.FreshAfter, "targets": in.Targets, "ledger": nonNilMap(lr.Ledger), "outbound": nonNilOut(lr.Outbound),
-		"lab_profile": lr.Profile, "policy_rejections": nonNilStr(lr.PolicyRejections)}
-	if len(lr.NegativeAfter) > 0 {
-		vreq["negative_after"] = lr.NegativeAfter
+	// The lab gets synthetic tokenized state only (fail closed on any leak or outcome change).
+	lp, err := s.labPayloadFor(ctx, project, plan.ID, c, in)
+	if err != nil {
+		return fail("lab data refused: "+AsError(err).Message, err)
+	}
+	trial.LabTargets = map[string]string{}
+	for _, t := range lp.Targets {
+		trial.LabTargets[t["logical_id"]] = lp.Real[t["logical_id"]]
+	}
+	lctx, cancel := context.WithTimeout(ctx, s.Cfg.LabTimeout)
+	defer cancel()
+	release, err := s.acquireLab(lctx)
+	if err != nil {
+		return fail("lab error: "+err.Error(), err)
+	}
+	s.Jobs.Event(ctx, job, "lab", "rehearsing on "+req.Profile)
+	lr, err := s.Lab.Rehearse(lctx, LabRequest{Project: project, Profile: req.Profile, RunID: trial.ID, Before: lp.Views, Actions: lp.Actions, Negative: lp.Negative, Seed: req.Seed})
+	release()
+	if err != nil {
+		return fail("lab error: "+err.Error(), err)
+	}
+	vreq := map[string]any{"mode": "lab", "rules": in.Rules, "cutoff": in.Cutoff, "completeness": in.Completeness, "before": lp.Views, "lab_before": lr.LabBefore, "after": lr.After,
+		"idempotent_after": lr.IdempotentAfter, "fresh_after": lr.FreshAfter, "targets": lp.Targets, "controls": nonNilStr(lp.Controls), "ledger": nonNilMap(lr.Ledger),
+		"outbound": nonNilOut(lr.Outbound), "lab_profile": lr.Profile, "policy_rejections": nonNilStr(lr.PolicyRejections),
+		"negative_rejections": nonNilStr(lr.NegativeRejections), "reorder_rejections": nonNilStr(lr.ReorderRejections), "conflict_rejections": nonNilStr(lr.ConflictRejections)}
+	for k, v := range map[string][]json.RawMessage{"negative_after": lr.NegativeAfter, "restart_after": lr.RestartAfter, "reorder_after": lr.ReorderAfter, "conflict_base": lr.ConflictBase, "conflict_after": lr.ConflictAfter} {
+		if v != nil {
+			vreq[k] = v
+		}
+	}
+	if lr.NegativeAfter != nil {
+		vreq["negative_ledger"] = nonNilMap(lr.NegativeLedger)
+	}
+	if lr.RestartAfter != nil {
+		vreq["restart_ledger"] = nonNilMap(lr.RestartLedger)
+	}
+	if lr.LabBefore == nil {
+		delete(vreq, "lab_before")
 	}
 	var v struct {
-		Verdict string          `json:"verdict"`
-		Checks  json.RawMessage `json:"checks"`
-		Note    string          `json:"note"`
+		Verdict      string          `json:"verdict"`
+		Checks       json.RawMessage `json:"checks"`
+		Note         string          `json:"note"`
+		EffectDiff   json.RawMessage `json:"effect_diff"`
+		StateDigests json.RawMessage `json:"state_digests"`
 	}
 	if err := s.Engine.Call(ctx, "verify", vreq, &v); err != nil {
 		return nil, err
 	}
 	now := s.Now()
 	trial.Verdict, trial.Checks, trial.FinishedAt, trial.Note = v.Verdict, v.Checks, &now, v.Note
+	trial.EffectDiff, trial.StateDigests = v.EffectDiff, v.StateDigests
+	trial.Environment, _ = json.Marshal(lr.Environment)
 	trial.Observations, _ = json.Marshal(lr.Observations)
-	trial.Effects, _ = json.Marshal(map[string]any{"ledger": lr.Ledger, "outbound": lr.Outbound, "effects": lr.Effects})
+	trial.Effects, _ = json.Marshal(map[string]any{"ledger": lr.Ledger, "outbound": lr.Outbound, "effects": lr.Effects, "conflicts": lr.Conflicts})
+	// The trial evidence (oracle input with every lab state, environment) is stored in CAS
+	// as sanitized: it holds only synthetic lab state.
+	evidence, _ := json.Marshal(map[string]any{"schema": "lab-trial-evidence/v1", "trial_id": trial.ID, "plan_id": plan.ID, "verify_input": vreq, "verdict": v.Verdict,
+		"environment": lr.Environment, "observations": lr.Observations})
+	art, err := s.putArtifact(ctx, project, "lab-trial.json", "sanitized", evidence, s.retention(ctx, project))
+	if err != nil {
+		return nil, err
+	}
+	trial.Artifact = art.Digest
 	if err := s.Store.Create(ctx, storage.KTrial, project, trial.ID, trial); err != nil {
 		return nil, err
 	}
@@ -432,8 +623,40 @@ func (s *Service) runRehearsal(ctx context.Context, job *domain.Job, req Rehears
 	if err != nil {
 		return nil, err
 	}
-	s.audit(ctx, project, "plan.rehearse", plan.ID, map[string]any{"trial": trial.ID, "verdict": v.Verdict, "profile": req.Profile})
+	s.audit(ctx, project, "plan.rehearse", plan.ID, map[string]any{"trial": trial.ID, "verdict": v.Verdict, "profile": req.Profile, "fingerprint": lr.Environment.Fingerprint})
 	return map[string]any{"trial_id": trial.ID, "verdict": v.Verdict, "plan_id": plan.ID}, nil
+}
+
+// ReverifyTrial re-derives a lab trial's verdict offline from its stored evidence artifact
+// (no lab call), so a reviewer or a bundle can check the verdict follows from the evidence.
+func (s *Service) ReverifyTrial(ctx context.Context, project, trialID string) (map[string]any, error) {
+	if _, err := s.authorize(ctx, project, auth.EvidenceRead); err != nil {
+		return nil, err
+	}
+	var t domain.LabTrial
+	if err := s.Store.Get(ctx, storage.KTrial, project, trialID, &t); err != nil {
+		return nil, err
+	}
+	if t.Artifact == "" {
+		return nil, errf(CodeUnsupported, 400, "trial %s has no stored lab evidence", trialID)
+	}
+	b, err := s.CAS.Get(ctx, "sanitized", t.Artifact)
+	if err != nil {
+		return nil, err
+	}
+	var ev struct {
+		VerifyInput json.RawMessage `json:"verify_input"`
+	}
+	if err := json.Unmarshal(b, &ev); err != nil {
+		return nil, err
+	}
+	var v struct {
+		Verdict string `json:"verdict"`
+	}
+	if err := s.Engine.Call(ctx, "verify", ev.VerifyInput, &v); err != nil {
+		return nil, err
+	}
+	return map[string]any{"trial_id": t.ID, "verdict": t.Verdict, "reproduced_verdict": v.Verdict, "verdict_reproduced": v.Verdict == t.Verdict, "artifact": t.Artifact}, nil
 }
 
 // freshSnapshots makes sure the verification reads the sources' current state. With ingest
@@ -509,10 +732,63 @@ func (s *Service) ListTrials(ctx context.Context, project, planID string) ([]dom
 	return out, listAll(ctx, s.Store, storage.KTrial, project, map[string]any{"plan_id": planID}, &out)
 }
 
+// Post-human validation statuses (spec §7). The former vocabulary maps as follows:
+// RESOLVED → VERIFIED_CURRENT_STATE (PARTIAL with reason UNAFFECTED_REGRESSION when another
+// invariant of the case regressed); STILL_MISMATCHED → UNKNOWN, or PARTIAL when some targets
+// pass, with reason STILL_MISMATCHED; INCONCLUSIVE → UNKNOWN (or PARTIAL) with reason
+// INCONCLUSIVE; UNKNOWN → UNKNOWN with reason NOT_EVALUATED.
+const (
+	StatusVerifiedCurrent = "VERIFIED_CURRENT_STATE"
+	StatusPartial         = "PARTIAL"
+	StatusUnknown         = "UNKNOWN"
+)
+
+type verifyFinding struct {
+	LogicalID string          `json:"logical_id"`
+	RuleID    string          `json:"rule_id"`
+	Category  string          `json:"category"`
+	Expected  json.RawMessage `json:"expected"`
+	Actual    json.RawMessage `json:"actual"`
+}
+
+func findingIndex(fs []verifyFinding) map[string]verifyFinding {
+	m := map[string]verifyFinding{}
+	for _, f := range fs {
+		m[f.LogicalID+"|"+f.RuleID] = f
+	}
+	return m
+}
+
+// viewFields returns source → field → value of one entity in views.
+func viewFields(views []json.RawMessage, lid string) map[string]map[string]json.RawMessage {
+	for _, raw := range views {
+		var v struct {
+			LogicalID string `json:"logical_id"`
+			Sources   map[string]struct {
+				Present bool                       `json:"present"`
+				Fields  map[string]json.RawMessage `json:"fields"`
+			} `json:"sources"`
+		}
+		if json.Unmarshal(raw, &v) != nil || v.LogicalID != lid {
+			continue
+		}
+		out := map[string]map[string]json.RawMessage{}
+		for src, st := range v.Sources {
+			if st.Present {
+				out[src] = st.Fields
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 // VerifyCurrentState re-reads the plan's approved sources (read-only snapshot pull), then
-// re-reconciles the plan's targets against that fresh state and reports whether the mismatch
-// still exists, was resolved, or cannot be determined (SF-FR-32). A caller without ingest
-// permission gets an answer only when every source was snapshotted after the plan.
+// re-reconciles the plan's targets and every other invariant of the case entities against
+// that fresh state (SF-FR-32). It reports VERIFIED_CURRENT_STATE / PARTIAL / UNKNOWN with a
+// reason, records each target's field values at plan time and now, and never infers who
+// changed a source or how. A caller without ingest permission gets an answer only when every
+// source was snapshotted after the plan.
 func (s *Service) VerifyCurrentState(ctx context.Context, project, planID string) (domain.VerificationResult, error) {
 	if _, err := s.authorize(ctx, project, auth.VerifyCurrent); err != nil {
 		return domain.VerificationResult{}, err
@@ -534,43 +810,302 @@ func (s *Service) VerifyCurrentState(ctx context.Context, project, planID string
 	if err != nil {
 		return domain.VerificationResult{}, err
 	}
-	var out struct {
-		Findings []finding `json:"findings"`
+	var now, then struct {
+		Findings []verifyFinding `json:"findings"`
 	}
 	// The same inputs as the pipeline: records unknown at the cutoff, unresolved or orphaned
 	// make a result SOURCE_GAP or AMBIGUOUS_IDENTITY, never "expected record missing".
-	if err := s.Engine.Call(ctx, "reconcile", reconcileRequest(in.Rules, cutoff, c.Views, c.Completeness, c.CaseInputs), &out); err != nil {
+	if err := s.Engine.Call(ctx, "reconcile", reconcileRequest(in.Rules, cutoff, c.Views, c.Completeness, c.CaseInputs), &now); err != nil {
 		return domain.VerificationResult{}, err
 	}
-	status := "UNKNOWN"
+	if err := s.Engine.Call(ctx, "reconcile", reconcileRequest(in.Rules, in.Cutoff, in.Before, in.Completeness, nil), &then); err != nil {
+		return domain.VerificationResult{}, err
+	}
+	cur, old := findingIndex(now.Findings), findingIndex(then.Findings)
 	details := []map[string]string{}
+	changes := []map[string]any{}
+	passed, still, other := 0, 0, 0
+	isTarget := map[string]bool{}
 	for _, t := range in.Targets {
+		key := t["logical_id"] + "|" + t["rule_id"]
+		isTarget[key] = true
 		st := "NOT_EVALUATED"
-		for _, f := range out.Findings {
-			if f.LogicalID == t["logical_id"] && f.RuleID == t["rule_id"] {
-				st = f.Category
-			}
+		f, ok := cur[key]
+		if ok {
+			st = f.Category
 		}
 		details = append(details, map[string]string{"logical_id": t["logical_id"], "rule_id": t["rule_id"], "category": st})
-		switch {
-		case st == "MATCHED" && (status == "UNKNOWN" || status == "RESOLVED"):
-			status = "RESOLVED"
-		case st == "CONFIRMED_MISMATCH":
-			status = "STILL_MISMATCHED"
-		case status != "STILL_MISMATCHED":
-			status = "INCONCLUSIVE"
+		switch st {
+		case "MATCHED":
+			passed++
+		case "CONFIRMED_MISMATCH":
+			still++
+		default:
+			other++
+		}
+		ch := map[string]any{"logical_id": t["logical_id"], "rule_id": t["rule_id"],
+			"before": map[string]any{"category": old[key].Category, "expected": old[key].Expected, "actual": old[key].Actual},
+			"after":  map[string]any{"category": st, "expected": f.Expected, "actual": f.Actual}}
+		// Field-level before (plan-time snapshot) and after (fresh read) of the target entity.
+		fb, fa := viewFields(in.Before, t["logical_id"]), viewFields(c.Views, t["logical_id"])
+		fields := []map[string]any{}
+		srcs := map[string]bool{}
+		for k := range fb {
+			srcs[k] = true
+		}
+		for k := range fa {
+			srcs[k] = true
+		}
+		for src := range srcs {
+			names := map[string]bool{}
+			for k := range fb[src] {
+				names[k] = true
+			}
+			for k := range fa[src] {
+				names[k] = true
+			}
+			for name := range names {
+				if string(fb[src][name]) != string(fa[src][name]) {
+					fields = append(fields, map[string]any{"source": src, "field": name, "before": fb[src][name], "after": fa[src][name]})
+				}
+			}
+		}
+		sort.Slice(fields, func(i, j int) bool {
+			return fmt.Sprint(fields[i]["source"], fields[i]["field"]) < fmt.Sprint(fields[j]["source"], fields[j]["field"])
+		})
+		ch["field_changes"] = fields
+		changes = append(changes, ch)
+	}
+	// Unaffected invariants: every other rule/entity of the case that passed at plan time.
+	unaffected := []map[string]string{}
+	regressed := 0
+	keys := make([]string, 0, len(old))
+	for k := range old {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if isTarget[k] || old[k].Category != "MATCHED" {
+			continue
+		}
+		after := "NOT_EVALUATED"
+		if f, ok := cur[k]; ok {
+			after = f.Category
+		}
+		if after != "MATCHED" {
+			regressed++
+		}
+		unaffected = append(unaffected, map[string]string{"logical_id": old[k].LogicalID, "rule_id": old[k].RuleID, "before": "MATCHED", "after": after})
+	}
+	// The unaffected control entities captured with the plan are re-checked too.
+	if len(in.ControlIDs) > 0 {
+		thenCtl, err := s.outcomes(ctx, in, in.Controls)
+		if err != nil {
+			return domain.VerificationResult{}, err
+		}
+		nowCtl, err := s.entityOutcomes(ctx, project, c, cutoff, in.ControlIDs)
+		if err != nil {
+			return domain.VerificationResult{}, err
+		}
+		ckeys := make([]string, 0, len(thenCtl))
+		for k := range thenCtl {
+			ckeys = append(ckeys, k)
+		}
+		sort.Strings(ckeys)
+		for _, k := range ckeys {
+			if cat, _, _ := strings.Cut(thenCtl[k], "|"); cat != "MATCHED" {
+				continue
+			}
+			after, ok := nowCtl[k]
+			if !ok {
+				after = "NOT_EVALUATED"
+			}
+			if after != "MATCHED" {
+				regressed++
+			}
+			lid, rule, _ := strings.Cut(k, outcomeSep)
+			unaffected = append(unaffected, map[string]string{"logical_id": lid, "rule_id": rule, "before": "MATCHED", "after": after, "control": "true"})
 		}
 	}
-	d, _ := json.Marshal(details)
-	note := "read-only re-read of the plan's approved sources, then re-reconciliation; no source was modified"
-	if !reread {
-		note = "re-reconciliation against snapshots taken after the plan (caller may not ingest); no source was modified"
+	status, reason := StatusUnknown, ""
+	switch {
+	case len(in.Targets) == 0:
+		reason = "NOT_EVALUATED"
+	case passed == len(in.Targets) && regressed == 0:
+		status = StatusVerifiedCurrent
+	case passed == len(in.Targets):
+		status, reason = StatusPartial, "UNAFFECTED_REGRESSION"
+	case passed > 0 && still > 0:
+		status, reason = StatusPartial, "STILL_MISMATCHED"
+	case passed > 0:
+		status, reason = StatusPartial, "INCONCLUSIVE"
+	case still > 0:
+		reason = "STILL_MISMATCHED"
+	case other > 0:
+		reason = "INCONCLUSIVE"
+	default:
+		reason = "NOT_EVALUATED"
 	}
-	vr := domain.VerificationResult{ID: domain.NewID("ver"), ProjectID: project, PlanID: planID, Status: status, Details: d, SnapshotDigest: hashJSON(c.Views),
-		SourceBatches: batches, CreatedAt: s.Now(), Note: note}
+	d, _ := json.Marshal(details)
+	chB, _ := json.Marshal(changes)
+	unB, _ := json.Marshal(unaffected)
+	note := "read-only re-read of the plan's approved sources, then re-reconciliation; no source was modified; no inference is made about who changed a source or how"
+	if !reread {
+		note = "re-reconciliation against snapshots taken after the plan (caller may not ingest); no source was modified; no inference is made about who changed a source or how"
+	}
+	vr := domain.VerificationResult{ID: domain.NewID("ver"), ProjectID: project, PlanID: planID, Status: status, Reason: reason, Details: d, Changes: chB, Unaffected: unB,
+		SnapshotDigest: hashJSON(c.Views), SourceBatches: batches, CreatedAt: s.Now(), Note: note}
 	if err := s.Store.Create(ctx, storage.KVerification, project, vr.ID, vr); err != nil {
 		return vr, err
 	}
-	s.audit(ctx, project, "plan.verify_current_state", planID, map[string]string{"status": status})
+	s.audit(ctx, project, "plan.verify_current_state", planID, map[string]string{"status": status, "reason": reason})
 	return vr, nil
+}
+
+// PlanManifest returns the ValidatedPlan manifest (spec §7) of a plan: versions, candidate
+// and rejected alternatives, the action graph, the latest lab trial's effect diff, checks,
+// environment and evidence digests, risks and limits, and the read-only validation recipe.
+func (s *Service) PlanManifest(ctx context.Context, project, planID string) (domain.ValidatedPlan, error) {
+	if _, err := s.authorize(ctx, project, auth.EvidenceRead); err != nil {
+		return domain.ValidatedPlan{}, err
+	}
+	var plan domain.RecoveryPlan
+	if err := s.Store.Get(ctx, storage.KPlan, project, planID, &plan); err != nil {
+		return domain.ValidatedPlan{}, err
+	}
+	in, err := s.planInputs(ctx, plan)
+	if err != nil {
+		return domain.ValidatedPlan{}, err
+	}
+	m := domain.ValidatedPlan{Schema: "validated-plan/v1", PlanID: plan.ID, ProjectID: project, FindingIDs: plan.FindingIDs, CaseDigest: plan.CaseDigest,
+		PreconditionHash: plan.PreconditionHash, Verdict: plan.Verdict, State: plan.State, Candidates: plan.Candidates, Rejected: plan.Rejected,
+		ManualProposals: plan.ManualProposals, Selected: plan.Selected, LiveWarning: plan.LiveWarning, GeneratedAt: s.Now(),
+		EvidenceDigests: map[string]string{}, Checks: map[string]any{}, ActionGraph: []map[string]any{}, Risks: []string{}}
+	versions := map[string]any{}
+	for _, fid := range plan.FindingIDs {
+		var f domain.FindingRecord
+		if err := s.Store.Get(ctx, storage.KFinding, project, fid, &f); err == nil {
+			m.FindingSignatures = append(m.FindingSignatures, f.Signature)
+			versions["invariants"] = append(asSlice(versions["invariants"]), map[string]any{"id": f.RuleID, "version": f.RuleVersion})
+			var rec domain.Reconciliation
+			if err := s.Store.Get(ctx, storage.KReconciliation, project, f.ReconciliationID, &rec); err == nil {
+				versions["ruleset_id"], versions["crosswalk_revision"], versions["reconciliation_id"], versions["cutoff"] = rec.RuleSetID, rec.CrosswalkRevision, rec.ID, rec.Cutoff
+			}
+		}
+	}
+	var cat struct {
+		Version int `json:"version"`
+		Actions []struct {
+			Kind     string          `json:"kind"`
+			Adapter  string          `json:"adapter"`
+			Rollback json.RawMessage `json:"rollback"`
+		} `json:"actions"`
+		Constraints json.RawMessage `json:"constraints"`
+	}
+	_ = json.Unmarshal(in.Catalog, &cat)
+	versions["catalog_version"] = cat.Version
+	m.Versions = versions
+	var mr struct {
+		Inputs      string          `json:"inputs_artifact"`
+		Constraints json.RawMessage `json:"constraints"`
+	}
+	_ = json.Unmarshal(plan.ModelResult, &mr)
+	m.Limits = mr.Constraints
+	m.EvidenceDigests["plan_inputs"] = mr.Inputs
+	m.EvidenceDigests["before_state"] = hashJSON(in.Before)
+	var actions []struct {
+		Kind           string `json:"kind"`
+		Adapter        string `json:"adapter"`
+		LogicalID      string `json:"logical_id"`
+		IdempotencyKey string `json:"idempotency_key"`
+		DependsOn      []int  `json:"depends_on"`
+	}
+	for _, raw := range in.Actions {
+		var a struct {
+			Kind           string `json:"kind"`
+			Adapter        string `json:"adapter"`
+			LogicalID      string `json:"logical_id"`
+			IdempotencyKey string `json:"idempotency_key"`
+			DependsOn      []int  `json:"depends_on"`
+		}
+		_ = json.Unmarshal(raw, &a)
+		actions = append(actions, a)
+	}
+	rollback := []json.RawMessage{}
+	for i, a := range actions {
+		m.ActionGraph = append(m.ActionGraph, map[string]any{"index": i, "kind": a.Kind, "adapter": a.Adapter, "logical_id": a.LogicalID, "idempotency_key": a.IdempotencyKey, "depends_on": nonNilInts(a.DependsOn)})
+		for _, d := range cat.Actions {
+			if d.Adapter == a.Adapter && len(d.Rollback) > 0 && string(d.Rollback) != "null" {
+				rollback = append(rollback, d.Rollback)
+			}
+		}
+	}
+	m.Rollback, _ = json.Marshal(rollback)
+	var trials []domain.LabTrial
+	_ = listAll(ctx, s.Store, storage.KTrial, project, map[string]any{"plan_id": plan.ID}, &trials)
+	var latest *domain.LabTrial
+	for i := range trials {
+		t := &trials[i]
+		if t.Mode != "lab" || t.FinishedAt == nil {
+			continue
+		}
+		if latest == nil || t.FinishedAt.After(*latest.FinishedAt) {
+			latest = t
+		}
+	}
+	m.EffectDiff = json.RawMessage(`[]`)
+	if latest != nil {
+		m.Trial = map[string]any{"id": latest.ID, "profile": latest.Profile, "verdict": latest.Verdict, "environment": latest.Environment, "observations": latest.Observations,
+			"state_digests": latest.StateDigests, "artifact": latest.Artifact, "lab_targets": latest.LabTargets, "finished_at": latest.FinishedAt}
+		if len(latest.EffectDiff) > 0 {
+			m.EffectDiff = latest.EffectDiff
+		}
+		m.EvidenceDigests["lab_trial"] = latest.Artifact
+		var checks []struct {
+			Name     string `json:"name"`
+			Passed   bool   `json:"passed"`
+			Executed *bool  `json:"executed"`
+			Detail   string `json:"detail"`
+		}
+		_ = json.Unmarshal(latest.Checks, &checks)
+		for _, c := range checks {
+			executed := c.Executed == nil || *c.Executed
+			m.Checks[c.Name] = map[string]any{"passed": c.Passed, "executed": executed, "detail": c.Detail}
+			if !c.Passed {
+				m.Risks = append(m.Risks, fmt.Sprintf("lab check %s did not pass: %s", c.Name, c.Detail))
+			}
+		}
+	} else {
+		m.Risks = append(m.Risks, "no lab trial: the plan is at most MODEL_ONLY")
+	}
+	if len(in.ControlIDs) == 0 {
+		m.Risks = append(m.Risks, "no unaffected control entity could be captured for this case")
+	}
+	m.Risks = append(m.Risks, "the live state may have changed since the plan was made; verification only covers the lab profile and its fixture version")
+	m.ValidationRecipe = map[string]any{
+		"command": "stateforensics verify-current-state " + plan.ID,
+		"api":     "POST /v1/projects/" + project + "/recovery-plans/" + plan.ID + "/verify-current-state",
+		"steps": []string{
+			"apply the change yourself through your authorized application (StateForensics never executes it)",
+			"pull fresh read-only snapshots of every source of the case",
+			"run verify-current-state: VERIFIED_CURRENT_STATE requires every target invariant to pass and no other invariant of the case to regress",
+		},
+		"expected_targets": in.Targets,
+	}
+	m.Claims = []string{"not a globally minimal correction (ranked by risk heuristics)", "no source state was changed by StateForensics", "a lab verdict holds for the named lab profile and fixture version only"}
+	return m, nil
+}
+
+func asSlice(v any) []any {
+	if s, ok := v.([]any); ok {
+		return s
+	}
+	return []any{}
+}
+
+func nonNilInts(v []int) []int {
+	if v == nil {
+		return []int{}
+	}
+	return v
 }
