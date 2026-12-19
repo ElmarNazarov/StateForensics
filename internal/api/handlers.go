@@ -341,7 +341,7 @@ func (s *Server) findingPart(part string) http.HandlerFunc {
 		case "graph":
 			v = inv.Graph
 		default:
-			v, _ = json.Marshal(map[string]json.RawMessage{"hypotheses": inv.Hypotheses, "rejected_ai": inv.RejectedAI, "impact": inv.Impact})
+			v, _ = json.Marshal(map[string]json.RawMessage{"hypotheses": inv.Hypotheses, "rejected_ai": inv.RejectedAI, "impact": inv.Impact, "divergence": inv.Divergence})
 		}
 		writeJSON(w, 200, v)
 	}
