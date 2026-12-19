@@ -54,6 +54,12 @@ const (
 	// KSnapshotMembers holds, per snapshot source, the entity keys of its latest complete snapshot.
 	KSnapshotMembers = "snapshot_members"
 	KBootstrap       = "bootstrap" // one-time installation markers (global project)
+	// KSchemaVersion holds the approved schema versions of a source (id "<source id>|<version>").
+	KSchemaVersion = "schema_version"
+	// KSourceRevision holds proposed and approved source spec revisions.
+	KSourceRevision = "source_revision"
+	// KSourceProfile holds the discovered schema/profile of a source (id = source id).
+	KSourceProfile = "source_profile"
 )
 
 // GlobalProject is the pseudo project for global objects (tokens, plugins).

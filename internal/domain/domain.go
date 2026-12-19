@@ -55,9 +55,17 @@ type Project struct {
 	CreatedBy string    `json:"created_by"`
 	Retention Retention `json:"retention"`
 	// Salt for key tokenization; never returned by the API.
-	Salt       string `json:"salt,omitempty"`
-	AIEnabled  bool   `json:"ai_enabled"`
-	AIProvider string `json:"ai_provider"`
+	Salt       string        `json:"salt,omitempty"`
+	AIEnabled  bool          `json:"ai_enabled"`
+	AIProvider string        `json:"ai_provider"`
+	Limits     ProjectLimits `json:"limits,omitzero"`
+}
+
+// ProjectLimits are per-project resource limits. Zero means the deployment default; a
+// project value never exceeds the deployment maximum (server-enforced, §17.1).
+type ProjectLimits struct {
+	// ReconcileEventBudget caps the ledger events one reconciliation may stream to the engine.
+	ReconcileEventBudget int `json:"reconcile_event_budget,omitempty"`
 }
 
 type Membership struct {
@@ -81,6 +89,37 @@ const (
 	SrcStopped      = "STOPPED"
 	SrcFailed       = "FAILED"
 )
+
+// SourceTransitions is the source lifecycle transition table (§7): from-state → states it may
+// move to. VALIDATING is entered by a connection test, SNAPSHOTTING by a read, QUARANTINED by a
+// read that quarantined records (until their gap is resolved or they are reprocessed),
+// STOPPING by a stop requested while a read runs (the read ends after its current page and the
+// source becomes STOPPED). STOPPED is final for reading until streaming is started again.
+var SourceTransitions = map[string][]string{
+	SrcCreated:      {SrcValidating, SrcSnapshotting, SrcStreaming, SrcPaused, SrcStopping, SrcStopped, SrcFailed},
+	SrcValidating:   {SrcCreated, SrcStreaming, SrcGapDetected, SrcQuarantined, SrcPaused, SrcFailed, SrcStopping, SrcStopped},
+	SrcSnapshotting: {SrcCreated, SrcStreaming, SrcGapDetected, SrcQuarantined, SrcFailed, SrcPaused, SrcStopping, SrcStopped},
+	SrcStreaming:    {SrcValidating, SrcSnapshotting, SrcStreaming, SrcPaused, SrcStopping, SrcStopped, SrcFailed},
+	SrcPaused:       {SrcValidating, SrcStreaming, SrcStopping, SrcStopped},
+	SrcGapDetected:  {SrcValidating, SrcSnapshotting, SrcCreated, SrcStreaming, SrcQuarantined, SrcPaused, SrcStopping, SrcStopped, SrcFailed},
+	SrcQuarantined:  {SrcValidating, SrcSnapshotting, SrcCreated, SrcGapDetected, SrcStreaming, SrcPaused, SrcStopping, SrcStopped, SrcFailed},
+	SrcStopping:     {SrcStopped, SrcFailed},
+	SrcStopped:      {SrcValidating, SrcStreaming},
+	SrcFailed:       {SrcValidating, SrcSnapshotting, SrcCreated, SrcStreaming, SrcPaused, SrcStopping, SrcStopped, SrcFailed},
+}
+
+// CanTransitionSource reports whether the lifecycle table allows from → to.
+func CanTransitionSource(from, to string) bool {
+	if from == "" {
+		from = SrcCreated
+	}
+	for _, s := range SourceTransitions[from] {
+		if s == to {
+			return true
+		}
+	}
+	return false
+}
 
 type FieldDef struct {
 	Type       string   `json:"type"`
@@ -117,13 +156,24 @@ type SourceScope struct {
 	Topics        []string `json:"topics,omitempty"`
 	Queue         string   `json:"queue,omitempty"`
 	ConsumerGroup string   `json:"consumerGroup,omitempty"`
-	EntityType    string   `json:"entityType,omitempty"`
+	// EntityType is the declared entity type of every record (or of records whose table,
+	// topic or entity set EntityTypeMap does not list).
+	EntityType string `json:"entityType,omitempty"`
+	// EntityTypeMap maps a table (SQL, XLSX sheet), topic (Debezium, Kafka) or entity set
+	// (REST, OData) of the scope to a declared entity type (a key of keys).
+	EntityTypeMap map[string]string `json:"entityTypeMap,omitempty"`
 }
 
 type Limits struct {
 	MaxBytes   int64 `json:"maxBytes,omitempty"`
 	MaxRows    int   `json:"maxRows,omitempty"`
 	MaxColumns int   `json:"maxColumns,omitempty"`
+}
+
+// FormatSpec declares how a file source is decoded.
+type FormatSpec struct {
+	// Encoding of a CSV file: utf-8 (default), windows-1251 or latin1 (ISO-8859-1).
+	Encoding string `json:"encoding,omitempty"`
 }
 
 // SourceSpec v1 (schemas/source/source-spec.v1.schema.json).
@@ -144,6 +194,14 @@ type SourceSpec struct {
 	EventID              EventIDSpec         `json:"eventId,omitempty"`
 	Completeness         string              `json:"completeness,omitempty"`
 	Limits               Limits              `json:"limits,omitempty"`
+	Format               FormatSpec          `json:"format,omitzero"`
+	// SchemaVersionField names the record field that carries the record's schema version;
+	// without it every record carries SchemaVersion. A record whose version is not an approved
+	// version of the source is quarantined (SF-FR-10).
+	SchemaVersionField string `json:"schemaVersionField,omitempty"`
+	// SchemaCompatibility is the rule a revision with a new schemaVersion must satisfy against
+	// the current one: backward (default), full or none.
+	SchemaCompatibility string `json:"schemaCompatibility,omitempty"`
 }
 
 type Source struct {
@@ -155,7 +213,12 @@ type Source struct {
 	AdapterVersion string     `json:"adapter_version"`
 	Approved       bool       `json:"approved"`
 	ApprovedBy     string     `json:"approved_by,omitempty"`
-	SpecHash       string     `json:"spec_hash"`
+	// CreatedBy registered the source; they may not approve it themselves (four-eyes) unless
+	// the deployment allows self-approval.
+	CreatedBy string `json:"created_by,omitempty"`
+	// SpecRevision counts approved spec revisions (0 = the registered spec).
+	SpecRevision int    `json:"spec_revision,omitempty"`
+	SpecHash     string `json:"spec_hash"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 	LastError      string     `json:"last_error,omitempty"`
@@ -203,9 +266,24 @@ type QuarantineRecord struct {
 	Field     string          `json:"field,omitempty"`
 	Detail    json.RawMessage `json:"detail,omitempty"`
 	RawDigest string          `json:"raw_digest"`
-	RawRef    string          `json:"raw_ref,omitempty"`
-	CreatedAt time.Time       `json:"created_at"`
-	ExpiresAt time.Time       `json:"expires_at"`
+	// RawRef is the digest of the raw record in the restricted CAS buffer (kept only when the
+	// project's raw_days permits it, bounded in size, expiring with ExpiresAt). Reading it
+	// needs the raw-read permission.
+	RawRef        string    `json:"raw_ref,omitempty"`
+	RawKind       string    `json:"raw_kind,omitempty"` // record (re-normalizable) | row (connector reject, inspection only)
+	EntityType    string    `json:"entity_type,omitempty"`
+	SchemaVersion string    `json:"schema_version,omitempty"`
+	Partition     string    `json:"partition,omitempty"`
+	Offset        string    `json:"offset,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	// Status is open (default), reprocessed (re-normalized and appended after a revision) or
+	// still open with the latest Reason after a failed reprocess.
+	Status         string     `json:"status,omitempty"`
+	ReprocessedBy  string     `json:"reprocessed_by,omitempty"`
+	ReprocessedAt  *time.Time `json:"reprocessed_at,omitempty"`
+	ReprocessBatch string     `json:"reprocess_batch,omitempty"`
+	ReprocessedAs  string     `json:"reprocessed_as,omitempty"` // schema version used
 }
 
 type IngestBatch struct {
@@ -222,6 +300,78 @@ type IngestBatch struct {
 	Boundary     map[string]string `json:"boundary,omitempty"`
 	Completeness string            `json:"completeness"`
 	CreatedAt    time.Time         `json:"created_at"`
+	// Unchanged counts rows of a SQL snapshot read whose content equals the source's current
+	// ledger state (observed, recorded in the read's membership manifest, not appended).
+	Unchanged int `json:"unchanged,omitempty"`
+	// Deleted counts explicit DELETE events appended for keys a complete SQL snapshot read no
+	// longer contains.
+	Deleted int `json:"deleted,omitempty"`
+}
+
+// SchemaVersion is one approved schema version of a source (§7 schema_versions): its field
+// set and keys are immutable once approved; records of that version are normalized with them.
+type SchemaVersion struct {
+	ID            string              `json:"id"`
+	ProjectID     string              `json:"project_id"`
+	SourceID      string              `json:"source_id"`
+	Source        string              `json:"source"`
+	Version       string              `json:"version"`
+	Fields        map[string]FieldDef `json:"fields"`
+	Keys          map[string][]string `json:"keys"`
+	Compatibility string              `json:"compatibility"`
+	SpecRevision  int                 `json:"spec_revision"`
+	SpecHash      string              `json:"spec_hash"`
+	Status        string              `json:"status"` // approved
+	CreatedBy     string              `json:"created_by,omitempty"`
+	ApprovedBy    string              `json:"approved_by,omitempty"`
+	CreatedAt     time.Time           `json:"created_at"`
+}
+
+// SourceRevision is a proposed change of a source's spec (new schema version, mapping,
+// scope or limits). It takes effect only after a reviewer other than its author approves it;
+// the source keeps its id, checkpoints and ledger history.
+type SourceRevision struct {
+	ID           string     `json:"id"`
+	ProjectID    string     `json:"project_id"`
+	SourceID     string     `json:"source_id"`
+	Revision     int        `json:"revision"`
+	BaseSpecHash string     `json:"base_spec_hash"`
+	Spec         SourceSpec `json:"spec"`
+	SpecHash     string     `json:"spec_hash"`
+	Changes      []string   `json:"changes"`
+	Status       string     `json:"status"` // proposed | approved | superseded
+	Reason       string     `json:"reason,omitempty"`
+	CreatedBy    string     `json:"created_by"`
+	CreatedAt    time.Time  `json:"created_at"`
+	ApprovedBy   string     `json:"approved_by,omitempty"`
+	ApprovedAt   *time.Time `json:"approved_at,omitempty"`
+}
+
+// ColumnInfo is one discovered column of a source table, sheet or file.
+type ColumnInfo struct {
+	Table    string `json:"table,omitempty"`
+	Name     string `json:"name"`
+	Type     string `json:"type,omitempty"`
+	Nullable *bool  `json:"nullable,omitempty"`
+}
+
+// SourceProfile is the discovered schema and profile of a source, kept from its latest
+// successful validation (SF-FR-04 "schema/profile preserved").
+type SourceProfile struct {
+	ID           string           `json:"id"`
+	ProjectID    string           `json:"project_id"`
+	SourceID     string           `json:"source_id"`
+	SpecHash     string           `json:"spec_hash"`
+	DiscoveredAt time.Time        `json:"discovered_at"`
+	Capabilities []string         `json:"capabilities"`
+	Fields       []string         `json:"fields"`
+	Columns      []ColumnInfo     `json:"columns,omitempty"`
+	RowCounts    map[string]int64 `json:"row_counts,omitempty"`
+	EntityTypes  []string         `json:"entity_types"`
+	Partitions   []string         `json:"partitions"`
+	ReadScopes   []string         `json:"read_scopes"`
+	Privileges   string           `json:"privileges,omitempty"`
+	Warnings     []string         `json:"warnings"`
 }
 
 // LedgerEvent is a stored canonical event (sanitized JSON) with its delivery coordinates.
