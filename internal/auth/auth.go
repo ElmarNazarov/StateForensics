@@ -30,12 +30,40 @@ type Principal struct {
 	Scopes  []string `json:"scopes"`
 	// Projects restricts a service token to listed projects (empty = memberships decide).
 	Projects []string `json:"projects,omitempty"`
-	Admin    bool     `json:"admin"`
-	TokenID  string   `json:"token_id,omitempty"`
-	// ExpiresAt is the authenticating token's expiry (zero for sessions without one); tokens
-	// minted by this principal never outlive it.
+	// Sources restricts a token to listed source ids (a connector-scoped principal): it may
+	// only read the project and ingest those sources.
+	Sources []string `json:"sources,omitempty"`
+	// Admin is the global administrator flag (scope "admin"). It grants deployment-level
+	// operations only, never implicit access to a project's data (see BreakGlass).
+	Admin   bool   `json:"admin"`
+	TokenID string `json:"token_id,omitempty"`
+	// ExpiresAt is the authenticating credential's expiry (API token, session or OIDC token);
+	// tokens and sessions minted by this principal never outlive it.
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	// Via is how the principal authenticated: token (sf_ bearer), oidc (bearer JWT) or
+	// session (browser cookie).
+	Via string `json:"via,omitempty"`
 }
+
+// Authentication channels recorded in Principal.Via.
+const (
+	ViaToken   = "token"
+	ViaOIDC    = "oidc"
+	ViaSession = "session"
+)
+
+// Token kinds (domain.APIToken.Kind).
+const (
+	KindAPIToken = ""
+	KindSession  = "session"
+)
+
+// Secret prefixes: API tokens are bearer credentials; session secrets travel only in an
+// HttpOnly cookie and are never accepted as a bearer token.
+const (
+	TokenPrefix   = "sf_"
+	SessionPrefix = "sfs_"
+)
 
 type ctxKey struct{}
 
@@ -55,46 +83,164 @@ func HashToken(tok string) string {
 
 // IssueToken creates a random API token; only its hash is stored.
 func IssueToken(ctx context.Context, st storage.Store, subject string, scopes, projects []string, ttl time.Duration) (string, domain.APIToken, error) {
+	return Mint(ctx, st, TokenSpec{Subject: subject, Scopes: scopes, Projects: projects, TTL: ttl})
+}
+
+// TokenSpec describes a credential to mint: an API token (Kind "") or a browser session.
+type TokenSpec struct {
+	Subject  string
+	Scopes   []string
+	Projects []string
+	Sources  []string
+	TTL      time.Duration
+	// ParentID is the token the minting principal authenticated with (revocation cascades).
+	ParentID string
+	// IssuedWith records the administrator token that issued a token for another subject.
+	IssuedWith string
+	Kind       string
+	Origin     string
+}
+
+// Mint creates a random secret for spec and stores only its hash.
+func Mint(ctx context.Context, st storage.Store, spec TokenSpec) (string, domain.APIToken, error) {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
 		return "", domain.APIToken{}, err
 	}
-	tok := "sf_" + hex.EncodeToString(b)
-	t := domain.APIToken{ID: domain.NewID("tok"), Subject: subject, Hash: HashToken(tok), Scopes: scopes, Projects: projects, ExpiresAt: time.Now().Add(ttl).UTC(), CreatedAt: time.Now().UTC()}
+	prefix, idp := TokenPrefix, "tok"
+	if spec.Kind == KindSession {
+		prefix, idp = SessionPrefix, "ses"
+	}
+	tok := prefix + hex.EncodeToString(b)
+	now := time.Now().UTC()
+	t := domain.APIToken{ID: domain.NewID(idp), Subject: spec.Subject, Hash: HashToken(tok), Scopes: spec.Scopes, Projects: spec.Projects, Sources: spec.Sources,
+		ExpiresAt: now.Add(spec.TTL), CreatedAt: now, Kind: spec.Kind, ParentID: spec.ParentID, IssuedWith: spec.IssuedWith, Origin: spec.Origin}
 	return tok, t, st.Create(ctx, storage.KToken, storage.GlobalProject, t.ID, t)
 }
 
-// Authenticate resolves a bearer token to a principal.
+// Authenticate resolves a bearer API token to a principal. Session secrets are refused.
 func Authenticate(ctx context.Context, st storage.Store, bearer string) (*Principal, error) {
-	if !strings.HasPrefix(bearer, "sf_") {
+	if !strings.HasPrefix(bearer, TokenPrefix) {
 		return nil, ErrUnauthenticated
 	}
-	var toks []domain.APIToken
-	if _, err := st.List(ctx, storage.KToken, storage.GlobalProject, storage.ListQuery{Where: map[string]any{"hash": HashToken(bearer)}, Limit: 2}, &toks); err != nil {
+	t, err := lookup(ctx, st, bearer, KindAPIToken)
+	if err != nil {
 		return nil, err
 	}
-	if len(toks) != 1 || toks[0].Revoked || time.Now().After(toks[0].ExpiresAt) {
-		return nil, ErrUnauthenticated
-	}
-	t := toks[0]
 	kind := "user"
 	if strings.HasPrefix(t.Subject, "svc:") {
 		kind = "service"
 	}
-	return &Principal{Subject: t.Subject, Kind: kind, Scopes: t.Scopes, Projects: t.Projects, Admin: slices.Contains(t.Scopes, "admin"), TokenID: t.ID, ExpiresAt: t.ExpiresAt}, nil
+	return &Principal{Subject: t.Subject, Kind: kind, Scopes: t.Scopes, Projects: t.Projects, Sources: t.Sources, Admin: slices.Contains(t.Scopes, "admin"), TokenID: t.ID,
+		ExpiresAt: t.ExpiresAt, Via: ViaToken}, nil
 }
 
+// AuthenticateSession resolves a browser session secret (cookie) to a principal. A session is
+// never a global administrator and never a service principal.
+func AuthenticateSession(ctx context.Context, st storage.Store, secret string) (*Principal, error) {
+	if !strings.HasPrefix(secret, SessionPrefix) {
+		return nil, ErrUnauthenticated
+	}
+	t, err := lookup(ctx, st, secret, KindSession)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(t.Subject, "svc:") {
+		return nil, ErrUnauthenticated
+	}
+	scopes := slices.DeleteFunc(slices.Clone(t.Scopes), func(s string) bool { return s == "admin" })
+	return &Principal{Subject: t.Subject, Kind: "user", Scopes: scopes, Projects: t.Projects, Sources: t.Sources, TokenID: t.ID, ExpiresAt: t.ExpiresAt, Via: ViaSession}, nil
+}
+
+// lookup finds a live credential of the given kind by secret: not revoked, not expired, and
+// no ancestor it was minted with revoked.
+func lookup(ctx context.Context, st storage.Store, secret, kind string) (domain.APIToken, error) {
+	var toks []domain.APIToken
+	if _, err := st.List(ctx, storage.KToken, storage.GlobalProject, storage.ListQuery{Where: map[string]any{"hash": HashToken(secret)}, Limit: 2}, &toks); err != nil {
+		return domain.APIToken{}, err
+	}
+	if len(toks) != 1 || toks[0].Kind != kind || toks[0].Revoked || time.Now().After(toks[0].ExpiresAt) {
+		return domain.APIToken{}, ErrUnauthenticated
+	}
+	if !ancestorsLive(ctx, st, toks[0].ParentID) {
+		return domain.APIToken{}, ErrUnauthenticated
+	}
+	return toks[0], nil
+}
+
+// maxTokenChain bounds the parent walk; deeper chains are refused (fail closed).
+const maxTokenChain = 16
+
+func ancestorsLive(ctx context.Context, st storage.Store, parent string) bool {
+	for i := 0; parent != ""; i++ {
+		if i >= maxTokenChain {
+			return false
+		}
+		var p domain.APIToken
+		if err := st.Get(ctx, storage.KToken, storage.GlobalProject, parent, &p); err != nil || p.Revoked {
+			return false
+		}
+		parent = p.ParentID
+	}
+	return true
+}
+
+// RevokeToken revokes a token or session and every credential minted with it. Revoking an
+// already revoked token is a no-op (idempotent). It returns the ids it revoked.
 func RevokeToken(ctx context.Context, st storage.Store, id string) error {
-	var t domain.APIToken
-	return st.Update(ctx, storage.KToken, storage.GlobalProject, id, &t, func() error { t.Revoked = true; return nil })
+	_, err := Revoke(ctx, st, id, "", time.Now().UTC())
+	return err
+}
+
+// Revoke is RevokeToken recording who revoked and when; it returns the ids newly revoked.
+func Revoke(ctx context.Context, st storage.Store, id, by string, at time.Time) ([]string, error) {
+	var out []string
+	queue := []string{id}
+	seen := map[string]bool{}
+	for len(queue) > 0 && len(seen) < 10000 {
+		cur := queue[0]
+		queue = queue[1:]
+		if seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		var t domain.APIToken
+		changed := false
+		err := st.Update(ctx, storage.KToken, storage.GlobalProject, cur, &t, func() error {
+			if !t.Revoked {
+				t.Revoked, t.RevokedAt, t.RevokedBy, changed = true, &at, by, true
+			}
+			return nil
+		})
+		if err != nil {
+			if cur == id {
+				return out, err
+			}
+			continue
+		}
+		if changed {
+			out = append(out, cur)
+		}
+		var kids []domain.APIToken
+		if _, err := st.List(ctx, storage.KToken, storage.GlobalProject, storage.ListQuery{Where: map[string]any{"parent_id": cur}, Limit: 10000}, &kids); err != nil {
+			return out, err
+		}
+		for _, k := range kids {
+			queue = append(queue, k.ID)
+		}
+	}
+	return out, nil
 }
 
 // Action is a project-scoped permission.
 type Action string
 
 const (
-	ProjectRead     Action = "project.read"
-	ProjectAdmin    Action = "project.admin"
+	ProjectRead  Action = "project.read"
+	ProjectAdmin Action = "project.admin"
+	// ProjectPolicy is held by owners only and can never be granted to another role: project
+	// policy, cloud AI egress, project deletion and owner/administrator/reviewer grants.
+	ProjectPolicy   Action = "project.policy"
 	SourceWrite     Action = "source.write"
 	SourceApprove   Action = "source.approve"
 	SourceIngest    Action = "source.ingest"
@@ -116,9 +262,13 @@ const (
 	OpsWrite        Action = "ops.write"
 )
 
-// Role → allowed actions. Operator manages ingestion but is not an evidence reader (§3).
+// AllActions lists every project action (policy validation, documentation).
+var AllActions = []Action{ProjectRead, ProjectAdmin, ProjectPolicy, SourceWrite, SourceApprove, SourceIngest, EvidenceRead, RulesWrite, RulesApprove, ReconcileRun,
+	MatchReview, Investigate, PlanCreate, PlanApprove, LabRehearse, BundleExport, VerifyCurrent, ScheduleWrite, ScheduleApprove, AuditRead, OpsRead, OpsWrite}
+
+// Role → default actions. Operator manages ingestion but is not an evidence reader (§3).
 var roleMatrix = map[domain.Role][]Action{
-	domain.RoleOwner:     {ProjectRead, ProjectAdmin, SourceWrite, SourceApprove, SourceIngest, EvidenceRead, RulesWrite, RulesApprove, ReconcileRun, MatchReview, Investigate, PlanCreate, PlanApprove, LabRehearse, BundleExport, VerifyCurrent, ScheduleWrite, ScheduleApprove, AuditRead, OpsRead, OpsWrite},
+	domain.RoleOwner:     {ProjectRead, ProjectAdmin, ProjectPolicy, SourceWrite, SourceApprove, SourceIngest, EvidenceRead, RulesWrite, RulesApprove, ReconcileRun, MatchReview, Investigate, PlanCreate, PlanApprove, LabRehearse, BundleExport, VerifyCurrent, ScheduleWrite, ScheduleApprove, AuditRead, OpsRead, OpsWrite},
 	domain.RoleAdmin:     {ProjectRead, ProjectAdmin, SourceWrite, SourceApprove, SourceIngest, EvidenceRead, RulesWrite, ReconcileRun, Investigate, PlanCreate, LabRehearse, BundleExport, VerifyCurrent, ScheduleWrite, AuditRead, OpsRead, OpsWrite},
 	domain.RoleReviewer:  {ProjectRead, EvidenceRead, RulesApprove, MatchReview, Investigate, PlanApprove, BundleExport, VerifyCurrent, ScheduleApprove, AuditRead},
 	domain.RoleDeveloper: {ProjectRead, SourceWrite, EvidenceRead, RulesWrite, ReconcileRun, Investigate, PlanCreate, LabRehearse, BundleExport, VerifyCurrent, ScheduleWrite},
@@ -134,23 +284,62 @@ var scopeFor = map[Action]string{
 	PlanCreate: "lab", LabRehearse: "lab", VerifyCurrent: "lab", BundleExport: "export",
 }
 
+// sourceScopedActions are the only actions a source-restricted principal may perform; the
+// service additionally checks that the source is one of its sources.
+var sourceScopedActions = []Action{ProjectRead, SourceIngest}
+
+// RoleAllows reports whether a role allows an action under the default policy.
 func RoleAllows(r domain.Role, a Action) bool { return slices.Contains(roleMatrix[r], a) }
+
+// ScopeAllows reports whether a scope-limited principal's scopes cover an action ("write"
+// implies "read"; "admin" covers everything).
+func ScopeAllows(scopes []string, a Action) bool {
+	need, ok := scopeFor[a]
+	if !ok {
+		need = "write"
+	}
+	return slices.Contains(scopes, need) || slices.Contains(scopes, "admin") || (need == "read" && slices.Contains(scopes, "write"))
+}
 
 type Authorizer struct {
 	Store storage.Store
+	// Now is the clock for membership expiry (defaults to time.Now).
+	Now func() time.Time
+}
+
+func (az Authorizer) now() time.Time {
+	if az.Now != nil {
+		return az.Now()
+	}
+	return time.Now()
 }
 
 func membershipID(project, subject string) string { return project + ":" + subject }
 
-func (az Authorizer) Role(ctx context.Context, p *Principal, project string) (domain.Role, error) {
+// Membership returns the principal's live membership; an expired temporary (break-glass)
+// membership is reported as not found.
+func (az Authorizer) Membership(ctx context.Context, p *Principal, project string) (domain.Membership, error) {
 	var m domain.Membership
 	if err := az.Store.Get(ctx, storage.KMembership, project, membershipID(project, p.Subject), &m); err != nil {
+		return m, err
+	}
+	if m.ExpiresAt != nil && !az.now().Before(*m.ExpiresAt) {
+		return domain.Membership{}, storage.ErrNotFound
+	}
+	return m, nil
+}
+
+func (az Authorizer) Role(ctx context.Context, p *Principal, project string) (domain.Role, error) {
+	m, err := az.Membership(ctx, p, project)
+	if err != nil {
 		return "", err
 	}
 	return m.Role, nil
 }
 
-// Authorize enforces membership, role and token scopes. Non-members get ErrNotFound.
+// Authorize enforces membership, role (under the project policy) and token scopes.
+// Non-members get ErrNotFound. A global administrator is no exception: administrators reach
+// a project's data only through an explicit, audited, expiring break-glass membership.
 func (az Authorizer) Authorize(ctx context.Context, p *Principal, project string, a Action) error {
 	if p == nil {
 		return ErrUnauthenticated
@@ -160,25 +349,23 @@ func (az Authorizer) Authorize(ctx context.Context, p *Principal, project string
 	}
 	role, err := az.Role(ctx, p, project)
 	if errors.Is(err, storage.ErrNotFound) {
-		if p.Admin && (a == ProjectRead || a == ProjectAdmin || a == OpsRead) {
-			return nil
-		}
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if !RoleAllows(role, a) {
+	pol, err := EffectivePolicy(ctx, az.Store, project)
+	if err != nil {
+		return err
+	}
+	if !PolicyAllows(pol, role, a) {
 		return ErrForbidden
 	}
-	if p.Kind == "service" || len(p.Scopes) > 0 {
-		need, ok := scopeFor[a]
-		if !ok {
-			need = "write"
-		}
-		if !slices.Contains(p.Scopes, need) && !slices.Contains(p.Scopes, "admin") && !(need == "read" && slices.Contains(p.Scopes, "write")) {
-			return ErrForbidden
-		}
+	if len(p.Sources) > 0 && !slices.Contains(sourceScopedActions, a) {
+		return ErrForbidden
+	}
+	if (p.Kind == "service" || len(p.Scopes) > 0) && !ScopeAllows(p.Scopes, a) {
+		return ErrForbidden
 	}
 	return nil
 }
@@ -186,6 +373,11 @@ func (az Authorizer) Authorize(ctx context.Context, p *Principal, project string
 func AddMember(ctx context.Context, st storage.Store, project, subject string, role domain.Role) error {
 	m := domain.Membership{ProjectID: project, Subject: subject, Role: role, CreatedAt: time.Now().UTC()}
 	return st.Put(ctx, storage.KMembership, project, membershipID(project, subject), m)
+}
+
+// PutMembership stores a membership record as given (grants with metadata, break-glass).
+func PutMembership(ctx context.Context, st storage.Store, m domain.Membership) error {
+	return st.Put(ctx, storage.KMembership, m.ProjectID, membershipID(m.ProjectID, m.Subject), m)
 }
 
 func RemoveMember(ctx context.Context, st storage.Store, project, subject string) error {

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -158,8 +159,18 @@ type Config struct {
 	BundleTTL   time.Duration
 	LabProfile  string
 	// AllowSelfApproval permits an author to approve their own rules/plans (local personal
-	// mode only; always audited). Team profiles keep four-eyes review.
+	// mode only; always audited). Team profiles keep four-eyes review. It is the deployment's
+	// upper bound: a project policy can forbid self-approval but never enable it beyond this.
 	AllowSelfApproval bool
+	// TokenDefaultTTL is the lifetime of an API token issued without one (default 7 days);
+	// TokenMaxTTL is the longest lifetime that may be requested (default 90 days).
+	TokenDefaultTTL time.Duration
+	TokenMaxTTL     time.Duration
+	// SessionTTL is the longest browser session (default 8 hours); a session never outlives
+	// the credential it was opened with.
+	SessionTTL time.Duration
+	// Vault resolves vault:// secret references (HashiCorp Vault KV v2); nil = not configured.
+	Vault *sources.VaultKV
 }
 
 type Service struct {
@@ -195,9 +206,20 @@ func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service
 	if cfg.LabProfile == "" {
 		cfg.LabProfile = "compose-demo@1"
 	}
-	s := &Service{Store: st, CAS: c, Engine: eng, Authz: auth.Authorizer{Store: st}, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }}
+	if cfg.TokenDefaultTTL <= 0 {
+		cfg.TokenDefaultTTL = 7 * 24 * time.Hour
+	}
+	if cfg.TokenMaxTTL <= 0 {
+		cfg.TokenMaxTTL = 90 * 24 * time.Hour
+	}
+	cfg.TokenDefaultTTL = min(cfg.TokenDefaultTTL, cfg.TokenMaxTTL)
+	if cfg.SessionTTL <= 0 {
+		cfg.SessionTTL = 8 * time.Hour
+	}
+	s := &Service{Store: st, CAS: c, Engine: eng, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }}
+	s.Authz = auth.Authorizer{Store: st, Now: func() time.Time { return s.Now() }}
 	s.Env = sources.Env{ImportRoot: cfg.ImportRoot, Protected: ProtectedDataPaths(cfg.DataDir), AllowHosts: cfg.AllowHosts, Now: func() time.Time { return s.Now() },
-		Secrets: sources.EnvSecrets{FileRoot: filepath.Join(cfg.DataDir, "secrets")}}
+		Secrets: sources.EnvSecrets{FileRoot: filepath.Join(cfg.DataDir, "secrets"), Vault: cfg.Vault}}
 	s.Jobs = NewJobs(s)
 	return s
 }
@@ -308,6 +330,12 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProject) (domain.P
 	if p.Kind == "service" {
 		return domain.Project{}, Denied("service principals cannot create projects")
 	}
+	if len(p.Projects) > 0 || len(p.Sources) > 0 {
+		return domain.Project{}, Denied("a project- or source-restricted token cannot create projects")
+	}
+	if len(p.Scopes) > 0 && !slices.Contains(p.Scopes, "write") && !slices.Contains(p.Scopes, "admin") {
+		return domain.Project{}, Denied("creating a project needs the write scope")
+	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" || len(name) > 120 {
 		return domain.Project{}, Invalid("name must be 1..120 characters")
@@ -323,7 +351,7 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProject) (domain.P
 	if err := s.Store.Create(ctx, storage.KProject, pr.ID, pr.ID, pr); err != nil {
 		return domain.Project{}, err
 	}
-	if err := auth.AddMember(ctx, s.Store, pr.ID, p.Subject, domain.RoleOwner); err != nil {
+	if err := auth.PutMembership(ctx, s.Store, domain.Membership{ProjectID: pr.ID, Subject: p.Subject, Role: domain.RoleOwner, CreatedAt: s.Now(), GrantedBy: p.Subject}); err != nil {
 		return domain.Project{}, err
 	}
 	_ = s.indexMember(ctx, p.Subject, pr.ID, true)
@@ -408,25 +436,38 @@ func (s *Service) indexMember(ctx context.Context, subj, project string, add boo
 	return err
 }
 
+// ownerGrantedRoles carry project administration or approval rights: who may administer and
+// who may approve is the owner's decision (§3), so only an owner grants or takes them away.
+var ownerGrantedRoles = []domain.Role{domain.RoleOwner, domain.RoleAdmin, domain.RoleReviewer}
+
 func (s *Service) AddMember(ctx context.Context, project, subj string, role domain.Role) error {
-	if _, err := s.authorize(ctx, project, auth.ProjectAdmin); err != nil {
+	p, err := s.authorize(ctx, project, auth.ProjectAdmin)
+	if err != nil {
 		return err
 	}
 	if !domain.ValidRole(role) || subj == "" {
 		return Invalid("invalid role or subject")
 	}
-	if role == domain.RoleOwner {
-		if r, _ := s.Authz.Role(ctx, auth.From(ctx), project); r != domain.RoleOwner {
-			return Denied("only an owner can grant owner")
-		}
+	if strings.ContainsAny(subj, "/\\ \t\r\n") || len(subj) > 300 {
+		return Invalid("subject must not contain slashes or whitespace (max 300 characters)")
 	}
-	err := s.withMembershipLock(ctx, project, func() error {
+	callerOwner := s.Authz.Authorize(ctx, p, project, auth.ProjectPolicy) == nil
+	if slices.Contains(ownerGrantedRoles, role) && !callerOwner {
+		return Denied("only an owner can grant the %s role", role)
+	}
+	if subj == p.Subject && !callerOwner {
+		return Denied("members cannot change their own role")
+	}
+	err = s.withMembershipLock(ctx, project, func() error {
+		if cur, err := s.Authz.Role(ctx, &auth.Principal{Subject: subj}, project); err == nil && cur != domain.RoleOwner && slices.Contains(ownerGrantedRoles, cur) && !callerOwner {
+			return Denied("only an owner can change the role of a project %s", cur)
+		}
 		if role != domain.RoleOwner {
 			if err := s.guardOwner(ctx, project, subj); err != nil {
 				return err
 			}
 		}
-		return auth.AddMember(ctx, s.Store, project, subj, role)
+		return auth.PutMembership(ctx, s.Store, domain.Membership{ProjectID: project, Subject: subj, Role: role, CreatedAt: s.Now(), GrantedBy: p.Subject})
 	})
 	if err != nil {
 		return err
@@ -485,7 +526,8 @@ func (s *Service) guardOwner(ctx context.Context, project, subj string) error {
 		return err
 	}
 	for _, m := range ms {
-		if m.Role == domain.RoleOwner && m.Subject != subj {
+		// A break-glass owner is temporary: it never counts as the owner that remains.
+		if m.Role == domain.RoleOwner && m.Subject != subj && !m.BreakGlass && (m.ExpiresAt == nil || s.Now().Before(*m.ExpiresAt)) {
 			return nil
 		}
 	}
@@ -493,10 +535,15 @@ func (s *Service) guardOwner(ctx context.Context, project, subj string) error {
 }
 
 func (s *Service) RemoveMember(ctx context.Context, project, subj string) error {
-	if _, err := s.authorize(ctx, project, auth.ProjectAdmin); err != nil {
+	p, err := s.authorize(ctx, project, auth.ProjectAdmin)
+	if err != nil {
 		return err
 	}
-	err := s.withMembershipLock(ctx, project, func() error {
+	callerOwner := s.Authz.Authorize(ctx, p, project, auth.ProjectPolicy) == nil
+	err = s.withMembershipLock(ctx, project, func() error {
+		if cur, err := s.Authz.Role(ctx, &auth.Principal{Subject: subj}, project); err == nil && cur != domain.RoleOwner && slices.Contains(ownerGrantedRoles, cur) && !callerOwner {
+			return Denied("only an owner can remove a project %s", cur)
+		}
 		if err := s.guardOwner(ctx, project, subj); err != nil {
 			return err
 		}
@@ -519,9 +566,10 @@ func (s *Service) ListMembers(ctx context.Context, project string) ([]domain.Mem
 	return ms, err
 }
 
-// DeleteProject removes metadata, ledger, and CAS references (retention/revoke, §17.3).
+// DeleteProject removes metadata, ledger, and CAS references (retention/revoke, §17.3). It is
+// an owner decision (project.policy): project administrators cannot delete a project.
 func (s *Service) DeleteProject(ctx context.Context, project string) error {
-	if _, err := s.authorize(ctx, project, auth.ProjectAdmin); err != nil {
+	if _, err := s.authorize(ctx, project, auth.ProjectPolicy); err != nil {
 		return err
 	}
 	var pr domain.Project

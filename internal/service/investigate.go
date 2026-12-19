@@ -306,7 +306,10 @@ func (s *Service) LatestInvestigation(ctx context.Context, project, findingID st
 	return invs[len(invs)-1], nil
 }
 
-// SetAI toggles AI assistance for a project (admin; off by default; audited).
+// SetAI toggles AI assistance for a project (off by default; audited). Turning it off or
+// using the local provider is a project administration task; sending material to a cloud
+// provider (openai, anthropic) is egress of confidential material and an owner decision
+// (project.policy, §16.4 D2).
 func (s *Service) SetAI(ctx context.Context, project string, enabled bool, provider string) (domain.Project, error) {
 	if _, err := s.authorize(ctx, project, auth.ProjectAdmin); err != nil {
 		return domain.Project{}, err
@@ -315,6 +318,11 @@ func (s *Service) SetAI(ctx context.Context, project string, enabled bool, provi
 	case "off", "local", "openai", "anthropic":
 	default:
 		return domain.Project{}, Invalid("provider must be off|local|openai|anthropic")
+	}
+	if enabled && (provider == "openai" || provider == "anthropic") {
+		if _, err := s.authorize(ctx, project, auth.ProjectPolicy); err != nil {
+			return domain.Project{}, Denied("only a project owner can enable a cloud AI provider (egress of project material)")
+		}
 	}
 	if enabled && provider != "off" {
 		if sup, ok := s.AI.(AIProviderSupport); ok && !sup.Supports(provider) {

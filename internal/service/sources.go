@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -139,6 +140,9 @@ func (s *Service) GetSource(ctx context.Context, project, id string) (domain.Sou
 	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
 		return domain.Source{}, err
 	}
+	if !sourceAllowed(ctx, id) {
+		return domain.Source{}, storage.ErrNotFound
+	}
 	var src domain.Source
 	return src, s.Store.Get(ctx, storage.KSource, project, id, &src)
 }
@@ -149,6 +153,7 @@ func (s *Service) ListSources(ctx context.Context, project string) ([]domain.Sou
 	}
 	out := []domain.Source{}
 	_, err := s.Store.List(ctx, storage.KSource, project, storage.ListQuery{Limit: 1000}, &out)
+	out = slices.DeleteFunc(out, func(x domain.Source) bool { return !sourceAllowed(ctx, x.ID) })
 	return out, err
 }
 
@@ -207,6 +212,9 @@ func (s *Service) SetSourceState(ctx context.Context, project, id, state string)
 	allowed := map[string]bool{domain.SrcPaused: true, domain.SrcStopped: true, domain.SrcStreaming: true}
 	if !allowed[state] {
 		return domain.Source{}, Invalid("state must be PAUSED, STOPPED or STREAMING")
+	}
+	if !sourceAllowed(ctx, id) {
+		return domain.Source{}, storage.ErrNotFound
 	}
 	var src domain.Source
 	err := s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
@@ -351,6 +359,9 @@ type IngestResult struct {
 func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) (IngestResult, error) {
 	if _, err := s.authorize(ctx, project, auth.SourceIngest); err != nil {
 		return IngestResult{}, err
+	}
+	if !sourceAllowed(ctx, id) {
+		return IngestResult{}, storage.ErrNotFound
 	}
 	return s.ingest(ctx, project, id, maxPages)
 }
@@ -707,12 +718,18 @@ func (s *Service) ListGaps(ctx context.Context, project, sourceID string) ([]dom
 	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
 		return nil, err
 	}
+	if sourceID != "" {
+		if err := s.visibleSource(ctx, project, sourceID); err != nil {
+			return nil, err
+		}
+	}
 	out := []domain.Gap{}
 	q := storage.ListQuery{Limit: 10000}
 	if sourceID != "" {
 		q.Where = map[string]any{"source_id": sourceID}
 	}
 	_, err := s.Store.List(ctx, storage.KGap, project, q, &out)
+	out = slices.DeleteFunc(out, func(g domain.Gap) bool { return !sourceAllowed(ctx, g.SourceID) })
 	return out, err
 }
 
@@ -812,6 +829,9 @@ func (s *Service) ListCheckpoints(ctx context.Context, project, sourceID string)
 	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
 		return nil, err
 	}
+	if err := s.visibleSource(ctx, project, sourceID); err != nil {
+		return nil, err
+	}
 	out := []domain.Checkpoint{}
 	_, err := s.Store.List(ctx, storage.KCheckpoint, project, storage.ListQuery{Where: map[string]any{"source_id": sourceID}, Limit: 100000}, &out)
 	return out, err
@@ -824,6 +844,9 @@ func (s *Service) ListQuarantine(ctx context.Context, project, sourceID string) 
 	out := []domain.QuarantineRecord{}
 	q := storage.ListQuery{Limit: 10000}
 	if sourceID != "" {
+		if err := s.visibleSource(ctx, project, sourceID); err != nil {
+			return nil, err
+		}
 		q.Where = map[string]any{"source_id": sourceID}
 	}
 	_, err := s.Store.List(ctx, storage.KQuarantine, project, q, &out)
@@ -832,6 +855,9 @@ func (s *Service) ListQuarantine(ctx context.Context, project, sourceID string) 
 
 func (s *Service) ListBatches(ctx context.Context, project, sourceID string) ([]domain.IngestBatch, error) {
 	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+		return nil, err
+	}
+	if err := s.visibleSource(ctx, project, sourceID); err != nil {
 		return nil, err
 	}
 	out := []domain.IngestBatch{}
