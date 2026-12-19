@@ -12,34 +12,46 @@ import (
 	"github.com/stateforensics/stateforensics/internal/service"
 )
 
+var testSecret = []byte("test-only-lab-secret-0123456789")
+
+// post sends a call signed for project p1 and trial t1 (run ids start with "t1-").
 func post(t *testing.T, h http.Handler, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	return signed(t, h, http.MethodPost, path, body, "p1", "t1")
+}
+
+func signed(t *testing.T, h http.Handler, method, path string, body any, project, trial string) *httptest.ResponseRecorder {
 	t.Helper()
 	b, _ := json.Marshal(body)
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b)))
+	req := httptest.NewRequest(method, path, bytes.NewReader(b))
+	req.Header.Set(HeaderProject, project)
+	req.Header.Set(HeaderTrial, trial)
+	req.Header.Set("Authorization", "Bearer "+Sign(testSecret, project, trial))
+	h.ServeHTTP(rec, req)
 	return rec
 }
 
 // The naive-redelivery negative control must not panic for an entity that has no
 // warehouse state yet (missing-reservation findings).
 func TestNaiveRedeliveryWithoutWarehouseState(t *testing.T) {
-	f := NewFixture()
+	f := NewFixture(ComposeDemo(), testSecret)
 	qty := Value{T: "dec", V: "10"}
-	ent := EntityView{LogicalID: "order_line:1|1", EntityType: "order_line", Identity: "resolved",
+	ent := EntityView{LogicalID: "order_line:lab-00000000000000a1", EntityType: "order_line", Identity: "resolved",
 		Sources: map[string]SourceState{"erp": {Present: true, Fields: map[string]Value{"quantity": qty}}}}
-	if rec := post(t, f, "/v1/lab/run1/reset", map[string]any{"entities": []EntityView{ent}}); rec.Code != 200 {
+	if rec := post(t, f, "/v1/lab/t1-run1/reset", map[string]any{"entities": []EntityView{ent}}); rec.Code != 200 {
 		t.Fatalf("reset: %d %s", rec.Code, rec.Body)
 	}
-	rec := post(t, f, "/v1/lab/run1/actions/warehouse.naive-redelivery@1", map[string]any{"logical_id": ent.LogicalID, "params": map[string]string{"qty": "10"}, "idempotency_key": "k"})
+	rec := post(t, f, "/v1/lab/t1-run1/actions/warehouse.naive-redelivery@1", map[string]any{"logical_id": ent.LogicalID, "params": map[string]string{"qty": "10"}, "idempotency_key": "k"})
 	if rec.Code != 200 {
 		t.Fatalf("naive redelivery: %d %s", rec.Code, rec.Body)
 	}
 	// An entity with no sources at all must not panic either.
-	bare := EntityView{LogicalID: "order_line:2|1", EntityType: "order_line", Identity: "resolved"}
-	if rec := post(t, f, "/v1/lab/run2/reset", map[string]any{"entities": []EntityView{bare}}); rec.Code != 200 {
+	bare := EntityView{LogicalID: "order_line:lab-00000000000000a2", EntityType: "order_line", Identity: "resolved"}
+	if rec := post(t, f, "/v1/lab/t1-run2/reset", map[string]any{"entities": []EntityView{bare}}); rec.Code != 200 {
 		t.Fatalf("reset: %d", rec.Code)
 	}
-	if rec := post(t, f, "/v1/lab/run2/actions/warehouse.naive-redelivery@1", map[string]any{"logical_id": bare.LogicalID, "params": map[string]string{"qty": "1"}, "idempotency_key": "k"}); rec.Code != 200 {
+	if rec := post(t, f, "/v1/lab/t1-run2/actions/warehouse.naive-redelivery@1", map[string]any{"logical_id": bare.LogicalID, "params": map[string]string{"qty": "1"}, "idempotency_key": "k"}); rec.Code != 200 {
 		t.Fatalf("naive redelivery on a bare entity: %d %s", rec.Code, rec.Body)
 	}
 }

@@ -43,6 +43,7 @@ const (
 	KPlan           = "plan"
 	KTrial          = "trial"
 	KVerification   = "verification"
+	KExperiment     = "experiment"
 	KBundle         = "bundle"
 	KApproval       = "approval"
 	KSchedule       = "schedule"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -187,7 +188,8 @@ func TestRehearsalStaleGuardFailsClosed(t *testing.T) {
 }
 
 // SF-T-30: after a human repairs the source, verify-current-state re-reads the
-// plan's approved sources (read-only) and reports RESOLVED; it records which snapshot
+// plan's approved sources (read-only) and reports VERIFIED_CURRENT_STATE (formerly
+// RESOLVED); it records which snapshot
 // batches it used. Without ingest permission it does not answer from a pre-plan ledger.
 func TestVerifyCurrentStateRereadsSources(t *testing.T) {
 	root := t.TempDir()
@@ -209,8 +211,8 @@ func TestVerifyCurrentStateRereadsSources(t *testing.T) {
 		t.Fatalf("verify from a pre-plan ledger without ingest permission: %v", err)
 	}
 	vr := m(c.svc.VerifyCurrentState(c.alice, c.prj, c.plan.ID))
-	if vr.Status != "STILL_MISMATCHED" || len(vr.SourceBatches) != 2 {
-		t.Fatalf("before repair: %s %v %s", vr.Status, vr.SourceBatches, vr.Details)
+	if vr.Status != service.StatusUnknown || vr.Reason != "STILL_MISMATCHED" || len(vr.SourceBatches) != 2 {
+		t.Fatalf("before repair: %s/%s %v %s", vr.Status, vr.Reason, vr.SourceBatches, vr.Details)
 	}
 	// A human fixes the warehouse reservation outside StateForensics.
 	fix := `{"event_id":"W-4","external_order_id":"10482","line_no":"1","reserved_qty":"10","ts":"2026-12-19T10:40:00Z"}` + "\n"
@@ -222,11 +224,42 @@ func TestVerifyCurrentStateRereadsSources(t *testing.T) {
 	_ = fh.Close()
 	now = now.Add(time.Minute)
 	vr = m(c.svc.VerifyCurrentState(c.alice, c.prj, c.plan.ID))
-	if vr.Status != "RESOLVED" {
-		t.Fatalf("after repair: %s %s", vr.Status, vr.Details)
+	if vr.Status != service.StatusVerifiedCurrent {
+		t.Fatalf("after repair: %s/%s %s %s", vr.Status, vr.Reason, vr.Details, vr.Unaffected)
+	}
+	// SF-FR-32: the target's field values at plan time and now are recorded; no operator
+	// action is inferred.
+	var changes []struct {
+		Before struct {
+			Category string `json:"category"`
+		} `json:"before"`
+		After struct {
+			Category string `json:"category"`
+		} `json:"after"`
+		FieldChanges []struct {
+			Source string          `json:"source"`
+			Field  string          `json:"field"`
+			Before json.RawMessage `json:"before"`
+			After  json.RawMessage `json:"after"`
+		} `json:"field_changes"`
+	}
+	if err := json.Unmarshal(vr.Changes, &changes); err != nil || len(changes) != 1 {
+		t.Fatalf("changes: %v %s", err, vr.Changes)
+	}
+	if changes[0].Before.Category != "CONFIRMED_MISMATCH" || changes[0].After.Category != "MATCHED" {
+		t.Fatalf("target before/after: %s", vr.Changes)
+	}
+	sawReserved := false
+	for _, fc := range changes[0].FieldChanges {
+		if fc.Source == "warehouse" && fc.Field == "reserved" && string(fc.Before) != string(fc.After) {
+			sawReserved = true
+		}
+	}
+	if !sawReserved || !strings.Contains(vr.Note, "no inference is made about who changed a source") {
+		t.Fatalf("field before/after or note missing: %s %q", vr.Changes, vr.Note)
 	}
 	// Now that fresh snapshots exist, the reviewer gets an answer from them.
-	if vr := m(c.svc.VerifyCurrentState(c.bob, c.prj, c.plan.ID)); vr.Status != "RESOLVED" {
+	if vr := m(c.svc.VerifyCurrentState(c.bob, c.prj, c.plan.ID)); vr.Status != service.StatusVerifiedCurrent {
 		t.Fatalf("reviewer after a fresh read: %s", vr.Status)
 	}
 }
@@ -256,7 +289,7 @@ func TestVerifyCurrentStateTreatsRecordObservedOnlyLaterAsUnknown(t *testing.T) 
 	if err := json.Unmarshal(vr.Details, &details); err != nil {
 		t.Fatal(err)
 	}
-	if vr.Status == "STILL_MISMATCHED" || len(details) != 1 || details[0]["category"] != "SOURCE_GAP" {
+	if vr.Reason == "STILL_MISMATCHED" || vr.Status != service.StatusUnknown || vr.Reason != "INCONCLUSIVE" || len(details) != 1 || details[0]["category"] != "SOURCE_GAP" {
 		t.Fatalf("verify with a record observed only after the cutoff: %s %s", vr.Status, vr.Details)
 	}
 }

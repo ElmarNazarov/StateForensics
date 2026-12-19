@@ -140,10 +140,13 @@ type AIProviderSupport interface {
 	Supports(provider string) bool
 }
 
-// LabRunner executes typed recovery actions against an isolated lab profile.
+// LabRunner executes typed recovery actions and cause-injection experiments against an
+// isolated lab profile.
 type LabRunner interface {
 	Profiles() []string
+	Describe(ctx context.Context, profile string) (LabProfileInfo, error)
 	Rehearse(ctx context.Context, req LabRequest) (LabResult, error)
+	Experiment(ctx context.Context, req LabExperimentRequest) (LabExperimentResult, error)
 }
 
 type Config struct {
@@ -157,6 +160,10 @@ type Config struct {
 	ApprovalTTL time.Duration
 	BundleTTL   time.Duration
 	LabProfile  string
+	// LabTimeout bounds one lab trial or experiment (wall clock, default 30 min, §8.5);
+	// MaxLabs bounds concurrent lab trials (default 2).
+	LabTimeout time.Duration
+	MaxLabs    int
 	// AllowSelfApproval permits an author to approve their own rules/plans (local personal
 	// mode only; always audited). Team profiles keep four-eyes review.
 	AllowSelfApproval bool
@@ -180,6 +187,8 @@ type Service struct {
 	keyLoaded  bool
 	signingKey string
 	publicKey  string
+
+	labSlots chan struct{}
 }
 
 func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service {
@@ -195,7 +204,13 @@ func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service
 	if cfg.LabProfile == "" {
 		cfg.LabProfile = "compose-demo@1"
 	}
-	s := &Service{Store: st, CAS: c, Engine: eng, Authz: auth.Authorizer{Store: st}, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }}
+	if cfg.LabTimeout <= 0 || cfg.LabTimeout > 30*time.Minute {
+		cfg.LabTimeout = 30 * time.Minute
+	}
+	if cfg.MaxLabs <= 0 || cfg.MaxLabs > 2 {
+		cfg.MaxLabs = 2
+	}
+	s := &Service{Store: st, CAS: c, Engine: eng, Authz: auth.Authorizer{Store: st}, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }, labSlots: make(chan struct{}, cfg.MaxLabs)}
 	s.Env = sources.Env{ImportRoot: cfg.ImportRoot, Protected: ProtectedDataPaths(cfg.DataDir), AllowHosts: cfg.AllowHosts, Now: func() time.Time { return s.Now() },
 		Secrets: sources.EnvSecrets{FileRoot: filepath.Join(cfg.DataDir, "secrets")}}
 	s.Jobs = NewJobs(s)
