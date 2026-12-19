@@ -177,7 +177,7 @@ function PlanView({ p, id }: { p: string; id: string }) {
   const q = useGet<Plan>(proj(p, "recovery-plans", id));
   const [n, setN] = useState(0);
   const [comment, setComment] = useState("");
-  const [verify, setVerify] = useState<{ status: string; note?: string } | null>(null);
+  const [verify, setVerify] = useState<{ status: string; reason?: string; note?: string } | null>(null);
   const [bundle, setBundle] = useState<{ id: string } | null>(null);
   const [err, setErr] = useState<ApiError | null>(null);
   const refresh = () => {
@@ -301,7 +301,8 @@ function PlanView({ p, id }: { p: string; id: string }) {
               <p className="help">{t("verifyHelp")}</p>
               {verify ? (
                 <p role="status">
-                  <Status kind="verdict" value={verify.status} /> <span className="dim">{verify.note}</span>
+                  <Status kind="verdict" value={verify.status} /> {verify.reason ? <code>{verify.reason}</code> : null}{" "}
+                  <span className="dim">{verify.note}</span>
                 </p>
               ) : null}
               {bundle ? (

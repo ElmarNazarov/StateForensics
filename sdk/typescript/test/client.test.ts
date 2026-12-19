@@ -55,22 +55,23 @@ test("plan and verification types match the API (finding_ids, UNKNOWN status)", 
     "POST /v1/projects/p/findings/f1/recovery-plans": () =>
       json({ id: "plan_1", project_id: "p", finding_ids: ["f1", "f2"], verdict: "NEEDS_REVIEW", state: "PROPOSED", selected: "" }, 201),
     "POST /v1/projects/p/recovery-plans/plan_1/verify-current-state": () =>
-      json({ id: "ver_1", plan_id: "plan_1", status: "UNKNOWN", details: [], note: "read-only" }),
+      json({ id: "ver_1", plan_id: "plan_1", status: "UNKNOWN", reason: "NOT_EVALUATED", details: [], note: "read-only" }),
   });
   const c = new Client("http://sf", "t", { fetch: f });
   const plan = await c.proposePlan("p", "f1");
   assert.deepEqual(plan.finding_ids, ["f1", "f2"]);
   const v = await c.verifyCurrentState("p", "plan_1");
-  // Exhaustive over the statuses the API can return; UNKNOWN means no target was evaluated.
+  // Exhaustive over the statuses the API can return; UNKNOWN with reason NOT_EVALUATED means
+  // no target was evaluated.
   const label = (s: typeof v.status): string => {
     switch (s) {
-      case "RESOLVED": return "resolved";
-      case "STILL_MISMATCHED": return "still";
-      case "INCONCLUSIVE": return "inconclusive";
+      case "VERIFIED_CURRENT_STATE": return "verified";
+      case "PARTIAL": return "partial";
       case "UNKNOWN": return "unknown";
     }
   };
   assert.equal(label(v.status), "unknown");
+  assert.equal(v.reason, "NOT_EVALUATED");
 });
 
 test("replay, verification, finding, plan, job and project types match the API", async () => {
@@ -79,7 +80,7 @@ test("replay, verification, finding, plan, job and project types match the API",
       json({ valid: true, signer: "pk+1", trusted: false, signer_matches_supplied_key: true, case_id: "case_1", finding_reproduced: true,
         reproduced_category: "CONFIRMED_MISMATCH", graph_digest_match: true, files: ["manifest.json"], notes: null }),
     "POST /v1/projects/p/recovery-plans/plan_1/verify-current-state": () =>
-      json({ id: "ver_1", project_id: "p", plan_id: "plan_1", status: "RESOLVED", details: [], snapshot_digest: "sha256:x",
+      json({ id: "ver_1", project_id: "p", plan_id: "plan_1", status: "VERIFIED_CURRENT_STATE", details: [], snapshot_digest: "sha256:x",
         source_batches: { erp: "batch_1", warehouse: "batch_2" }, created_at: "2026-12-19T11:00:00Z", note: "read-only" }),
     "GET /v1/projects/p/findings/f1": () =>
       json({ id: "f1", project_id: "p", reconciliation_id: "rec_1", category: "CONFIRMED_MISMATCH", status: "OPEN", logical_id: "o:1",
