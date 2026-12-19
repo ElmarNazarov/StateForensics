@@ -278,7 +278,9 @@ pub fn verify(input: &VerifyInput) -> VerifyOutput {
     let base: Vec<Finding> = base_views.map(|v| findings(v, input)).unwrap_or_default();
     let base_views: &[EntityView] = base_views.map(Vec::as_slice).unwrap_or(&input.before);
     let mut checks = Vec::new();
-    let mut add = |name: &str, passed: bool, executed: bool, required_for: &str, detail: String| checks.push(Check { name: name.into(), passed: passed && executed, required_for: required_for.into(), detail, executed });
+    let mut add = |name: &str, passed: bool, executed: bool, required_for: &str, detail: String| {
+        checks.push(Check { name: name.into(), passed: passed && executed, required_for: required_for.into(), detail, executed })
+    };
 
     let mismatch = |fs: &[Finding], t: &Target| matches!(cat_of(fs, t), Some(Category::ConfirmedMismatch | Category::PossibleMismatch));
     let lab_read = !lab_mode || input.lab_before.is_some();
@@ -314,18 +316,15 @@ pub fn verify(input: &VerifyInput) -> VerifyOutput {
         let ids: BTreeSet<&str> = input.controls.iter().map(String::as_str).collect();
         let missing: Vec<&str> = ids.iter().copied().filter(|c| !base_views.iter().any(|v| v.logical_id == *c)).collect();
         let changed = diff_states(base_views, &input.after, Some(&ids));
-        let broken: Vec<String> = after.iter().filter(|f| ids.contains(f.logical_id.as_str()) && f.category != Category::Matched).map(|f| format!("{} {} → {:?}", f.logical_id, f.rule_id, f.category)).collect();
+        let broken: Vec<String> =
+            after.iter().filter(|f| ids.contains(f.logical_id.as_str()) && f.category != Category::Matched).map(|f| format!("{} {} → {:?}", f.logical_id, f.rule_id, f.category)).collect();
         let ok = missing.is_empty() && changed.is_empty() && broken.is_empty();
         add(
             "controls_unchanged",
             ok,
             true,
             "any",
-            if ok {
-                format!("{} control entities unchanged and matched", ids.len())
-            } else {
-                format!("missing in lab: {missing:?}; changed fields: {}; rule outcomes: {broken:?}", changed.len())
-            },
+            if ok { format!("{} control entities unchanged and matched", ids.len()) } else { format!("missing in lab: {missing:?}; changed fields: {}; rule outcomes: {broken:?}", changed.len()) },
         );
     }
     // No change on valid entities: every non-target entity keeps its exact fields.
@@ -404,7 +403,11 @@ pub fn verify(input: &VerifyInput) -> VerifyOutput {
                 same && d.is_empty(),
                 true,
                 "lab",
-                if same && d.is_empty() { "a handler restart mid-plan and re-delivery reached the same state without duplicate effects".into() } else { format!("after restart and re-delivery: same state {same}, duplicate ledger keys {d:?}") },
+                if same && d.is_empty() {
+                    "a handler restart mid-plan and re-delivery reached the same state without duplicate effects".into()
+                } else {
+                    format!("after restart and re-delivery: same state {same}, duplicate ledger keys {d:?}")
+                },
             );
         }
         (None, _) => add("restart_safe", false, false, "lab", "not executed".into()),
@@ -442,7 +445,11 @@ pub fn verify(input: &VerifyInput) -> VerifyOutput {
                 true,
                 "lab",
                 if ok {
-                    if converged { "after a newer upstream version the plan converged to the newer value".into() } else { format!("the plan was refused as stale after a newer upstream version: {}", input.conflict_rejections.join("; ")) }
+                    if converged {
+                        "after a newer upstream version the plan converged to the newer value".into()
+                    } else {
+                        format!("the plan was refused as stale after a newer upstream version: {}", input.conflict_rejections.join("; "))
+                    }
                 } else {
                     format!("after a newer upstream version the plan applied stale or duplicate effects (target matched {converged}, collateral changes {})", collateral.len())
                 },

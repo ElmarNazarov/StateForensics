@@ -40,7 +40,7 @@ fn to_def(i: usize, d: &DefSpec) -> serde_json::Value {
     let deps: Vec<&str> = d.deps.iter().filter(|k| **k != d.kind).map(|k| KINDS[*k]).collect();
     let idempotency = ["keyed", "natural", "unknown"][d.idem];
     json!({"kind": KINDS[d.kind], "adapter": format!("gen.action-{i}@1"), "description": "generated", "status": "approved",
-           "idempotency": idempotency, "reversible": i % 2 == 0, "side_effects": ["lab_state_change"],
+           "idempotency": idempotency, "reversible": i.is_multiple_of(2), "side_effects": ["lab_state_change"],
            "max_entities": d.max_entities, "target_source": target, "effect": effect, "depends_on": deps,
            "lab_profile": if d.lab == 0 { serde_json::Value::Null } else { json!(format!("lab-{}@1", d.lab)) },
            "resource": {"max_seconds": d.seconds}})

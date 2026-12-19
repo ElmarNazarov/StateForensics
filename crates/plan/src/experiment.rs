@@ -70,7 +70,11 @@ pub fn evaluate(input: &ExperimentInput) -> ExperimentOutput {
         format!("target before delivery: injected run {:?}, control run {:?} (the invariant must hold, so a violation cannot be provisioned in)", outcome(&ipre, t), outcome(&cpre, t)),
     );
     let same_start = state_eq(&input.injected_pre, &input.control_pre);
-    add("matching_preconditions", same_start, if same_start { "both runs started from the same provisioned pre-fault state".into() } else { "the injected and control runs started from different states".into() });
+    add(
+        "matching_preconditions",
+        same_start,
+        if same_start { "both runs started from the same provisioned pre-fault state".into() } else { "the injected and control runs started from different states".into() },
+    );
     add(
         "fault_injected",
         input.fault_acknowledged && input.control_fault_free,
@@ -90,7 +94,13 @@ pub fn evaluate(input: &ExperimentInput) -> ExperimentOutput {
 
     let reproduced = checks.iter().all(|c| c.passed);
     let mut state_digests = BTreeMap::new();
-    for (k, v) in [("case_state", &input.case_state), ("injected_pre", &input.injected_pre), ("control_pre", &input.control_pre), ("injected_after", &input.injected_after), ("control_after", &input.control_after)] {
+    for (k, v) in [
+        ("case_state", &input.case_state),
+        ("injected_pre", &input.injected_pre),
+        ("control_pre", &input.control_pre),
+        ("injected_after", &input.injected_after),
+        ("control_after", &input.control_after),
+    ] {
         state_digests.insert(k.to_string(), state_digest(v));
     }
     let note = if reproduced {

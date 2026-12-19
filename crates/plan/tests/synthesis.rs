@@ -252,7 +252,17 @@ fn catalog_validation() {
     bad.actions[1].resource.max_seconds = 4000;
     bad.constraints = Some(Constraints { max_candidates: 20, ..Default::default() });
     let errs = validate_catalog(&bad).join("\n");
-    for needle in ["duplicate kind/adapter", "idempotency 'maybe'", "side effect 'send_email'", "max_entities 0", "depends on compensating_event", "name@version", "rollback replay_event/missing@1", "resource.max_seconds 4000", "constraints.max_candidates = 20"] {
+    for needle in [
+        "duplicate kind/adapter",
+        "idempotency 'maybe'",
+        "side effect 'send_email'",
+        "max_entities 0",
+        "depends on compensating_event",
+        "name@version",
+        "rollback replay_event/missing@1",
+        "resource.max_seconds 4000",
+        "constraints.max_candidates = 20",
+    ] {
         assert!(errs.contains(needle), "missing {needle:?} in\n{errs}");
     }
     let mut cyc = catalog_of(vec![replay_def(), recompute_def(&["replay_event"])]);

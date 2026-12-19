@@ -64,11 +64,31 @@ fn not_reproduced_without_every_condition() {
         ("different mismatch class", ExperimentInput { injected_after: delivered(20), ..input() }),
         ("no violation reproduced", ExperimentInput { injected_after: delivered(10), ..input() }),
         ("violation provisioned in", ExperimentInput { injected_pre: views(), ..input() }),
-        ("different starting states", ExperimentInput { control_pre: { let mut v = pre(); set(&mut v, "ol:2", "warehouse", "reserved", 9); v }, ..input() }),
+        (
+            "different starting states",
+            ExperimentInput {
+                control_pre: {
+                    let mut v = pre();
+                    set(&mut v, "ol:2", "warehouse", "reserved", 9);
+                    v
+                },
+                ..input()
+            },
+        ),
         ("fault not acknowledged", ExperimentInput { fault_acknowledged: false, ..input() }),
         ("fault in control", ExperimentInput { control_fault_free: false, ..input() }),
         ("case not a mismatch", ExperimentInput { case_state: delivered(10), ..input() }),
-        ("collateral change", ExperimentInput { injected_after: { let mut v = delivered(8); set(&mut v, "ol:2", "warehouse", "reserved", 11); v }, ..input() }),
+        (
+            "collateral change",
+            ExperimentInput {
+                injected_after: {
+                    let mut v = delivered(8);
+                    set(&mut v, "ol:2", "warehouse", "reserved", 11);
+                    v
+                },
+                ..input()
+            },
+        ),
         ("live side effect", ExperimentInput { outbound: vec![Outbound { channel: "smtp".into(), target: "smtp://mail".into(), mocked: false }], ..input() }),
     ];
     for (name, i) in cases {
