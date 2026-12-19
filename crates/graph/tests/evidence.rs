@@ -344,6 +344,27 @@ fn handler_record_state_and_entity_version_nodes() {
     assert!(t.iter().all(|e| !e.node.starts_with("handler:")));
 }
 
+/// SF-FR-19 (§8.4 bounded subgraph by explicit linkage): being processed by the same handler
+/// links nothing. The focused graph keeps the focus event's handler node, but does not reach
+/// other entities' events through it.
+#[test]
+fn shared_handler_does_not_pull_unrelated_events_into_focus() {
+    let mut inp = input(vec![
+        E::new("warehouse", "W1", "ol:1", "2026-12-20T00:00:05Z").field("handler", "reserve-batch").status("FAILED"),
+        E::new("warehouse", "W7", "ol:7", "2026-12-20T00:00:06Z").field("handler", "reserve-batch").status("FAILED"),
+    ]);
+    inp.focus = vec!["ol:1".into()];
+    let g = build(&inp);
+    assert_eq!(node(&g, "handler:warehouse:reserve-batch").kind, NodeKind::Handler);
+    assert!(!edges(&g, "ev:warehouse:W1", "handler:warehouse:reserve-batch").is_empty());
+    for other in ["ev:warehouse:W7", "ent:ol:7"] {
+        assert!(g.nodes.iter().all(|n| n.id != other), "{other} reached only through the shared handler: {:?}", g.nodes.iter().map(|n| &n.id).collect::<Vec<_>>());
+    }
+    assert!(!g.truncated);
+    let h = explain(&finding("ol:1", Category::ConfirmedMismatch, 10, 8), &g, &[]);
+    assert!(h.iter().all(|h| !h.supporting_refs.iter().any(|r| r.contains("W7"))), "{h:?}");
+}
+
 /// SF-FR-21 / SF-T-20: conflicting explanations are reported, not dropped: a later success of
 /// the same entity in the failing source, and a flagged (clock-conflicted) causal link.
 #[test]

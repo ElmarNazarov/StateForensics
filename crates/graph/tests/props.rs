@@ -238,7 +238,8 @@ proptest! {
     }
 
     /// Without explicit identifiers, timestamps (however skewed) never produce a causal edge:
-    /// only labelled `inferred` timing edges, and no hypothesis above CORRELATED.
+    /// only labelled `inferred` timing edges, and no MECHANISM_SUPPORTED or
+    /// EXPERIMENT_SUPPORTED hypothesis.
     #[test]
     fn no_causal_edge_from_time_alone(s in specs()) {
         let mut evs = events(&s);
