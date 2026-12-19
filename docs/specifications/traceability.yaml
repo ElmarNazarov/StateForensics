@@ -572,7 +572,7 @@ requirements:
   status: verified
   evidence:
   - benchmarks/results/
-  note: Measured on the synthetic suite only (0 false CONFIRMED, 0 false LAB_VERIFIED). See benchmarks/results/sfbench-all-20261212T104414Z.json.
+  note: Measured on the synthetic suite only (0 false CONFIRMED, 0 false LAB_VERIFIED). See benchmarks/results/sfbench-all-20261219T112024Z.json.
   tests:
   - benchmarks/sfbench/score_test.go::TestScoreCaseNeverAssumesMatchedAndCountsUnexpectedFindings
   - benchmarks/sfbench/score_test.go::TestSummarizeCountsUnexpectedVerdictsAsFalsePositives
@@ -591,7 +591,7 @@ requirements:
   evidence:
   - benchmarks/results/
   - benchmarks/holdout.lock
-  note: Holdout is generated from the same templates with other seeds. See benchmarks/results/sfbench-all-20261212T104414Z.json.
+  note: Holdout is generated from the same templates with other seeds. See benchmarks/results/sfbench-all-20261219T112024Z.json.
   tests:
   - benchmarks/sfbench/score_test.go::TestScoreCaseNeverAssumesMatchedAndCountsUnexpectedFindings
   - benchmarks/sfbench/score_test.go::TestSummarizeCountsUnexpectedVerdictsAsFalsePositives

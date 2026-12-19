@@ -26,7 +26,7 @@ digest). The holdout comes from the same generator templates with other seeds. S
 generalisation across data, not across unseen fault types. Real customer systems have not
 been used, and must not be used, as fixtures.
 
-The committed artifact (`benchmarks/results/sfbench-all-20261212T104414Z.*`) reports
+The committed artifact (`benchmarks/results/sfbench-all-20261219T112024Z.*`) reports
 20 findings outside the truth set (`AMBIGUOUS_IDENTITY` on `unresolved:*` records).
 These are not verdicts. A verdict outside the truth set would count as a false positive.
 
