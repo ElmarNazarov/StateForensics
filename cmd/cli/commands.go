@@ -195,7 +195,7 @@ func newRoot() *cobra.Command {
 		}
 	}
 	root.AddCommand(cmdInit(a), cmdDoctor(a), cmdProject(a), cmdToken(a), cmdSource(a), cmdSnapshot(a), cmdRules(a), cmdReconcile(a), cmdStatus(a), cmdFindings(a),
-		cmdExplain(a), cmdPlan(a), cmdApprove(a), cmdRehearse(a), cmdVerify(a), cmdExport(a), cmdReplay(a), cmdSchedule(a), cmdCrosswalk(a), cmdBackup(a), cmdRestore(a), cmdAudit(a), cmdKeygen(a))
+		cmdExplain(a), cmdPlan(a), cmdApprove(a), cmdRehearse(a), cmdVerify(a), cmdManifest(a), cmdExperiment(a), cmdExport(a), cmdReplay(a), cmdSchedule(a), cmdCrosswalk(a), cmdBackup(a), cmdRestore(a), cmdAudit(a), cmdKeygen(a))
 	return root
 }
 
@@ -987,15 +987,17 @@ func cmdVerify(a *app) *cobra.Command {
 			return err
 		}
 		a.print(out, func(w io.Writer) {
-			fmt.Fprintf(w, "status\t%s\nsnapshot\t%s\nnote\t%s\n", out["status"], out["snapshot_digest"], out["note"])
+			fmt.Fprintf(w, "status\t%s\nreason\t%v\nsnapshot\t%s\nnote\t%s\n", out["status"], orEmpty(out["reason"]), out["snapshot_digest"], out["note"])
 		})
-		switch out["status"] {
-		case "RESOLVED":
+		// Exit 0: VERIFIED_CURRENT_STATE; 3: a target invariant still fails (reason
+		// STILL_MISMATCHED); 4: PARTIAL or UNKNOWN for any other reason.
+		switch {
+		case out["status"] == "VERIFIED_CURRENT_STATE":
 			return nil
-		case "STILL_MISMATCHED":
+		case out["reason"] == "STILL_MISMATCHED":
 			return &exitError{code: 3, msg: "mismatch still present"}
 		}
-		return &exitError{code: 4, msg: "inconclusive"}
+		return &exitError{code: 4, msg: fmt.Sprintf("%v (%v)", out["status"], orEmpty(out["reason"]))}
 	}}
 }
 

@@ -419,6 +419,30 @@ func (s *Server) effects(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, page[map[string]any]{Items: out})
 }
+func (s *Server) planManifest(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.PlanManifest(r.Context(), pp(r, "project"), pp(r, "plan"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) approveExperiment(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.ExperimentApprovalRequest](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.ApproveExperiment(r.Context(), pp(r, "project"), pp(r, "finding"), in)
+	s.respond(w, r, 201, v, err)
+}
+func (s *Server) startExperiment(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.ExperimentRequest](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.StartExperiment(r.Context(), pp(r, "project"), pp(r, "finding"), in, r.Header.Get("Idempotency-Key"))
+	s.respond(w, r, 202, v, err)
+}
+func (s *Server) listExperiments(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListExperiments(r.Context(), pp(r, "project"), pp(r, "finding"))
+	s.respond(w, r, 200, page[domain.Experiment]{Items: v}, err)
+}
 func (s *Server) exportPlan(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.ExportBundle(r.Context(), pp(r, "project"), service.ExportRequest{PlanID: pp(r, "plan")})
 	s.respond(w, r, 201, v, err)
