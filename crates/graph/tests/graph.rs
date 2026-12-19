@@ -67,7 +67,7 @@ fn finding(lid: &str, cat: Category, expected: i64, actual: i64) -> Finding {
 }
 
 fn input(events: Vec<CanonicalEvent>, findings: Vec<Finding>) -> GraphInput {
-    GraphInput { events, findings, gaps: vec![], parents: BTreeMap::new(), focus: vec![], max_depth: 6, max_nodes: 2000 }
+    GraphInput { events, findings, gaps: vec![], parents: BTreeMap::new(), focus: vec![], max_depth: 6, max_nodes: 2000, ..Default::default() }
 }
 
 /// T-18: explicit causation, identity and timing edges are distinct kinds; a missing cause
