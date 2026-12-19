@@ -31,3 +31,6 @@ No item is `accepted` yet: acceptance needs an independent reviewer (SD-08).
   systems groups their events. Those groups only produce `inferred` hypotheses.
 - Handlers are recognised only from an event field named `handler`, and outbox rows only by entity
   type name.
+- A bundle exported by the earlier engine replays with `graph_digest_match: false` on this one: the
+  graph contract changed (edge direction, node positions and entity versions). The engine version
+  in the manifest was not bumped, so the replay result does not say why (D-4).
