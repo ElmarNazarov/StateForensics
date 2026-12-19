@@ -850,12 +850,18 @@ fn mark_cycles(g: &mut Graph) {
     g.cycles = cycles;
 }
 
-/// Bounded BFS (undirected) from focus nodes.
+/// Bounded BFS (undirected) from focus nodes. Handler nodes are kept but never expanded:
+/// being processed by the same handler is no linkage between events.
 pub fn subgraph(g: &Graph, focus: &[String], max_depth: usize, max_nodes: usize) -> Graph {
+    let leaves: BTreeSet<&str> = g.nodes.iter().filter(|n| n.kind == NodeKind::Handler).map(|n| n.id.as_str()).collect();
     let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for e in &g.edges {
-        adj.entry(e.src.as_str()).or_default().push(e.dst.as_str());
-        adj.entry(e.dst.as_str()).or_default().push(e.src.as_str());
+        if !leaves.contains(e.src.as_str()) {
+            adj.entry(e.src.as_str()).or_default().push(e.dst.as_str());
+        }
+        if !leaves.contains(e.dst.as_str()) {
+            adj.entry(e.dst.as_str()).or_default().push(e.src.as_str());
+        }
     }
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut q: VecDeque<(&str, usize)> = VecDeque::new();

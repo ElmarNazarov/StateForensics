@@ -74,6 +74,8 @@ The graph-linked part of SF-FR-24 is implemented here; the requirement itself is
   `revision`. `outside_validity` adds the flag `crosswalk_invalid`.
 - Strongly connected components of the unambiguous ordering edges, self-loops included, are
   cycles. Every ordering edge inside one is flagged `cycle` (never dropped).
+- The focused subgraph is a bounded breadth-first walk from the focus entities over all edges,
+  except that handler nodes are kept and never walked through: sharing a handler links nothing.
 
 ### Timeline (SF-FR-20)
 
