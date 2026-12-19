@@ -285,6 +285,9 @@ func (s *Server) routes(r chi.Router) {
 		r.Post("/findings/{finding}/investigate", s.investigate)
 		r.Post("/findings/{finding}/review", s.reviewFinding)
 		r.Post("/findings/{finding}/recovery-plans", s.createPlan)
+		r.Post("/findings/{finding}/experiments", s.startExperiment)
+		r.Get("/findings/{finding}/experiments", s.listExperiments)
+		r.Post("/findings/{finding}/experiments/approvals", s.approveExperiment)
 		r.Post("/findings/{finding}/export", s.exportFinding)
 
 		r.Get("/recovery-plans", s.listPlans)
@@ -293,6 +296,7 @@ func (s *Server) routes(r chi.Router) {
 		r.Post("/recovery-plans/{plan}/lab-rehearse", s.rehearse)
 		r.Get("/recovery-plans/{plan}/trials", s.trials)
 		r.Get("/recovery-plans/{plan}/effects", s.effects)
+		r.Get("/recovery-plans/{plan}/manifest", s.planManifest)
 		r.Post("/recovery-plans/{plan}/export", s.exportPlan)
 		r.Post("/recovery-plans/{plan}/verify-current-state", s.verifyCurrent)
 

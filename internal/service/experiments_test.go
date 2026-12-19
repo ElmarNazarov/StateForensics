@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -75,5 +76,44 @@ func TestExperimentsUseRealCheckNamesAndTestedHypothesis(t *testing.T) {
 		if x["reproduced"] == true {
 			t.Fatalf("trial without a failing negative control counted as reproduction: %v", x)
 		}
+	}
+}
+
+// SF-FR-22: a completed cause-injection experiment bound to the finding's current signature
+// is reported with its outcome (a reproduced one is what raises a hypothesis to
+// EXPERIMENT_SUPPORTED); an experiment of an older finding revision, a failed run, or one
+// that did not reproduce the violation supports nothing.
+func TestExperimentsForReportsCauseInjectionBoundToSignature(t *testing.T) {
+	s := newBareSvc(t)
+	ctx := context.Background()
+	f := domain.FindingRecord{ID: "f9", ProjectID: "p9", Category: "CONFIRMED_MISMATCH", Signature: "sig-now"}
+	if err := s.Store.Create(ctx, storage.KFinding, "p9", f.ID, f); err != nil {
+		t.Fatal(err)
+	}
+	put := func(id, sig, status string, reproduced bool) {
+		e := domain.Experiment{ID: id, ProjectID: "p9", FindingID: "f9", FindingSignature: sig, HypothesisKind: "downstream_processing_failure", Fault: "handler_failure",
+			Profile: "compose-demo@1", FixtureVersion: "compose-demo@1+fixture.3", Status: status, Reproduced: reproduced}
+		if err := s.Store.Create(ctx, storage.KExperiment, "p9", id, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("exp_ok", "sig-now", "COMPLETED", true)
+	put("exp_old", "sig-before", "COMPLETED", true)
+	put("exp_err", "sig-now", "ERROR", false)
+	put("exp_no", "sig-now", "COMPLETED", false)
+	got := s.experimentsFor(ctx, "p9", "f9")
+	byID := map[string]map[string]any{}
+	for _, x := range got {
+		byID[fmt.Sprint(x["trial_id"])] = x
+	}
+	if len(got) != 2 || byID["exp_ok"] == nil || byID["exp_no"] == nil {
+		t.Fatalf("experiments = %v", got)
+	}
+	ok := byID["exp_ok"]
+	if ok["reproduced"] != true || ok["evidence"] != "cause_injection" || ok["profile"] != "compose-demo@1" || ok["fixture_version"] != "compose-demo@1+fixture.3" {
+		t.Fatalf("reproduced experiment = %v", ok)
+	}
+	if byID["exp_no"]["reproduced"] != false {
+		t.Fatalf("non-reproduced experiment = %v", byID["exp_no"])
 	}
 }
