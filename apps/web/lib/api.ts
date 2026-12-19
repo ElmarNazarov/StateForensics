@@ -2,36 +2,58 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, BASE, fetchBlob, problem } from "./http";
+import { ApiError, BASE, closeSession, currentSession, fetchBlob, openSession, problem, sessionInit } from "./http";
 
 export { ApiError };
-const KEY = "sf_token";
+// Only the session's CSRF token is kept in the tab: the session secret itself is in an
+// HttpOnly cookie, and no API token is ever stored by the console.
+const KEY = "sf_csrf";
 
+/** The CSRF token of the browser session ("" when signed out). */
 export function getToken(): string {
   if (typeof window === "undefined") return "";
   return window.sessionStorage.getItem(KEY) ?? "";
 }
 
-export function setToken(t: string) {
+function setCSRF(t: string) {
   if (t) window.sessionStorage.setItem(KEY, t);
   else window.sessionStorage.removeItem(KEY);
   window.dispatchEvent(new Event("sf-token"));
 }
 
+/** Signs in: exchanges a personal API token once for a short-lived browser session. */
+export async function signIn(token: string): Promise<void> {
+  const s = await openSession(token);
+  setCSRF(s.csrf_token);
+}
+
+/** Restores the session of this browser (another tab or a reload); "" when there is none. */
+export async function resumeSession(): Promise<string> {
+  const s = await currentSession().catch(() => null);
+  setCSRF(s?.csrf_token ?? "");
+  return s?.csrf_token ?? "";
+}
+
+/** Signs out: revokes the session on the server and forgets it here. */
+export async function signOut(): Promise<void> {
+  try {
+    await closeSession(getToken());
+  } finally {
+    setCSRF("");
+  }
+}
+
 export async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, headers: Record<string, string> = {}): Promise<T> {
-  const h: Record<string, string> = { Accept: "application/json", ...headers };
-  const tok = getToken();
-  if (tok) h.Authorization = `Bearer ${tok}`;
-  if (body !== undefined) h["Content-Type"] = "application/json";
-  const res = await fetch(BASE + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), signal, credentials: "omit" });
+  const res = await fetch(BASE + path, sessionInit(method, getToken(), body, signal, headers));
+  if (res.status === 401 && getToken()) setCSRF(""); // session expired or revoked: show sign-in
   if (!res.ok) throw await problem(res);
   const text = await res.text();
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-/** GET a binary body (e.g. a bundle zip) from the API base; throws ApiError on failure. */
+/** GET a binary body (e.g. a bundle zip) from the API base with the session cookie. */
 export function download(path: string): Promise<Blob> {
-  return fetchBlob(path, getToken());
+  return fetchBlob(path, "");
 }
 
 export const enc = encodeURIComponent;
