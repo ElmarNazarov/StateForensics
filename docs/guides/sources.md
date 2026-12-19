@@ -67,7 +67,7 @@ credential (`token`, `secret`, `password`, `signature`, `apikey`, `key`, `sig`, 
 |---|---|
 | `env://SF_SECRET_<PROJECT>__<NAME>` | an environment variable of the server process. `<PROJECT>` is the project id upper-cased, with every character other than A–Z and 0–9 replaced by `_`. Project `prj_01abc` and name `DSN` give `SF_SECRET_PRJ_01ABC__DSN`. |
 | `file://<name>` | the file `$SF_DATA_DIR/secrets/<project-id>/<name>`, trimmed. Relative paths only; no `..`, no absolute path, no symlinked directory. |
-| `vault://...` | accepted by validation, but this build has **no** Vault resolver: ingest fails with "unsupported secret reference scheme". |
+| `vault://<path>[#<field>]` | HashiCorp Vault KV version 2: the field (default `value`) of the secret at `<mount>/data/<prefix>/<project-id>/<path>` (defaults `secret` and `stateforensics`). The server adds the project id, so a path is always relative to the project's own prefix; segments are letters, digits, `.`, `_`, `-`, without `..`. Needs `SF_VAULT_ADDR` and `SF_VAULT_TOKEN_FILE` (see [operations](operations.md#configuration)); without them resolution fails with a message naming those settings. |
 
 A project can never name another project's env secret, a shared `SF_SECRET_*` variable
 without its own project prefix, or platform configuration such as `SF_DATABASE_URL`. Every
