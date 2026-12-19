@@ -230,8 +230,11 @@ func SecretRefProblemFor(project, ref string) string {
 		pre = ProjectSecretEnvPrefix(project)
 	}
 	switch {
-	case ref == "" || strings.HasPrefix(ref, "vault://"):
+	case ref == "":
 		return ""
+	case strings.HasPrefix(ref, "vault://"):
+		_, _, problem := ParseVaultRef(ref)
+		return problem
 	case strings.HasPrefix(ref, "env://"):
 		name := strings.TrimPrefix(ref, "env://")
 		if ValidSecretEnvName(name) {
@@ -286,11 +289,13 @@ func suggestSecretEnvSuffix(name string) string {
 // EnvSecrets resolves env:// (SF_SECRET_* only) and file:// references (inside FileRoot,
 // which the service scopes to the project's own secrets directory). With Scoped set (the
 // service always sets it) env:// names must also carry ProjectSecretEnvPrefix(Project).
-// vault:// requires an external resolver.
+// vault:// references are read from HashiCorp Vault (KV v2) under the project's own
+// prefix when Vault is configured.
 type EnvSecrets struct {
 	FileRoot string
 	Project  string
 	Scoped   bool
+	Vault    *VaultKV
 }
 
 func (e EnvSecrets) Resolve(ref string) (string, error) {
@@ -328,6 +333,21 @@ func (e EnvSecrets) Resolve(ref string) (string, error) {
 			return "", fmt.Errorf("secret %s cannot be read: %w", ref, errors.Unwrap(err))
 		}
 		return strings.TrimSpace(string(b)), nil
+	case strings.HasPrefix(ref, "vault://"):
+		if e.Vault == nil {
+			return "", fmt.Errorf("secret %s: vault:// references need Vault configured on the server (SF_VAULT_ADDR and SF_VAULT_TOKEN_FILE)", ref)
+		}
+		if e.Project == "" {
+			return "", fmt.Errorf("secret %s: vault:// references are resolved only for a project", ref)
+		}
+		path, field, _ := ParseVaultRef(ref)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		v, err := e.Vault.Read(ctx, e.Project, path, field)
+		if err != nil {
+			return "", fmt.Errorf("secret %s: %w", ref, err)
+		}
+		return v, nil
 	default:
 		return "", fmt.Errorf("unsupported secret reference scheme in %q", ref)
 	}
