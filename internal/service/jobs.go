@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -316,13 +317,30 @@ func (j *Jobs) Reap(ctx context.Context) int {
 	return n
 }
 
+// GetJob returns a job of a project the caller can read; any other job is not found. Job
+// results summarise evidence (reconciliation counts, lab verdicts), so they are withheld
+// from callers without evidence.read, except ingest results (operational counts). A
+// source-restricted principal sees only ingest jobs of its own sources.
 func (s *Service) GetJob(ctx context.Context, id string) (domain.Job, error) {
 	var job domain.Job
 	if err := s.Store.Get(ctx, storage.KJob, storage.GlobalProject, id, &job); err != nil {
 		return job, err
 	}
-	if _, err := s.authorize(ctx, job.ProjectID, auth.ProjectRead); err != nil {
+	p, err := s.authorize(ctx, job.ProjectID, auth.ProjectRead)
+	if err != nil {
 		return domain.Job{}, storage.ErrNotFound
+	}
+	if len(p.Sources) > 0 {
+		var in struct {
+			SourceID string `json:"source_id"`
+		}
+		_ = json.Unmarshal(job.Input, &in)
+		if job.Kind != "ingest" || !slices.Contains(p.Sources, in.SourceID) {
+			return domain.Job{}, storage.ErrNotFound
+		}
+	}
+	if job.Kind != "ingest" && s.Authz.Authorize(ctx, p, job.ProjectID, auth.EvidenceRead) != nil {
+		job.Result = nil
 	}
 	return job, nil
 }

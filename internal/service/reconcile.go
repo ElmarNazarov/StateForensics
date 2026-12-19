@@ -606,6 +606,11 @@ func (s *Service) ListFindings(ctx context.Context, project string, f FindingFil
 	}
 	where := map[string]any{}
 	if f.ReconciliationID != "" {
+		// A reconciliation id of another project (or none) is not found, never an empty page.
+		var rec domain.Reconciliation
+		if err := s.Store.Get(ctx, storage.KReconciliation, project, f.ReconciliationID, &rec); err != nil {
+			return nil, "", err
+		}
 		where["reconciliation_id"] = f.ReconciliationID
 	}
 	if f.Category != "" {

@@ -105,6 +105,10 @@ func (s *Service) ApproveRuleSet(ctx context.Context, project, id string) (domai
 	}
 	var rs domain.RuleSet
 	self := false
+	selfOK, pol, err := s.selfApproval(ctx, project)
+	if err != nil {
+		return domain.RuleSet{}, err
+	}
 	err = s.Store.Update(ctx, storage.KRuleSet, project, id, &rs, func() error {
 		if rs.Status == "invalid" {
 			return Invalid("invalid rule sets cannot be approved")
@@ -113,17 +117,18 @@ func (s *Service) ApproveRuleSet(ctx context.Context, project, id string) (domai
 			return nil
 		}
 		if rs.CreatedBy == p.Subject {
-			if !s.Cfg.AllowSelfApproval {
+			if !selfOK {
 				return Denied("reviewer must differ from the author")
 			}
 			self = true
 		}
 		now := s.Now()
 		rs.Status, rs.ApprovedBy, rs.ApprovedAt = "approved", p.Subject, &now
+		rs.PolicyVersion, rs.PolicyHash = pol.Version, pol.Hash
 		return nil
 	})
 	if err == nil {
-		s.audit(ctx, project, "rules.approve", id, map[string]any{"hash": rs.Hash, "self_approved": self})
+		s.audit(ctx, project, "rules.approve", id, map[string]any{"hash": rs.Hash, "self_approved": self, "policy_version": pol.Version, "policy_hash": pol.Hash})
 	}
 	return rs, err
 }
