@@ -42,6 +42,15 @@ export interface VerificationResult {
   /** Source id → the ingest batch (snapshot) this verification read. */
   source_batches?: Record<string, string>;
 }
+/** An API token or browser session as listed by the API; the secret and its hash are never returned. */
+export interface APIToken {
+  id: string; subject: string; scopes?: string[] | null; projects?: string[] | null; sources?: string[] | null; expires_at: string; created_at: string;
+  /** "" for an API token, "session" for a browser session. */
+  kind?: "" | "session"; parent_id?: string; origin?: string; revoked_at?: string; revoked_by?: string;
+}
+/** A newly issued token: `token` is the secret, shown once. */
+export interface TokenIssued { token: string; id: string; expires_at: string; scopes?: string[] | null; projects?: string[] | null; sources?: string[] | null }
+export interface TokenRequest { subject?: string; scopes?: string[]; projects?: string[]; sources?: string[]; ttl_hours?: number }
 /**
  * `trusted` is true only when the deployment's own key signed the bundle. A key passed to
  * `replay(zip, key)` is the caller's claim: a match is reported in `signer_matches_supplied_key`.
@@ -116,6 +125,13 @@ export class Client {
       await new Promise((r) => setTimeout(r, pollMs));
     }
   }
+
+  /** Issue an API token; restrictions (scopes, projects, sources, lifetime) only narrow the caller's. */
+  issueToken(req: TokenRequest = {}) { return this.request<TokenIssued>("POST", "/v1/tokens", req); }
+  /** Your tokens and browser sessions (global admins: another subject, or "*"). */
+  async tokens(subject = "") { return (await this.request<Page<APIToken>>("GET", "/v1/tokens" + (subject ? `?subject=${enc(subject)}` : ""))).items; }
+  /** Revoke a token or session and every token minted with it; effective immediately and idempotent. */
+  revokeToken(id: string) { return this.request<APIToken>("POST", `/v1/tokens/${enc(id)}/revoke`); }
 
   createProject(name: string) { return this.request<Project>("POST", "/v1/projects", { name }); }
   async projects() { return (await this.request<Page<Project>>("GET", "/v1/projects")).items; }

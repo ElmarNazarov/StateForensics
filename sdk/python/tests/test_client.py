@@ -23,6 +23,10 @@ class Fake(BaseHTTPRequestHandler):
 
     def do_GET(self):
         Fake.calls.append(("GET", self.path, self.headers.get("Authorization")))
+        if self.path == "/v1/tokens?subject=%2A":
+            return self._send(200, {"items": [{"id": "tok_1", "subject": "alice"}, {"id": "tok_2", "subject": "bob", "kind": "session"}]})
+        if self.path == "/v1/tokens":
+            return self._send(200, {"items": [{"id": "tok_1", "subject": "alice"}]})
         if self.path.startswith("/v1/jobs/job_1"):
             return self._send(200, {"id": "job_1", "state": "SUCCEEDED", "result": {"reconciliation_id": "rec_1"}})
         if self.path == "/v1/projects/p%2F1/findings?category=CONFIRMED_MISMATCH":
@@ -38,6 +42,10 @@ class Fake(BaseHTTPRequestHandler):
         Fake.calls.append(("POST", self.path, self.headers.get("Idempotency-Key"), body))
         if self.path.endswith("/reconciliations"):
             return self._send(202, {"id": "job_1", "state": "QUEUED"})
+        if self.path == "/v1/tokens":
+            return self._send(201, {"token": "sf_new", "id": "tok_3", "expires_at": "2026-12-27T00:00:00Z", "scopes": body.get("scopes"), "sources": body.get("sources")})
+        if self.path == "/v1/tokens/tok_1/revoke":
+            return self._send(200, {"id": "tok_1", "revoked_at": "2026-12-20T00:00:00Z", "revoked_by": "alice"})
         if self.path.endswith("/approvals"):
             return self._send(403, {"code": "POLICY_DENIED", "detail": "author cannot approve", "status": 403, "request_id": "req_2"}, "application/problem+json")
         self._send(404, {"code": "NOT_FOUND", "detail": "nope"})
@@ -73,3 +81,17 @@ def test_problem_json_becomes_api_error(client):
 
 def test_no_live_execution_surface():
     assert not [m for m in dir(Client) if "execute" in m or "apply" in m]
+
+
+def test_tokens_list_issue_and_revoke(client):
+    assert [t["id"] for t in client.tokens()] == ["tok_1"]
+    assert [t["id"] for t in client.tokens(subject="*")] == ["tok_1", "tok_2"]
+    issued = client.issue_token(scopes=["read", "ingest"], projects=["prj_1"], sources=["src_erp"], ttl_hours=24)
+    assert issued["token"] == "sf_new" and issued["sources"] == ["src_erp"]
+    post = [c for c in Fake.calls if c[0] == "POST" and c[1] == "/v1/tokens"][-1]
+    assert post[3] == {"subject": "", "scopes": ["read", "ingest"], "projects": ["prj_1"], "sources": ["src_erp"], "ttl_hours": 24}
+    revoked = client.revoke_token("tok_1")
+    assert revoked["revoked_at"] and revoked["revoked_by"] == "alice"
+    with pytest.raises(APIError) as e:
+        client.revoke_token("tok_other")
+    assert e.value.code == "NOT_FOUND"
