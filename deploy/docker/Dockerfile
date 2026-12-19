@@ -38,6 +38,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=engine /sf-engine /usr/local/bin/sf-engine
 COPY --from=go /out/ /usr/local/bin/
 COPY --from=web /web/out /usr/share/stateforensics/web
+# The API refuses this non-loopback plaintext listener unless SF_TLS_CERT/SF_TLS_KEY,
+# SF_TLS_TERMINATED_UPSTREAM=true (trusted TLS proxy) or SF_LISTEN_PUBLISHED_LOOPBACK_ONLY=true
+# (port published on the host loopback only) is set; Compose and Helm set one of them.
 ENV SF_ENGINE_BIN=/usr/local/bin/sf-engine \
     SF_WEB_DIR=/usr/share/stateforensics/web \
     SF_DATA_DIR=/data \

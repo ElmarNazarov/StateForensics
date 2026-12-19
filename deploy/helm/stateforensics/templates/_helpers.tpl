@@ -22,6 +22,12 @@ an existing S3 install is never moved to a new ReadWriteMany claim by an upgrade
 {{- if and .Values.s3.enabled (not .Values.s3.endpoint) }}
 {{- fail "stateforensics: s3.enabled=true requires s3.endpoint" }}
 {{- end }}
+{{- if not (or .Values.api.tls.existingSecret .Values.api.tls.terminatedUpstream) }}
+{{- fail "stateforensics: the API must not serve plaintext on the pod network; set api.tls.existingSecret (a kubernetes.io/tls Secret) or, when an Ingress or service mesh terminates TLS in front of it, api.tls.terminatedUpstream=true" }}
+{{- end }}
+{{- if and (ne .Values.service.type "ClusterIP") (not .Values.api.tls.existingSecret) }}
+{{- fail "stateforensics: a NodePort or LoadBalancer service would expose the API without TLS; set api.tls.existingSecret or keep service.type=ClusterIP behind a TLS-terminating Ingress" }}
+{{- end }}
 {{- if not (or (include "sf.sharedData" .) .Values.bundleSigning.existingSecret) }}
 {{- fail "stateforensics: pods would each generate their own bundle signing key; create a Secret from `stateforensics keygen` (SF_BUNDLE_SIGNING_KEY, SF_BUNDLE_PUBLIC_KEY) and set bundleSigning.existingSecret, or use a shared /data volume (persistence)" }}
 {{- end }}
@@ -71,6 +77,9 @@ containers:
       - { name: data, mountPath: /data }
       - { name: imports, mountPath: /imports, readOnly: true }
       - { name: tmp, mountPath: /tmp }
+      {{- if .tls }}
+      - { name: tls, mountPath: /tls, readOnly: true }
+      {{- end }}
 volumes:
   - name: data
     {{- with (include "sf.sharedData" .root) }}
@@ -86,4 +95,8 @@ volumes:
     {{- end }}
   - name: tmp
     emptyDir: {}
+  {{- with .tls }}
+  - name: tls
+    secret: { secretName: {{ . }} }
+  {{- end }}
 {{- end -}}
