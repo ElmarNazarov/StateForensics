@@ -41,7 +41,14 @@ fn unaffected_controls_must_be_unchanged() {
     // A control field change that keeps every rule passing still fails the plan.
     let mut touched = base.after.clone();
     touched[1].sources.get_mut("warehouse").unwrap().fields.insert("note".into(), sf_canonical::Value::str("x"));
-    let o = verify(&VerifyInput { after: touched.clone(), idempotent_after: Some(touched.clone()), fresh_after: Some(touched.clone()), restart_after: Some(touched.clone()), reorder_after: Some(touched), ..base.clone() });
+    let o = verify(&VerifyInput {
+        after: touched.clone(),
+        idempotent_after: Some(touched.clone()),
+        fresh_after: Some(touched.clone()),
+        restart_after: Some(touched.clone()),
+        reorder_after: Some(touched),
+        ..base.clone()
+    });
     assert_eq!(o.verdict, Verdict::Failed);
     assert!(!check(&o, "controls_unchanged").passed);
     assert!(!check(&o, "unaffected_entities_unchanged").passed);
@@ -100,11 +107,7 @@ fn restart_reorder_and_newer_version_cases() {
     let refused = VerifyInput { conflict_after: Some(cb), conflict_rejections: vec!["409 precondition digest is stale".into()], ..base.clone() };
     assert_eq!(verify(&refused).verdict, Verdict::LabVerified);
     // Any robustness run missing → UNKNOWN, never LAB_VERIFIED.
-    for v in [
-        VerifyInput { restart_after: None, ..base.clone() },
-        VerifyInput { reorder_after: None, ..base.clone() },
-        VerifyInput { conflict_after: None, ..base.clone() },
-    ] {
+    for v in [VerifyInput { restart_after: None, ..base.clone() }, VerifyInput { reorder_after: None, ..base.clone() }, VerifyInput { conflict_after: None, ..base.clone() }] {
         assert_eq!(verify(&v).verdict, Verdict::Unknown);
     }
 }

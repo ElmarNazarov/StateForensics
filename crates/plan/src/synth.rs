@@ -183,7 +183,9 @@ fn precondition_holds(p: &Precondition, f: &Finding, view: Option<&EntityView>) 
 /// both converge the field to the same authority value.
 fn commutes(a: &ModelEffect, b: &ModelEffect) -> bool {
     match (a, b) {
-        (ModelEffect::ReconcileToAuthority { authority_source: s1, authority_field: f1, .. }, ModelEffect::ReconcileToAuthority { authority_source: s2, authority_field: f2, .. }) => s1 == s2 && f1 == f2,
+        (ModelEffect::ReconcileToAuthority { authority_source: s1, authority_field: f1, .. }, ModelEffect::ReconcileToAuthority { authority_source: s2, authority_field: f2, .. }) => {
+            s1 == s2 && f1 == f2
+        }
         _ => a == b,
     }
 }
@@ -503,7 +505,16 @@ pub fn synthesize(req: &PlanRequest) -> PlanResult {
     let (manual, rest): (Vec<Candidate>, Vec<Candidate>) = all.into_iter().partition(|c| c.manual);
     let (mut ok, mut rejected): (Vec<Candidate>, Vec<Candidate>) = rest.into_iter().partition(|c| !c.blocked);
     ok.sort_by_key(|c| {
-        (!c.reversible, !c.idempotency_known, c.lab_profiles.is_empty(), c.touched_entities, c.actions.len(), c.estimated_seconds, c.actions.first().map(|a| kind_pref(a.kind)).unwrap_or(9), c.id.clone())
+        (
+            !c.reversible,
+            !c.idempotency_known,
+            c.lab_profiles.is_empty(),
+            c.touched_entities,
+            c.actions.len(),
+            c.estimated_seconds,
+            c.actions.first().map(|a| kind_pref(a.kind)).unwrap_or(9),
+            c.id.clone(),
+        )
     });
     if ok.len() > cons.max_candidates {
         for mut c in ok.split_off(cons.max_candidates) {
@@ -517,7 +528,11 @@ pub fn synthesize(req: &PlanRequest) -> PlanResult {
     }
     rejected.sort_by(|a, b| a.id.cmp(&b.id));
     let selected = ok.first().map(|c| c.id.clone());
-    let digest = sha256_ref(&(&ok.iter().map(|c| (&c.id, &c.actions)).collect::<Vec<_>>(), &rejected.iter().map(|c| (&c.id, &c.reasons)).collect::<Vec<_>>(), &manual.iter().map(|c| &c.id).collect::<Vec<_>>()));
+    let digest = sha256_ref(&(
+        &ok.iter().map(|c| (&c.id, &c.actions)).collect::<Vec<_>>(),
+        &rejected.iter().map(|c| (&c.id, &c.reasons)).collect::<Vec<_>>(),
+        &manual.iter().map(|c| &c.id).collect::<Vec<_>>(),
+    ));
     let mut note = "Ranked by minimal risk heuristics; not a claim of a globally minimal correction. Plans are executable only in a lab or model.".to_string();
     if truncated {
         note.push_str(&format!(" Enumeration stopped at the generation budget ({GENERATION_BUDGET} candidate sets/orders)."));

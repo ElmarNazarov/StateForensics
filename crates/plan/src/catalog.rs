@@ -281,10 +281,7 @@ pub fn validate_action<'c>(a: &ProposedAction, cat: &'c Catalog, current_precond
 
 fn adapter_id_ok(s: &str) -> bool {
     let Some((name, ver)) = s.split_once('@') else { return false };
-    !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_'))
-        && !ver.is_empty()
-        && ver.chars().all(|c| c.is_ascii_digit())
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_')) && !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit())
 }
 
 /// Structural validation of an approved action catalog (run when a rule set is created, so a
@@ -377,10 +374,7 @@ pub fn validate_catalog(cat: &Catalog) -> Vec<String> {
         }
     }
     // Kind-level dependency cycles make every candidate unsatisfiable.
-    let edges: BTreeMap<ActionKind, BTreeSet<ActionKind>> = kinds
-        .iter()
-        .map(|k| (*k, cat.actions.iter().filter(|d| d.kind == *k).flat_map(|d| d.depends_on.iter().copied()).collect()))
-        .collect();
+    let edges: BTreeMap<ActionKind, BTreeSet<ActionKind>> = kinds.iter().map(|k| (*k, cat.actions.iter().filter(|d| d.kind == *k).flat_map(|d| d.depends_on.iter().copied()).collect())).collect();
     fn visit(k: ActionKind, edges: &BTreeMap<ActionKind, BTreeSet<ActionKind>>, stack: &mut Vec<ActionKind>, done: &mut BTreeSet<ActionKind>) -> Option<Vec<ActionKind>> {
         if let Some(pos) = stack.iter().position(|x| *x == k) {
             return Some(stack[pos..].to_vec());
