@@ -32,6 +32,7 @@ pub struct SourceMapping {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ParentRef {
     #[serde(rename = "entityType")]
     pub entity_type: String,
@@ -66,6 +67,7 @@ pub struct CrosswalkEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FuzzyFeature {
     pub field: String,
     pub kind: String,
@@ -78,7 +80,14 @@ fn one() -> f64 {
     1.0
 }
 
+/// Fuzzy candidate policy (review only). Candidates are scored over the whole blocking
+/// block of a record (other sources only), then the best `maxCandidates` above `threshold`
+/// are kept: the cap never decides which candidates are scored. A block larger than
+/// `maxBlockSize` is not scored at all (the record stays unmatched with an explicit limit
+/// entry), and without blocking keys there is no block (fuzzy is refused at rule validation
+/// and does nothing at run time): no global all-pairs comparison (SF-NFR-02).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FuzzyCfg {
     #[serde(default)]
     pub enabled: bool,
@@ -92,6 +101,8 @@ pub struct FuzzyCfg {
     pub margin: f64,
     #[serde(default = "cap", rename = "maxCandidates")]
     pub max_candidates: usize,
+    #[serde(default = "block_cap", rename = "maxBlockSize")]
+    pub max_block_size: usize,
 }
 fn thr() -> f64 {
     0.9
@@ -101,6 +112,60 @@ fn mar() -> f64 {
 }
 fn cap() -> usize {
     50
+}
+fn block_cap() -> usize {
+    1000
+}
+
+/// Supported fuzzy feature kinds.
+pub const FUZZY_FEATURE_KINDS: &[&str] = &["jaro_winkler", "exact", "decimal_close", "date_within_days"];
+
+impl FuzzyCfg {
+    /// Configuration errors (empty when usable). Checked by rule validation.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.enabled {
+            return out;
+        }
+        if self.blocking_keys.is_empty() {
+            out.push("fuzzy matching needs at least one blocking key (no global all-pairs comparison)".into());
+        }
+        if self.features.is_empty() {
+            out.push("fuzzy matching needs at least one feature".into());
+        }
+        for f in &self.features {
+            if !FUZZY_FEATURE_KINDS.contains(&f.kind.as_str()) {
+                out.push(format!("fuzzy feature {}: unknown kind '{}'", f.field, f.kind));
+            }
+            if !(f.weight.is_finite() && f.weight > 0.0) {
+                out.push(format!("fuzzy feature {}: weight must be positive", f.field));
+            }
+        }
+        if !(0.0..=1.0).contains(&self.threshold) || !(0.0..=1.0).contains(&self.margin) {
+            out.push("fuzzy threshold and margin must be within 0..=1".into());
+        }
+        if self.max_candidates == 0 || self.max_candidates > 1000 {
+            out.push("fuzzy maxCandidates must be within 1..=1000".into());
+        }
+        if self.max_block_size == 0 || self.max_block_size > 100_000 {
+            out.push("fuzzy maxBlockSize must be within 1..=100000".into());
+        }
+        out
+    }
+}
+
+/// A record whose fuzzy candidates were limited: `candidate_cap` (more candidates above the
+/// threshold than `maxCandidates`; the best ones were kept), `block_cap` (block larger than
+/// `maxBlockSize`; nothing scored) or `no_blocking_keys` (fuzzy enabled without blocking
+/// keys; nothing scored).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FuzzyLimit {
+    pub record_ref: String,
+    pub kind: String,
+    /// Records of other sources in the record's block (all scored, except for `block_cap`).
+    pub pool: usize,
+    /// Candidates kept for review.
+    pub kept: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +227,9 @@ pub struct MatchOutput {
     pub conflicts: Vec<Conflict>,
     pub review_queue: Vec<Candidate>,
     pub stats: MatchStats,
+    /// Records whose fuzzy candidates were limited, by record ref.
+    #[serde(default)]
+    pub fuzzy_limits: Vec<FuzzyLimit>,
     pub digest: String,
 }
 
@@ -278,7 +346,15 @@ pub fn run(input: &MatchInput) -> MatchOutput {
 
     // Bounded fuzzy candidates for unmatched records (review only).
     let mut review_queue = Vec::new();
-    if let Some(fz) = input.fuzzy.as_ref().filter(|f| f.enabled) {
+    let mut fuzzy_limits = Vec::new();
+    if input.fuzzy.as_ref().is_some_and(|f| f.enabled && f.blocking_keys.is_empty()) {
+        // Fail closed: no blocking key means no block, never one global block.
+        for (rref, _) in assignments.iter().filter(|(_, a)| matches!(a, Assignment::Unmatched { .. })) {
+            stats.fuzzy_limit_hits += 1;
+            fuzzy_limits.push(FuzzyLimit { record_ref: rref.clone(), kind: "no_blocking_keys".into(), pool: 0, kept: 0 });
+        }
+    }
+    if let Some(fz) = input.fuzzy.as_ref().filter(|f| f.enabled && !f.blocking_keys.is_empty()) {
         let mut targets: BTreeMap<String, &MatchRecord> = BTreeMap::new();
         for (rref, a) in &assignments {
             if let Assignment::Matched { logical_id, .. } = a {
@@ -292,27 +368,51 @@ pub fn run(input: &MatchInput) -> MatchOutput {
                 blocks.entry(b).or_default().push((lid, r));
             }
         }
-        let unmatched: Vec<&MatchRecord> = input.records.iter().filter(|r| matches!(assignments.get(&r.record_ref), Some(Assignment::Unmatched { .. }))).collect();
-        let scored: Vec<(String, Vec<Candidate>, bool)> = unmatched
+        // Record-ref order (not input order), so the review queue and the digest do not
+        // depend on how the records were delivered.
+        let mut unmatched: Vec<&MatchRecord> = input.records.iter().filter(|r| matches!(assignments.get(&r.record_ref), Some(Assignment::Unmatched { .. }))).collect();
+        unmatched.sort_by(|a, b| a.record_ref.cmp(&b.record_ref));
+        unmatched.dedup_by(|a, b| a.record_ref == b.record_ref);
+        // Per unmatched record: the block's targets from other sources, all scored (up to the
+        // block cap), ranked by score then logical id, then the best `max_candidates` above
+        // the threshold kept. The margin test uses the full ranking.
+        enum Scored {
+            Candidates { above: Vec<Candidate>, pool: usize },
+            BlockOverCap { pool: usize },
+        }
+        let scored: Vec<(String, Scored)> = unmatched
             .par_iter()
             .map(|r| {
-                let Some(b) = block_of(r) else { return (r.record_ref.clone(), vec![], false) };
-                let pool = blocks.get(&b).map(Vec::as_slice).unwrap_or(&[]);
-                let limited = pool.len() > fz.max_candidates;
-                let mut cands: Vec<Candidate> = pool.iter().filter(|(_, t)| t.source != r.source).take(fz.max_candidates).map(|(lid, t)| score(r, t, lid, fz)).collect();
-                cands.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.logical_id.cmp(&b.logical_id)));
-                (r.record_ref.clone(), cands, limited)
+                let Some(b) = block_of(r) else { return (r.record_ref.clone(), Scored::Candidates { above: vec![], pool: 0 }) };
+                let pool: Vec<&(&String, &MatchRecord)> = blocks.get(&b).map(Vec::as_slice).unwrap_or(&[]).iter().filter(|(_, t)| t.source != r.source).collect();
+                if pool.len() > fz.max_block_size {
+                    return (r.record_ref.clone(), Scored::BlockOverCap { pool: pool.len() });
+                }
+                let mut above: Vec<Candidate> = pool.iter().map(|(lid, t)| score(r, t, lid, fz)).filter(|c| c.score >= fz.threshold).collect();
+                above.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.logical_id.cmp(&b.logical_id)));
+                (r.record_ref.clone(), Scored::Candidates { above, pool: pool.len() })
             })
             .collect();
-        for (rref, cands, limited) in scored {
-            if limited {
-                stats.fuzzy_limit_hits += 1;
-            }
-            let above: Vec<&Candidate> = cands.iter().filter(|c| c.score >= fz.threshold).collect();
-            if above.is_empty() {
+        for (rref, sc) in scored {
+            let (all_above, pool) = match sc {
+                Scored::BlockOverCap { pool } => {
+                    stats.fuzzy_limit_hits += 1;
+                    fuzzy_limits.push(FuzzyLimit { record_ref: rref.clone(), kind: "block_cap".into(), pool, kept: 0 });
+                    assignments.insert(rref.clone(), Assignment::Unmatched { reason: "fuzzy_block_over_limit".into() });
+                    continue;
+                }
+                Scored::Candidates { above, pool } => (above, pool),
+            };
+            if all_above.is_empty() {
                 continue;
             }
-            let clear_winner = above.len() == 1 || above[0].score - above[1].score >= fz.margin;
+            // Margin over the full ranking: a runner-up beyond the cap still counts.
+            let clear_winner = all_above.len() == 1 || all_above[0].score - all_above[1].score >= fz.margin;
+            if all_above.len() > fz.max_candidates {
+                stats.fuzzy_limit_hits += 1;
+                fuzzy_limits.push(FuzzyLimit { record_ref: rref.clone(), kind: "candidate_cap".into(), pool, kept: fz.max_candidates });
+            }
+            let above: Vec<&Candidate> = all_above.iter().take(fz.max_candidates).collect();
             let reason = if !clear_winner {
                 "fuzzy_margin_insufficient"
             } else if et.regulated {
@@ -360,8 +460,8 @@ pub fn run(input: &MatchInput) -> MatchOutput {
     for (lid, records) in unresolved {
         conflicts.push(Conflict { kind: "unresolved_parent".into(), logical_id: lid, records });
     }
-    let digest = sha256_ref(&(&assignments, &conflicts, &review_queue));
-    MatchOutput { assignments, entities, parents, conflicts, review_queue, stats, digest }
+    let digest = sha256_ref(&(&assignments, &conflicts, &review_queue, &fuzzy_limits));
+    MatchOutput { assignments, entities, parents, conflicts, review_queue, stats, fuzzy_limits, digest }
 }
 
 /// Parent logical id of a child record. With the parent's config, the ref uses the parent's
@@ -577,6 +677,7 @@ mod tests {
             threshold: 0.8,
             margin: 0.05,
             max_candidates: 2,
+            max_block_size: 1000,
         };
         let mut records = vec![rec("x", "crm", "C-1", &[("name", Value::str("Acme Ltd")), ("city", Value::str("Riga"))])];
         for i in 0..5 {
@@ -591,6 +692,63 @@ mod tests {
             other => panic!("expected ambiguous, got {other:?}"),
         }
         assert_eq!(out.stats.fuzzy_limit_hits, 1);
+    }
+
+    fn fuzzy_cfg(max_candidates: usize, max_block_size: usize) -> FuzzyCfg {
+        FuzzyCfg {
+            enabled: true,
+            blocking_keys: vec!["city".into()],
+            features: vec![FuzzyFeature { field: "name".into(), kind: "jaro_winkler".into(), weight: 1.0, param: None }],
+            threshold: 0.8,
+            margin: 0.05,
+            max_candidates,
+            max_block_size,
+        }
+    }
+
+    /// SF-FR-12 / SF-NFR-02: every target of the block is scored before the candidate cap
+    /// applies, so the best candidate is never dropped because of its position in the block.
+    #[test]
+    fn fuzzy_scores_whole_block_before_capping() {
+        let mx = SourceMapping { use_crosswalk: true, ..Default::default() };
+        let mut records = vec![rec("x", "crm", "C-1", &[("name", Value::str("Zeta Logistics")), ("city", Value::str("Riga"))])];
+        // Ten weak (but above-threshold) targets sort before the exact one by logical id.
+        for i in 0..10 {
+            records.push(rec(&format!("t{i}"), "erp", &format!("0{i}"), &[("order_no", Value::id(format!("0{i}"))), ("name", Value::str("Zeta Logistic")), ("city", Value::str("Riga"))]));
+        }
+        records.push(rec("best", "erp", "99", &[("order_no", Value::id("99")), ("name", Value::str("Zeta Logistics")), ("city", Value::str("Riga"))]));
+        let out =
+            run(&MatchInput { entity_type: et(&[("erp", SourceMapping::default()), ("crm", mx)]), records, crosswalk: vec![], fuzzy: Some(fuzzy_cfg(2, 1000)), as_of: None, parent_entity_type: None });
+        let Assignment::Ambiguous { candidates, .. } = &out.assignments["x"] else { panic!("{:?}", out.assignments["x"]) };
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0], "order:99", "best candidate ranked first: {candidates:?}");
+        assert_eq!(out.fuzzy_limits, vec![FuzzyLimit { record_ref: "x".into(), kind: "candidate_cap".into(), pool: 11, kept: 2 }]);
+        assert_eq!(out.stats.fuzzy_limit_hits, 1);
+    }
+
+    /// A block over `maxBlockSize` is not scored: the record stays unmatched with an explicit
+    /// limit entry (no partial, order-dependent candidate list). Without blocking keys there
+    /// is no global block either.
+    #[test]
+    fn fuzzy_block_over_cap_and_missing_blocking_keys_fail_closed() {
+        let mx = SourceMapping { use_crosswalk: true, ..Default::default() };
+        let mut records = vec![rec("x", "crm", "C-1", &[("name", Value::str("Acme Ltd")), ("city", Value::str("Riga"))])];
+        for i in 0..5 {
+            records.push(rec(&format!("t{i}"), "erp", &format!("{i}"), &[("order_no", Value::id(format!("{i}"))), ("name", Value::str("Acme Ltd")), ("city", Value::str("Riga"))]));
+        }
+        let cfg = || et(&[("erp", SourceMapping::default()), ("crm", mx.clone())]);
+        let out = run(&MatchInput { entity_type: cfg(), records: records.clone(), crosswalk: vec![], fuzzy: Some(fuzzy_cfg(2, 3)), as_of: None, parent_entity_type: None });
+        assert_eq!(out.assignments["x"], Assignment::Unmatched { reason: "fuzzy_block_over_limit".into() });
+        assert_eq!(out.fuzzy_limits, vec![FuzzyLimit { record_ref: "x".into(), kind: "block_cap".into(), pool: 5, kept: 0 }]);
+        assert!(out.review_queue.is_empty());
+        let no_keys = FuzzyCfg { blocking_keys: vec![], ..fuzzy_cfg(2, 1000) };
+        assert!(!no_keys.problems().is_empty());
+        let out = run(&MatchInput { entity_type: cfg(), records, crosswalk: vec![], fuzzy: Some(no_keys), as_of: None, parent_entity_type: None });
+        assert!(matches!(out.assignments["x"], Assignment::Unmatched { .. }));
+        assert!(out.review_queue.is_empty());
+        assert_eq!(out.fuzzy_limits[0].kind, "no_blocking_keys");
+        // Unknown policy keys are refused, not ignored.
+        assert!(serde_json::from_value::<FuzzyCfg>(serde_json::json!({"enabled": true, "blockingKeys": ["city"], "maxCandidate": 5})).is_err());
     }
 
     #[test]
@@ -738,6 +896,45 @@ mod tests {
             let out = run(&MatchInput { entity_type: et(&[("erp", m)]), records, crosswalk: vec![], fuzzy: None, as_of: None, parent_entity_type: None });
             for srcs in out.entities.values() {
                 for refs in srcs.values() { proptest::prop_assert_eq!(refs.len(), 1); }
+            }
+        }
+
+        /// SF-NFR-19 (match): a record belongs to at most one logical entity, a fuzzy score
+        /// never makes a record matched, and the result (digest) does not depend on the order
+        /// of the input records or of the crosswalk.
+        #[test]
+        fn record_in_at_most_one_entity_and_order_independent(
+            keys in proptest::collection::vec(("[a-c]{1,2}", 0usize..3, proptest::bool::ANY), 1..14),
+            rot in 0usize..14,
+        ) {
+            let sources = ["erp", "wms", "crm"];
+            let xw_map = SourceMapping { use_crosswalk: true, ..Default::default() };
+            let cfg = et(&[("erp", SourceMapping::default()), ("wms", SourceMapping { normalize: [("order_no".to_string(), "upper".to_string())].into(), ..Default::default() }), ("crm", xw_map)]);
+            let records: Vec<MatchRecord> = keys.iter().enumerate().map(|(i, (k, s, near))| {
+                let name = if *near { "Acme Ltd" } else { "Acme Limited" };
+                rec(&format!("r{i}"), sources[*s], k, &[("order_no", Value::id(k.clone())), ("name", Value::str(name)), ("city", Value::str("Riga"))])
+            }).collect();
+            let crosswalk: Vec<CrosswalkEntry> = keys.iter().filter(|(_, s, _)| *s == 2).map(|(k, _, near)| CrosswalkEntry {
+                source: "crm".into(), namespace: String::new(), external_id: k.clone(),
+                logical_id: format!("order:{}", if *near { k.clone() } else { k.to_uppercase() }), status: "approved".into(), valid_from: None, valid_to: None,
+            }).collect();
+            let fz = Some(fuzzy_cfg(3, 1000));
+            let a = run(&MatchInput { entity_type: cfg.clone(), records: records.clone(), crosswalk: crosswalk.clone(), fuzzy: fz.clone(), as_of: None, parent_entity_type: None });
+            let mut shuffled = records.clone();
+            shuffled.rotate_left(rot % records.len());
+            shuffled.reverse();
+            let mut xw2 = crosswalk.clone();
+            xw2.reverse();
+            let b = run(&MatchInput { entity_type: cfg, records: shuffled, crosswalk: xw2, fuzzy: fz, as_of: None, parent_entity_type: None });
+            proptest::prop_assert_eq!(&a.digest, &b.digest);
+            let mut seen = BTreeSet::new();
+            for srcs in a.entities.values() {
+                for refs in srcs.values() {
+                    for r in refs { proptest::prop_assert!(seen.insert(r.clone()), "{} in two entities", r); }
+                }
+            }
+            for asg in a.assignments.values() {
+                if let Assignment::Matched { method, .. } = asg { proptest::prop_assert!(!method.contains("fuzzy")); }
             }
         }
     }
