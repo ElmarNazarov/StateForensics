@@ -11,6 +11,12 @@ export interface TimelineNode {
   time?: string | null;
   uncertainty_ms?: number;
   strong_predecessors?: string[];
+  /** Conflict flags of the entry's ordering/identity edges (clock_conflict, cycle, ...). */
+  conflict_flags?: string[];
+  /** False for members of a strong cycle: the layer is not a position in a partial order. */
+  ordered?: boolean;
+  evidence_refs?: string[];
+  positions?: string[];
 }
 
 export interface GraphNode {
@@ -38,6 +44,8 @@ export function edgeStrength(kind: string): Strength | null {
   switch (kind) {
     case "explicit_causation":
     case "trace_parent":
+    case "producer_consumer":
+    case "outbox":
     case "transaction":
       return "causal";
     case "offset_contiguous":

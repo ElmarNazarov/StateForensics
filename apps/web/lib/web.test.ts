@@ -64,6 +64,14 @@ test("missing events become hollow nodes after the last observed layer", () => {
   assert.equal(edgeStrength("identity"), null);
 });
 
+// SF-FR-19: producer -> consumer and business change -> outbox links are explicit causation;
+// membership in a correlation group, trace or handler orders nothing and is not drawn.
+test("producer/consumer and outbox edges are causal; membership edges are not drawn", () => {
+  assert.equal(edgeStrength("producer_consumer"), "causal");
+  assert.equal(edgeStrength("outbox"), "causal");
+  for (const k of ["correlation", "trace_member", "handled_by"]) assert.equal(edgeStrength(k), null, k);
+});
+
 // The audit hash chain is global (all projects share one sequence); a project view only
 // sees its own entries, so a link can be checked only where the sequence is contiguous.
 test("audit chain: only globally consecutive entries are checked; gaps are not called breaks", () => {
