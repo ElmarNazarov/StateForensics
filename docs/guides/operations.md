@@ -7,9 +7,9 @@ All of them ship in one image ([deploy/docker/Dockerfile](../../deploy/docker/Do
 | Binary | Role |
 |---|---|
 | `stateforensics-api` | REST API, web UI (`SF_WEB_DIR`), metrics; runs an embedded worker unless `SF_EMBEDDED_WORKER` is set to something other than `1` |
-| `stateforensics-worker` | job queue (ingest, reconcile, rehearse), lease reaper (every 15 s), schedules (every 30 s), retention purge (hourly) |
+| `stateforensics-worker` | job queue (ingest, reconcile, rehearse, experiment), lease reaper (every 15 s), schedules (every 30 s), retention purge (hourly) |
 | `stateforensics-connector` | submits an ingest job for every approved streaming source each `SF_STREAM_INTERVAL_SECONDS` |
-| `stateforensics-labsvc` | isolated lab fixture for profile `compose-demo@1` |
+| `stateforensics-labsvc` | isolated lab fixture for one profile: `compose-demo@1` (default) or `shipping-demo@1` (`SF_LAB_FIXTURE`) |
 | `stateforensics-mcp` | MCP server over stdio, or Streamable HTTP with `-http`; see [integrations](integrations.md#mcp) |
 | `stateforensics` | CLI (local in-process or `--server`); also `keygen`, `backup`, `restore`, `doctor` |
 
@@ -30,7 +30,8 @@ Every environment variable the Go binaries read:
 | `SF_BUNDLE_SIGNING_KEY` | all | (generated in `$SF_DATA_DIR/keys`) | base64 32-byte Ed25519 seed shared by every pod; generate with `stateforensics keygen` |
 | `SF_BUNDLE_PUBLIC_KEY` | all | (derived) | optional; must match the seed, otherwise start-up of signing fails |
 | `SF_ALLOW_SELF_APPROVAL` | all | `false` | `true` lets authors approve their own rules, plans and schedules (personal deployments only); local CLI mode on a file store always allows it |
-| `SF_LAB_PROFILES` | all | (none) | `profile=url` pairs, for example `compose-demo@1=http://lab:8099` |
+| `SF_LAB_PROFILES` | all | (none) | `profile=url` pairs, for example `compose-demo@1=http://lab:8099,shipping-demo@1=http://lab-shipping:8099` |
+| `SF_LAB_SECRET` | all, labsvc | (none; required by labsvc, at least 16 bytes) | shared key signing every runner → lab call per project and trial (HMAC-SHA256); the lab refuses unsigned calls. Local in-process labs use a random key |
 | `SF_LAB_ALLOW_HOSTS` | all | (loopback only) | comma-separated lab hostnames accepted besides loopback; required when `SF_LAB_PROFILES` points at another host |
 | `SF_LAB_PROFILE` | all | `compose-demo@1` | profile used when a rehearsal names none |
 | `SF_LAB_INPROCESS` | all | `0` | `1` starts the lab fixture in-process on loopback when no `SF_LAB_PROFILES` is set (local CLI mode always does) |
@@ -46,6 +47,7 @@ Every environment variable the Go binaries read:
 | `SF_HEALTH_LISTEN` | worker | (off) | worker `/healthz` endpoint |
 | `SF_STREAM_INTERVAL_SECONDS` | connector | `30` | streaming poll interval |
 | `SF_LAB_LISTEN` | labsvc | `127.0.0.1:8099` | lab fixture listen address |
+| `SF_LAB_FIXTURE` | labsvc | `compose-demo@1` | lab profile the fixture serves (`compose-demo@1` or `shipping-demo@1`) |
 | `SF_MCP_HTTP`, `SF_MCP_TLS_CERT`, `SF_MCP_TLS_KEY` | mcp | (stdio) | same as `-http`, `-tls-cert`, `-tls-key` |
 | `SF_MCP_SUBJECT` | mcp | `svc:mcp-agent` | subject of the token the local stdio MCP server issues itself |
 | `SF_SERVER`, `SF_TOKEN` | cli, mcp | (local) | use a running API server instead of the local data directory |
