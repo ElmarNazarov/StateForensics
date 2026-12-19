@@ -110,6 +110,28 @@ type Store interface {
 	// Idempotency: returns the existing job id when key+hash match; ErrConflict when the key
 	// was used with a different input hash.
 	ClaimIdempotency(ctx context.Context, scope, key, inputHash, jobID string) (string, error)
+	// DeleteIdempotency removes the idempotency records that point at the given jobs (job
+	// retention), so a later request with the same key creates a new job.
+	DeleteIdempotency(ctx context.Context, jobIDs []string) (int, error)
+
+	// AuditCheckpoint returns the signed checkpoint behind which the head of the audit chain
+	// was pruned (the zero value when nothing was pruned).
+	AuditCheckpoint(ctx context.Context) (AuditCheckpoint, error)
+	// PruneAudit deletes the audit events up to and including cp.Seq and records cp. cp.Hash
+	// must be the hash of event cp.Seq and cp.Seq must lie after the current checkpoint.
+	PruneAudit(ctx context.Context, cp AuditCheckpoint) (int, error)
+	// RedactAudit removes the detail of the given audit events. Only events whose hash
+	// commits to a detail digest are redacted (others are skipped), so the chain still verifies.
+	RedactAudit(ctx context.Context, seqs []int64) (int, error)
+
+	// Outbox (§17.3): state-change events are written in the same transaction as the state.
+	// ReadOutbox returns the events after the consumer's acknowledged position (oldest
+	// first); events stay readable until acknowledged (at-least-once), so consumers dedup
+	// by event id. AckOutbox advances the position monotonically. PruneOutbox deletes
+	// events created before the given time that every known consumer acknowledged.
+	ReadOutbox(ctx context.Context, consumer string, limit int) ([]OutboxEvent, error)
+	AckOutbox(ctx context.Context, consumer string, id int64) error
+	PruneOutbox(ctx context.Context, before time.Time) (int, error)
 
 	Backup(ctx context.Context, w io.Writer) error
 	Restore(ctx context.Context, r io.Reader) error
@@ -120,20 +142,59 @@ type Store interface {
 // AuditHash chains audit events (tamper evidence). It hashes a canonical encoding: the
 // free-form detail is re-encoded with sorted keys and no insignificant whitespace, so the
 // hash survives a database that re-serialises JSON (PostgreSQL jsonb) and can be recomputed
-// from any stored copy of the event.
+// from any stored copy of the event. An event that carries a detail digest (every event
+// written since audit retention) commits to the digest instead of the detail, so retention
+// can redact the detail and the chain still verifies.
 func AuditHash(prev string, e domain.AuditEvent) string {
+	e.Redacted = false
+	if e.DetailDigest != "" {
+		e.Detail = nil
+		return legacyAuditHash(prev, e)
+	}
 	e.Detail = canonicalJSON(e.Detail)
 	return legacyAuditHash(prev, e)
 }
 
-// legacyAuditHash hashes the detail bytes as written, without canonical re-encoding.
-// Verification still accepts it for chains hashed that way whose stored bytes were preserved.
+// AuditDetailDigest is the digest an audit event's hash commits to ("" for no detail).
+func AuditDetailDigest(detail json.RawMessage) string {
+	if len(detail) == 0 {
+		return ""
+	}
+	h := sha256.Sum256(canonicalJSON(detail))
+	return "sha256:" + hex.EncodeToString(h[:])
+}
+
+// sealAudit fills the digest, prev hash and hash of an event appended after prev.
+func sealAudit(prev string, e domain.AuditEvent) domain.AuditEvent {
+	e.PrevHash = prev
+	e.Redacted = false
+	e.DetailDigest = AuditDetailDigest(e.Detail)
+	e.Hash = AuditHash(prev, e)
+	return e
+}
+
+// legacyAuditHash is the pre-canonical hash over the detail bytes as written. Chains written
+// before canonical hashing used it; it still verifies them where the bytes were preserved.
 func legacyAuditHash(prev string, e domain.AuditEvent) string {
 	e.Hash = ""
 	e.PrevHash = prev
 	b, _ := json.Marshal(e)
 	h := sha256.Sum256(append([]byte(prev), b...))
 	return hex.EncodeToString(h[:])
+}
+
+// auditEventOK reports whether e carries the hash of its own content chained after prev.
+func auditEventOK(prev string, e domain.AuditEvent) bool {
+	if e.DetailDigest != "" {
+		if len(e.Detail) > 0 && AuditDetailDigest(e.Detail) != e.DetailDigest {
+			return false
+		}
+		return e.Hash == AuditHash(prev, e)
+	}
+	if e.Redacted {
+		return false // a pre-digest event cannot be redacted and still verify
+	}
+	return e.Hash == AuditHash(prev, e) || e.Hash == legacyAuditHash(prev, e)
 }
 
 // canonicalJSON re-encodes raw JSON with object keys sorted and numbers kept verbatim.
@@ -160,10 +221,20 @@ func canonicalJSON(raw json.RawMessage) json.RawMessage {
 // head-truncated chain fails. A chain cut at the tail is still a valid chain; restores
 // record the replaced head in an ops.restore event for that reason.
 func VerifyAuditChain(audit []domain.AuditEvent) error {
-	prev := ""
+	return VerifyAuditChainFrom(AuditCheckpoint{}, audit)
+}
+
+// VerifyAuditChainFrom verifies an audit chain whose head was pruned behind cp: the first
+// event must follow cp.Seq and link to cp.Hash. With the zero checkpoint it is
+// VerifyAuditChain. The checkpoint's own signature is verified by the caller (service).
+func VerifyAuditChainFrom(cp AuditCheckpoint, audit []domain.AuditEvent) error {
+	prev := cp.Hash
 	for i, e := range audit {
-		if i == 0 && (e.Seq != 1 || e.PrevHash != "") {
+		if i == 0 && cp.Seq == 0 && (e.Seq != 1 || e.PrevHash != "") {
 			return fmt.Errorf("audit chain does not start at the genesis event (first seq %d)", e.Seq)
+		}
+		if i == 0 && cp.Seq > 0 && e.Seq <= cp.Seq {
+			return fmt.Errorf("audit event seq %d lies behind the checkpoint (seq %d)", e.Seq, cp.Seq)
 		}
 		if i > 0 && e.Seq <= audit[i-1].Seq {
 			return fmt.Errorf("audit seq not increasing at seq %d", e.Seq)
@@ -171,7 +242,7 @@ func VerifyAuditChain(audit []domain.AuditEvent) error {
 		if e.PrevHash != prev {
 			return fmt.Errorf("audit hash chain broken at seq %d", e.Seq)
 		}
-		if e.Hash != AuditHash(prev, e) && e.Hash != legacyAuditHash(prev, e) {
+		if !auditEventOK(prev, e) {
 			return fmt.Errorf("audit event seq %d does not match its hash", e.Seq)
 		}
 		prev = e.Hash
@@ -183,7 +254,11 @@ func VerifyAuditChain(audit []domain.AuditEvent) error {
 // version must be supported and the audit events must form an unbroken, recomputed hash
 // chain from the genesis event (VerifyAuditChain), so a backup with edited, removed or
 // reordered audit entries is refused.
-func decodeBackup(r io.Reader) (backupDoc, error) {
+//
+// A backup whose audit chain was pruned carries the audit checkpoint: the chain must link to
+// it, and the checkpoint's signature must pass the verifier the caller put on the context
+// (WithCheckpointVerifier); without one such a backup is refused.
+func decodeBackup(ctx context.Context, r io.Reader) (backupDoc, error) {
 	var d backupDoc
 	if err := json.NewDecoder(r).Decode(&d); err != nil {
 		return d, fmt.Errorf("%w: %v", ErrInvalidBackup, err)
@@ -191,10 +266,31 @@ func decodeBackup(r io.Reader) (backupDoc, error) {
 	if d.Version != 1 {
 		return d, fmt.Errorf("%w: unsupported backup version %d", ErrInvalidBackup, d.Version)
 	}
-	if err := VerifyAuditChain(d.Audit); err != nil {
+	var cp AuditCheckpoint
+	if d.Checkpoint != nil {
+		cp = *d.Checkpoint
+	}
+	if cp.Seq > 0 {
+		verify, _ := ctx.Value(cpVerifierKey{}).(func(AuditCheckpoint) error)
+		if verify == nil {
+			return d, fmt.Errorf("%w: the audit chain was pruned behind a checkpoint that cannot be verified here", ErrInvalidBackup)
+		}
+		if err := verify(cp); err != nil {
+			return d, fmt.Errorf("%w: audit checkpoint: %v", ErrInvalidBackup, err)
+		}
+	}
+	if err := VerifyAuditChainFrom(cp, d.Audit); err != nil {
 		return d, fmt.Errorf("%w: %v", ErrInvalidBackup, err)
 	}
 	return d, nil
+}
+
+type cpVerifierKey struct{}
+
+// WithCheckpointVerifier returns a context under which Restore accepts a backup whose audit
+// chain starts at a checkpoint that verify accepts (the deployment key's signature).
+func WithCheckpointVerifier(ctx context.Context, verify func(AuditCheckpoint) error) context.Context {
+	return context.WithValue(ctx, cpVerifierKey{}, verify)
 }
 
 // idemRow is one idempotency record with scope and key kept apart (PostgreSQL backups).

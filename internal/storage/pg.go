@@ -56,9 +56,28 @@ func NewPGStore(ctx context.Context, dsn string) (*PGStore, error) {
 
 var _ = stdlib.GetDefaultDriver
 
+// isUnique reports a unique (23505) or exclusion (23P01) constraint violation.
 func isUnique(err error) bool {
 	var pe *pgconn.PgError
-	return errors.As(err, &pe) && pe.Code == "23505"
+	return errors.As(err, &pe) && (pe.Code == "23505" || pe.Code == "23P01")
+}
+
+// constraintErr maps an integrity constraint violation to ErrConflict.
+func constraintErr(err error) error {
+	if isUnique(err) {
+		return fmt.Errorf("%w: %s", ErrConflict, err.Error())
+	}
+	return err
+}
+
+// insertOutbox writes the outbox event of a write in the write's transaction.
+func insertOutbox(ctx context.Context, tx pgx.Tx, kind string, oldDoc, newDoc []byte) error {
+	ev := outboxFor(kind, oldDoc, newDoc)
+	if ev == nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO outbox(project_id, topic, key, payload) VALUES ($1,$2,$3,$4)`, ev.ProjectID, ev.Topic, ev.Key, []byte(ev.Payload))
+	return err
 }
 
 func (s *PGStore) Create(ctx context.Context, kind, project, id string, v any) error {
@@ -66,11 +85,22 @@ func (s *PGStore) Create(ctx context.Context, kind, project, id string, v any) e
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, `INSERT INTO objects(kind, project_id, id, doc) VALUES ($1,$2,$3,$4)`, kind, project, id, b)
-	if isUnique(err) {
+	if kind == KCrosswalk {
+		if err := CheckCrosswalkRevision(b); err != nil {
+			return err
+		}
+	}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO objects(kind, project_id, id, doc) VALUES ($1,$2,$3,$4)`, kind, project, id, b); err != nil {
+			return err
+		}
+		return insertOutbox(ctx, tx, kind, nil, b)
+	})
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23505" && pe.ConstraintName == "objects_pkey" {
 		return ErrConflict
 	}
-	return err
+	return constraintErr(err)
 }
 
 func (s *PGStore) Put(ctx context.Context, kind, project, id string, v any) error {
@@ -78,9 +108,24 @@ func (s *PGStore) Put(ctx context.Context, kind, project, id string, v any) erro
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, `INSERT INTO objects(kind, project_id, id, doc) VALUES ($1,$2,$3,$4)
-		ON CONFLICT (kind, project_id, id) DO UPDATE SET doc = EXCLUDED.doc, updated_at = now()`, kind, project, id, b)
-	return err
+	if kind == KCrosswalk {
+		if err := CheckCrosswalkRevision(b); err != nil {
+			return err
+		}
+	}
+	return constraintErr(pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var old []byte
+		if kind == KJob {
+			if err := tx.QueryRow(ctx, `SELECT doc FROM objects WHERE kind=$1 AND project_id=$2 AND id=$3 FOR UPDATE`, kind, project, id).Scan(&old); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO objects(kind, project_id, id, doc) VALUES ($1,$2,$3,$4)
+		ON CONFLICT (kind, project_id, id) DO UPDATE SET doc = EXCLUDED.doc, updated_at = now()`, kind, project, id, b); err != nil {
+			return err
+		}
+		return insertOutbox(ctx, tx, kind, old, b)
+	}))
 }
 
 func (s *PGStore) Update(ctx context.Context, kind, project, id string, out any, fn func() error) error {
@@ -103,8 +148,15 @@ func (s *PGStore) Update(ctx context.Context, kind, project, id string, out any,
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE objects SET doc=$4, updated_at=now() WHERE kind=$1 AND project_id=$2 AND id=$3`, kind, project, id, b)
-		return err
+		if kind == KCrosswalk {
+			if err := CheckCrosswalkRevision(b); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.Exec(ctx, `UPDATE objects SET doc=$4, updated_at=now() WHERE kind=$1 AND project_id=$2 AND id=$3`, kind, project, id, b); err != nil {
+			return constraintErr(err)
+		}
+		return insertOutbox(ctx, tx, kind, raw, b)
 	})
 }
 
@@ -204,13 +256,23 @@ func (s *PGStore) Delete(ctx context.Context, kind, project, id string) error {
 	return err
 }
 
+// DeleteProject removes everything of the project in one transaction: its objects, ledger,
+// the job documents kept in the global namespace, its idempotency records (scope
+// "project|kind|actor") and its pending outbox events (§17.3 deletion cascade).
 func (s *PGStore) DeleteProject(ctx context.Context, project string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM objects WHERE project_id=$1`, project); err != nil {
-			return err
+		for _, q := range []string{
+			`DELETE FROM objects WHERE project_id=$1`,
+			`DELETE FROM objects WHERE kind='` + KJob + `' AND project_id='` + GlobalProject + `' AND doc->>'project_id' = $1`,
+			`DELETE FROM idempotency WHERE starts_with(scope, $1 || '|')`,
+			`DELETE FROM outbox WHERE project_id=$1`,
+			`DELETE FROM events WHERE project_id=$1`,
+		} {
+			if _, err := tx.Exec(ctx, q, project); err != nil {
+				return err
+			}
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM events WHERE project_id=$1`, project)
-		return err
+		return nil
 	})
 }
 
@@ -360,15 +422,22 @@ func (s *PGStore) AppendAudit(ctx context.Context, e domain.AuditEvent) (domain.
 		var prev string
 		var seq int64
 		err := tx.QueryRow(ctx, `SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1`).Scan(&seq, &prev)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Every event was pruned: the chain continues from the checkpoint.
+			cp, cerr := auditCheckpointTx(ctx, tx)
+			if cerr != nil {
+				return cerr
+			}
+			seq, prev, err = cp.Seq, cp.Hash, nil
+		}
+		if err != nil {
 			return err
 		}
 		e.Seq = seq + 1
 		if e.Time.IsZero() {
 			e.Time = time.Now().UTC()
 		}
-		e.PrevHash = prev
-		e.Hash = AuditHash(prev, e)
+		e = sealAudit(prev, e)
 		b, _ := json.Marshal(e)
 		_, err = tx.Exec(ctx, `INSERT INTO audit_events(seq, project_id, doc, hash) VALUES ($1,$2,$3,$4)`, e.Seq, e.ProjectID, b, e.Hash)
 		return err
@@ -411,70 +480,88 @@ func (s *PGStore) ClaimIdempotency(ctx context.Context, scope, key, inputHash, j
 	return j, nil
 }
 
-// Backup writes a logical JSON backup (objects, events, audit). Production deployments
-// should additionally use pg_dump/PITR (see docs/guides/operations.md).
+// backupStageHook is called after each table a PostgreSQL backup streamed (tests only).
+var backupStageHook func(table string)
+
+// Backup streams a logical JSON backup (objects, ledger, audit chain and checkpoint,
+// idempotency) read inside one REPEATABLE READ, read-only transaction: every table is read
+// from the same snapshot, so the backup is transactionally consistent while writers go on,
+// and rows are written as they are read instead of being collected in memory. Physical
+// backups and PITR are the PostgreSQL profile's job (deploy/compose/pitr.yml).
 func (s *PGStore) Backup(ctx context.Context, w io.Writer) error {
-	d := backupDoc{Version: 1, Taken: time.Now().UTC(), Idem: map[string][2]string{}}
-	rows, err := s.pool.Query(ctx, `SELECT kind, project_id, id, doc FROM objects ORDER BY kind, project_id, id`)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}
-	for rows.Next() {
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	cp, err := auditCheckpointTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	b := newBackupStream(w, time.Now().UTC(), &cp)
+	each := func(field, q string, scan func(pgx.Rows) (any, error)) error {
+		rows, err := tx.Query(ctx, q)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		b.open(field)
+		for rows.Next() {
+			v, err := scan(rows)
+			if err != nil {
+				return err
+			}
+			b.item(v)
+		}
+		b.close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if backupStageHook != nil {
+			backupStageHook(field)
+		}
+		return nil
+	}
+	if err := each("objects", `SELECT kind, project_id, id, doc FROM objects ORDER BY kind, project_id, id`, func(r pgx.Rows) (any, error) {
 		var o snapObj
 		var raw []byte
-		if err := rows.Scan(&o.Kind, &o.Project, &o.ID, &raw); err != nil {
-			rows.Close()
-			return err
-		}
+		err := r.Scan(&o.Kind, &o.Project, &o.ID, &raw)
 		o.Doc = raw
-		d.Objects = append(d.Objects, o)
-	}
-	rows.Close()
-	projects := map[string]bool{}
-	for _, o := range d.Objects {
-		projects[o.Project] = true
-	}
-	for p := range projects {
-		evs, err := s.ListEvents(ctx, p, EventFilter{})
-		if err != nil {
-			return err
-		}
-		d.Events = append(d.Events, evs...)
-	}
-	// ListAudit returns at most 1000 events per call: page through the whole chain.
-	var after int64
-	for {
-		page, err := s.ListAudit(ctx, "*", after, 1000)
-		if err != nil {
-			return err
-		}
-		d.Audit = append(d.Audit, page...)
-		if len(page) < 1000 {
-			break
-		}
-		after = page[len(page)-1].Seq
-	}
-	irows, err := s.pool.Query(ctx, `SELECT scope, key, input_hash, job_id FROM idempotency ORDER BY scope, key`)
-	if err != nil {
+		return o, err
+	}); err != nil {
 		return err
 	}
-	for irows.Next() {
-		var r idemRow
-		if err := irows.Scan(&r.Scope, &r.Key, &r.InputHash, &r.JobID); err != nil {
-			irows.Close()
-			return err
-		}
-		d.IdemRows = append(d.IdemRows, r)
-	}
-	irows.Close()
-	if err := irows.Err(); err != nil {
+	if err := each("events", `SELECT seq, project_id, source, partition, coalesce("offset",''), event_id, content_digest, digest, entity_type, observed_time, batch_id, doc
+		FROM events WHERE NOT redelivery ORDER BY seq`, func(r pgx.Rows) (any, error) {
+		var e domain.LedgerEvent
+		var doc []byte
+		err := r.Scan(&e.Seq, &e.ProjectID, &e.Source, &e.Partition, &e.Offset, &e.EventID, &e.ContentDigest, &e.Digest, &e.EntityType, &e.ObservedTime, &e.BatchID, &doc)
+		e.Event = doc
+		return e, err
+	}); err != nil {
 		return err
 	}
-	return json.NewEncoder(w).Encode(d)
+	if err := each("audit", `SELECT doc FROM audit_events ORDER BY seq`, func(r pgx.Rows) (any, error) {
+		var raw []byte
+		if err := r.Scan(&raw); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(raw), nil
+	}); err != nil {
+		return err
+	}
+	if err := each("idempotency_rows", `SELECT scope, key, input_hash, job_id FROM idempotency ORDER BY scope, key`, func(r pgx.Rows) (any, error) {
+		var row idemRow
+		err := r.Scan(&row.Scope, &row.Key, &row.InputHash, &row.JobID)
+		return row, err
+	}); err != nil {
+		return err
+	}
+	return b.finish()
 }
 
 func (s *PGStore) Restore(ctx context.Context, r io.Reader) error {
-	d, err := decodeBackup(r)
+	d, err := decodeBackup(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -484,7 +571,7 @@ func (s *PGStore) Restore(ctx context.Context, r io.Reader) error {
 		rows = append(rows, idemRow{Scope: scope, Key: key, InputHash: v[0], JobID: v[1]})
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		for _, t := range []string{"objects", "events", "audit_events", "idempotency", "leases"} {
+		for _, t := range []string{"objects", "events", "audit_events", "idempotency", "leases", "outbox", "audit_checkpoint"} {
 			if _, err := tx.Exec(ctx, "DELETE FROM "+t); err != nil {
 				return err
 			}
@@ -515,6 +602,12 @@ func (s *PGStore) Restore(ctx context.Context, r io.Reader) error {
 				return err
 			}
 		}
+		if d.Checkpoint != nil && d.Checkpoint.Seq > 0 {
+			cb, _ := json.Marshal(d.Checkpoint)
+			if _, err := tx.Exec(ctx, `INSERT INTO audit_checkpoint(id, doc) VALUES (1, $1)`, cb); err != nil {
+				return err
+			}
+		}
 		_, err := tx.Exec(ctx, `SELECT setval('events_seq_seq', GREATEST((SELECT coalesce(max(seq),0) FROM events),1)); SELECT setval('audit_events_seq_seq', GREATEST((SELECT coalesce(max(seq),0) FROM audit_events),1))`)
 		return err
 	})
@@ -522,3 +615,119 @@ func (s *PGStore) Restore(ctx context.Context, r io.Reader) error {
 
 func (s *PGStore) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 func (s *PGStore) Close() error                   { s.pool.Close(); return nil }
+
+type queryRower interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func auditCheckpointTx(ctx context.Context, q queryRower) (AuditCheckpoint, error) {
+	var cp AuditCheckpoint
+	var raw []byte
+	err := q.QueryRow(ctx, `SELECT doc FROM audit_checkpoint WHERE id = 1`).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return cp, nil
+	}
+	if err != nil {
+		return cp, err
+	}
+	return cp, json.Unmarshal(raw, &cp)
+}
+
+func (s *PGStore) AuditCheckpoint(ctx context.Context) (AuditCheckpoint, error) {
+	return auditCheckpointTx(ctx, s.pool)
+}
+
+func (s *PGStore) PruneAudit(ctx context.Context, cp AuditCheckpoint) (int, error) {
+	n := 0
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `LOCK TABLE audit_events IN EXCLUSIVE MODE`); err != nil {
+			return err
+		}
+		cur, err := auditCheckpointTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if cp.Seq <= cur.Seq {
+			return fmt.Errorf("%w: checkpoint seq %d does not advance the current checkpoint (seq %d)", ErrConflict, cp.Seq, cur.Seq)
+		}
+		var h string
+		if err := tx.QueryRow(ctx, `SELECT hash FROM audit_events WHERE seq = $1`, cp.Seq).Scan(&h); errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: audit event %d not found", ErrNotFound, cp.Seq)
+		} else if err != nil {
+			return err
+		}
+		if h != cp.Hash {
+			return fmt.Errorf("%w: checkpoint hash does not match audit event %d", ErrConflict, cp.Seq)
+		}
+		t, err := tx.Exec(ctx, `DELETE FROM audit_events WHERE seq <= $1`, cp.Seq)
+		if err != nil {
+			return err
+		}
+		n = int(t.RowsAffected())
+		b, _ := json.Marshal(cp)
+		_, err = tx.Exec(ctx, `INSERT INTO audit_checkpoint(id, doc) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET doc = EXCLUDED.doc`, b)
+		return err
+	})
+	return n, err
+}
+
+func (s *PGStore) RedactAudit(ctx context.Context, seqs []int64) (int, error) {
+	if len(seqs) == 0 {
+		return 0, nil
+	}
+	t, err := s.pool.Exec(ctx, `UPDATE audit_events SET doc = (doc - 'detail') || '{"redacted":true}'::jsonb
+		WHERE seq = ANY($1) AND coalesce(doc->>'detail_digest','') <> '' AND doc ? 'detail'`, seqs)
+	if err != nil {
+		return 0, err
+	}
+	return int(t.RowsAffected()), nil
+}
+
+func (s *PGStore) DeleteIdempotency(ctx context.Context, jobIDs []string) (int, error) {
+	if len(jobIDs) == 0 {
+		return 0, nil
+	}
+	t, err := s.pool.Exec(ctx, `DELETE FROM idempotency WHERE job_id = ANY($1)`, jobIDs)
+	if err != nil {
+		return 0, err
+	}
+	return int(t.RowsAffected()), nil
+}
+
+func (s *PGStore) ReadOutbox(ctx context.Context, consumer string, limit int) ([]OutboxEvent, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, project_id, topic, key, payload, created_at FROM outbox
+		WHERE id > coalesce((SELECT position FROM outbox_consumers WHERE consumer = $1), 0) ORDER BY id LIMIT $2`, consumer, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []OutboxEvent{}
+	for rows.Next() {
+		var ev OutboxEvent
+		var p []byte
+		if err := rows.Scan(&ev.ID, &ev.ProjectID, &ev.Topic, &ev.Key, &p, &ev.CreatedAt); err != nil {
+			return nil, err
+		}
+		ev.Payload = p
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func (s *PGStore) AckOutbox(ctx context.Context, consumer string, id int64) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO outbox_consumers(consumer, position) VALUES ($1, $2)
+		ON CONFLICT (consumer) DO UPDATE SET position = GREATEST(outbox_consumers.position, EXCLUDED.position)`, consumer, id)
+	return err
+}
+
+func (s *PGStore) PruneOutbox(ctx context.Context, before time.Time) (int, error) {
+	t, err := s.pool.Exec(ctx, `DELETE FROM outbox WHERE created_at < $1
+		AND EXISTS (SELECT 1 FROM outbox_consumers) AND id <= (SELECT min(position) FROM outbox_consumers)`, before)
+	if err != nil {
+		return 0, err
+	}
+	return int(t.RowsAffected()), nil
+}

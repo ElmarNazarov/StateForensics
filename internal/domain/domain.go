@@ -35,15 +35,27 @@ func ValidRole(r Role) bool {
 	return false
 }
 
-// Retention is per-project. AuditDays is recorded but not enforced: audit events form one
-// hash chain across all projects and are kept indefinitely, since deleting entries would
-// break chain verification.
+// Retention is per-project (§17.3). AuditDays is enforced by audit retention: expired
+// events are pruned from the head of the hash chain behind a signed checkpoint, and expired
+// events that cannot be pruned yet have their detail redacted to its digest. A legal hold
+// stops every purge, prune and redaction of the project.
 type Retention struct {
 	SanitizedDays int  `json:"sanitized_days"`
 	RawDays       int  `json:"raw_days"`
 	AuditDays     int  `json:"audit_days"`
 	LegalHold     bool `json:"legal_hold"`
+	// LegalHoldReason, LegalHoldBy and LegalHoldAt record who placed the current hold and why.
+	LegalHoldReason string     `json:"legal_hold_reason,omitempty"`
+	LegalHoldBy     string     `json:"legal_hold_by,omitempty"`
+	LegalHoldAt     *time.Time `json:"legal_hold_at,omitempty"`
 }
+
+// Retention bounds (days). Values outside them are refused on create and on change.
+const (
+	MinSanitizedDays, MaxSanitizedDays = 1, 3650
+	MinRawDays, MaxRawDays             = 1, 365
+	MinAuditDays, MaxAuditDays         = 30, 3650
+)
 
 // DefaultRetention follows §17.3: 30d sanitized, 7d raw quarantine, 90d audit.
 func DefaultRetention() Retention { return Retention{SanitizedDays: 30, RawDays: 7, AuditDays: 90} }
@@ -523,6 +535,11 @@ type AuditEvent struct {
 	Time      time.Time       `json:"time"`
 	PrevHash  string          `json:"prev_hash"`
 	Hash      string          `json:"hash"`
+	// DetailDigest commits the hash to the canonical detail (events written since audit
+	// retention): the detail can later be redacted while the chain still verifies.
+	DetailDigest string `json:"detail_digest,omitempty"`
+	// Redacted marks an event whose detail was removed by retention (not part of the hash).
+	Redacted bool `json:"redacted,omitempty"`
 }
 
 type Artifact struct {
