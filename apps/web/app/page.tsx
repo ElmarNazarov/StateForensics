@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Suspense, useState } from "react";
-import { ApiError, call, setToken, useGet } from "@/lib/api";
+import { ApiError, call, signIn, useGet } from "@/lib/api";
 import { fmtTime, useI18n } from "@/lib/i18n";
 import { Shell, useToken } from "@/components/Shell";
 import { Empty, ErrorNote, Load } from "@/components/ui";
@@ -25,13 +25,20 @@ function SignIn() {
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          setToken(v.trim());
           try {
-            await call("GET", "/v1/whoami");
+            // The token is exchanged once for an HttpOnly session cookie and not kept.
+            await signIn(v.trim());
+            setV("");
             setErr(null);
           } catch (x) {
-            setToken("");
-            setErr(x instanceof ApiError && x.status === 401 ? new ApiError(401, "UNAUTHENTICATED", t("tokenInvalid")) : (x as ApiError));
+            const a = x instanceof ApiError ? x : new ApiError(0, "NETWORK", String(x));
+            setErr(
+              a.status === 401
+                ? new ApiError(401, "UNAUTHENTICATED", t("tokenInvalid"))
+                : a.status === 403
+                  ? new ApiError(403, a.code, t("adminRefused"), a.requestId)
+                  : a,
+            );
           }
         }}
       >

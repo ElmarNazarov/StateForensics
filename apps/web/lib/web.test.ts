@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { en, ru } from "./dict.ts";
 import { CATEGORIES, meta, typedValue, short, findingExportable } from "./status.ts";
 import { layout, edgeStrength } from "./timeline.ts";
-import { ApiError, fetchBlob } from "./http.ts";
+import { ApiError, CSRF_HEADER, closeSession, currentSession, fetchBlob, openSession, sessionInit } from "./http.ts";
 import { chainCheck } from "./audit.ts";
 import { aiToggleBody } from "./ai.ts";
 
@@ -115,4 +115,47 @@ test("finding-level export is offered only where an export approval can exist", 
   }
   assert.equal(findingExportable("SOMETHING_NEW"), false);
   assert.ok(en.exportUnavailable.includes("CONFIRMED_MISMATCH"));
+});
+
+// §17.2 / SF-FR-39: the console exchanges a personal token once for an HttpOnly session
+// cookie, never stores a bearer token, and sends the CSRF token only on writes.
+test("browser session: token used once, cookie credentials, CSRF on writes only", async () => {
+  const seen: { url: string; init: RequestInit }[] = [];
+  const f = (async (url: string | URL, init: RequestInit = {}) => {
+    seen.push({ url: String(url), init });
+    if (String(url).endsWith("/v1/sessions") && init.method === "POST")
+      return new Response(JSON.stringify({ id: "ses_1", subject: "alice", expires_at: "2026-12-20T20:00:00Z", csrf_token: "c1" }), { status: 201 });
+    if (String(url).endsWith("/v1/sessions/current") && init.method === "GET") return new Response(JSON.stringify({ code: "NOT_FOUND" }), { status: 404 });
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  const s = await openSession("sf_personal", f, "");
+  assert.equal(s.csrf_token, "c1");
+  assert.equal((seen[0].init.headers as Record<string, string>).Authorization, "Bearer sf_personal");
+  assert.equal(seen[0].init.credentials, "same-origin");
+  assert.equal(await currentSession(f, ""), null);
+  await closeSession("c1", f, "");
+  const del = seen[seen.length - 1].init;
+  assert.equal(del.method, "DELETE");
+  assert.equal((del.headers as Record<string, string>)[CSRF_HEADER], "c1");
+  const get = sessionInit("GET", "c1");
+  const post = sessionInit("POST", "c1", { name: "x" });
+  assert.equal((get.headers as Record<string, string>)[CSRF_HEADER], undefined, "no CSRF token on reads");
+  assert.equal((post.headers as Record<string, string>)[CSRF_HEADER], "c1");
+  for (const i of [get, post]) {
+    assert.equal(i.credentials, "same-origin");
+    assert.equal((i.headers as Record<string, string>).Authorization, undefined, "no bearer token from the console");
+  }
+  // A global administrator token is refused by the server: the error surfaces as a 403.
+  const refuse = (async () =>
+    new Response(JSON.stringify({ code: "POLICY_DENIED", detail: "global administrator tokens cannot open browser sessions" }), { status: 403 })) as typeof fetch;
+  await assert.rejects(openSession("sf_admin", refuse, ""), (e: unknown) => e instanceof ApiError && e.status === 403 && e.code === "POLICY_DENIED");
+  // Downloads use the cookie when no token is given.
+  const dl: RequestInit[] = [];
+  const ok = (async (_u: string | URL, init: RequestInit = {}) => {
+    dl.push(init);
+    return new Response(new Uint8Array([1]), { status: 200 });
+  }) as typeof fetch;
+  await fetchBlob("/v1/x", "", ok, "");
+  assert.equal(dl[0].credentials, "same-origin");
+  assert.equal((dl[0].headers as Record<string, string>).Authorization, undefined);
 });
