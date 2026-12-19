@@ -1,0 +1,56 @@
+# Decisions — Evidence graph, timeline and hypotheses
+
+Feature-level decisions; toolchain decisions are in `docs/adr/0001-toolchain-and-build-environment.md`.
+
+## D-1 A shared correlation id is context, not causation
+
+A correlation or trace id groups events; it says nothing about which event caused which. Shared
+ids yield membership edges (`correlation`, `trace_member`) and, between sources, labelled
+`dependency_hypothesis` edges (`inferred`). Only a correlation ref that names an observed event
+(`<source>:<event id>` or a bare id unique across sources, resolved like a causation ref) is an
+explicit producer → consumer link. Why: correlated events must stay in the focus, but timing plus
+a shared id must never become MECHANISM_SUPPORTED (SF-T-18, SF-T-19).
+
+## D-2 Outbox rows are recognised by entity type
+
+A row whose entity type is `outbox`, ends in `_outbox` or `.outbox` (configurable via
+`outbox_entity_types`) is a `queue_message`. It is linked from every business change in the same
+source transaction (`outbox` edge). Its consumer links to it by causation or producer
+correlation ref. Why: the transactional-outbox pattern makes the commit itself the explicit link.
+No naming convention for message ids is assumed.
+
+## D-3 Dependency hypotheses are capped per group
+
+Pairwise hypotheses are quadratic in group size. A group above `max_context_members` (default
+50) emits none, and its node records `context_hypotheses=capped`. Membership edges are kept.
+
+## D-4 Coverage is outside the graph digest
+
+`graph.coverage` derives from inputs the bundle already carries (completeness, gaps). Keeping the
+digest over nodes and edges only means bundles exported before this change still replay to the
+same digest when their inputs are unchanged.
+
+## D-5 The hypothesis shape is unchanged; divergence is returned beside it
+
+`Hypothesis` is constructed as a struct literal by recovery planning (`crates/plan`), and
+`Experiment` must keep its shape for the recovery-lab work. So `explain_case` returns
+`{hypotheses, divergence}`, `explain` still returns the hypotheses, and the engine `explain` op
+adds a `divergence` key.
+
+## D-6 Linked impact classifies by the same rule's finding
+
+Linked entities are classified by their finding for the focus rule version. The service stores
+no MATCHED findings, so a matched sibling appears there as `no_finding`. That is reported as
+undetermined (total unknown), never as unaffected.
+
+## D-7 Schema evolution: additive and closed
+
+`schemas/evidence/evidence-graph.v1.schema.json` lists every field the engine emits and rejects
+unknown fields (`additionalProperties: false`). Fields added after v1.0 are not required, so
+earlier stored investigations stay valid. A conformance test validates real engine output.
+
+## D-8 Cycles over the whole ordering relation
+
+Cycle detection covers all unambiguous ordering edges (causal and partition sequence) and
+self-loops. A causation that runs against the partition order is therefore flagged too. Before,
+it gave a timeline cycle no flag reported.
