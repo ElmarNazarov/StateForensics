@@ -129,7 +129,9 @@ pub struct PipelineReq {
     #[serde(default)]
     pub include_events: bool,
     /// When non-empty, returned events/views are limited to these logical ids plus events that
-    /// share a correlation, trace or transaction reference with them (investigation focus).
+    /// share a correlation, trace or transaction reference with them, their upstream causes and
+    /// the (bounded) downstream effects of the retained events (investigation focus). Events of
+    /// no bound entity type (e.g. outbox rows) are returned as context when linked.
     #[serde(default)]
     pub focus: Vec<String>,
     #[serde(default)]
@@ -186,6 +188,12 @@ pub struct PipelineOut {
     /// focus, `unknown_at_cutoff` keeps only the focused entities, their parents and children.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub case_inputs: Option<CaseInputs>,
+    /// With `include_events`: how each returned event was attached to its logical entity
+    /// (match method, crosswalk entry validity) — identity provenance for the evidence graph.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<Vec<sf_graph::IdentityLink>>,
+    /// With a focus: the focused evidence hit its bound and was cut (the graph is partial).
+    pub focus_truncated: bool,
     pub digest: String,
 }
 
@@ -296,6 +304,7 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     let fuzzy = r.matching.as_ref().and_then(|m| m.fuzzy.clone());
     let crosswalk = normalise_crosswalk(&r.crosswalk, &ets);
     let mut mapped_events: Vec<CanonicalEvent> = Vec::new();
+    let mut links: Vec<sf_graph::IdentityLink> = Vec::new();
     let mut identity: BTreeMap<String, String> = BTreeMap::new();
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
     let mut matching = Vec::new();
@@ -380,6 +389,11 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
             if ph != Phase::AtCutoff {
                 continue;
             }
+            if let Assignment::Matched { logical_id, method } = &m.assignments[&rref]
+                && r.include_events
+            {
+                links.push(identity_link(e, logical_id, method, &crosswalk, &r.cutoff));
+            }
             let mut me = e.clone();
             me.fields = map_fields(&e.fields, b);
             me.entity_type = et_name.clone();
@@ -421,7 +435,24 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     })?;
     let digest = sha256_ref(&(matching.iter().map(|m| &m.digest).collect::<Vec<_>>(), &rec.digest));
     let entity_count = views.len();
-    let (views, mapped_events) = if r.focus.is_empty() { (views, mapped_events) } else { focus_filter(&r.focus, views, mapped_events, &parents) };
+    let mut focus_truncated = false;
+    let (views, mapped_events) = if r.focus.is_empty() {
+        (views, mapped_events)
+    } else {
+        // Events of no bound entity type (outbox rows, messages) are context for the graph.
+        let bound = |e: &CanonicalEvent| ets.values().any(|spec| spec.sources.get(&e.source).is_some_and(|b| b.entity_type == e.entity_type));
+        let context: Vec<CanonicalEvent> = events.iter().filter(|(e, ph)| *ph == Phase::AtCutoff && !bound(e)).map(|(e, _)| CanonicalEvent { logical_entity_id: None, ..e.clone() }).collect();
+        let (v, ev, cut) = focus_filter(&r.focus, views, mapped_events, context, &parents);
+        focus_truncated = cut;
+        (v, ev)
+    };
+    let identity = r.include_events.then(|| {
+        let kept: BTreeSet<(&str, &str)> = mapped_events.iter().map(|e| (e.source.as_str(), e.event_id.as_str())).collect();
+        let mut l: Vec<sf_graph::IdentityLink> = links.into_iter().filter(|l| kept.contains(&(l.source.as_str(), l.event_id.as_str()))).collect();
+        l.sort_by(|a, b| (&a.source, &a.event_id, &a.logical_id).cmp(&(&b.source, &b.event_id, &b.logical_id)));
+        l.dedup();
+        l
+    });
     if let Some(ci) = case_inputs.as_mut()
         && !r.focus.is_empty()
     {
@@ -436,6 +467,8 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         views: r.include_views.then_some(views),
         events: r.include_events.then_some(mapped_events),
         case_inputs,
+        identity,
+        focus_truncated,
         digest,
         reconcile: rec,
     };
@@ -451,15 +484,51 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     Ok(out)
 }
 
-/// Upstream hops followed from retained events by causation/parent-span refs (matches the
-/// graph's default focus depth).
+/// How an event was attached to its logical entity; for a crosswalk match, the validity of the
+/// approved entry that applied at the cutoff (the graph checks it against the event time).
+fn identity_link(e: &CanonicalEvent, logical_id: &str, method: &str, crosswalk: &[CrosswalkEntry], cutoff: &str) -> sf_graph::IdentityLink {
+    let mut link = sf_graph::IdentityLink { source: e.source.clone(), event_id: e.event_id.clone(), logical_id: logical_id.to_string(), method: method.to_string(), valid_from: None, valid_to: None };
+    if method == "crosswalk" {
+        let external = e.source_key.clone().unwrap_or_else(|| e.source_key_ref.clone());
+        let at = sf_canonical::parse_instant(cutoff);
+        let covers = |x: &CrosswalkEntry| {
+            let from = x.valid_from.as_deref().map(sf_canonical::parse_instant);
+            let to = x.valid_to.as_deref().map(sf_canonical::parse_instant);
+            match at {
+                Some(t) => from.is_none_or(|f| f.is_some_and(|f| f <= t)) && to.is_none_or(|v| v.is_some_and(|v| t < v)),
+                None => x.valid_to.is_none(),
+            }
+        };
+        if let Some(x) = crosswalk.iter().find(|x| x.status == "approved" && x.source == e.source && x.external_id == external && x.logical_id == logical_id && covers(x)) {
+            link.valid_from = x.valid_from.clone();
+            link.valid_to = x.valid_to.clone();
+        }
+    }
+    link
+}
+
+/// Upstream hops followed from retained events by causation/parent-span/producer refs
+/// (matches the graph's default focus depth).
 const FOCUS_UPSTREAM_HOPS: usize = 6;
+/// Downstream hops followed from retained events (effects of the focus' causes: siblings
+/// that share a failed upstream event, for graph-linked impact).
+const FOCUS_DOWNSTREAM_HOPS: usize = 2;
+/// Bound on the focused evidence; beyond it the investigation input is marked truncated.
+const FOCUS_MAX_EVENTS: usize = 2000;
 
 /// Restrict views/events to the focus logical ids, their parents/children, events linked by
-/// correlation/trace/transaction refs, and (bounded) the upstream events those retained events
-/// name by causation or parent-span ref, so an observed cause is never reported as unobserved
-/// (bounded investigation input).
-fn focus_filter(focus: &[String], views: Vec<EntityView>, events: Vec<CanonicalEvent>, parents: &BTreeMap<String, String>) -> (Vec<EntityView>, Vec<CanonicalEvent>) {
+/// correlation/trace/transaction refs, (bounded) the upstream events those retained events
+/// name by causation, parent-span or producer (correlation) ref, so an observed cause is never
+/// reported as unobserved, and (bounded) the downstream effects of the retained events.
+/// `context` events (bound to no entity type) are retained only through such links.
+/// Returns whether the bound cut the evidence.
+fn focus_filter(
+    focus: &[String],
+    views: Vec<EntityView>,
+    events: Vec<CanonicalEvent>,
+    context: Vec<CanonicalEvent>,
+    parents: &BTreeMap<String, String>,
+) -> (Vec<EntityView>, Vec<CanonicalEvent>, bool) {
     let mut lids: BTreeSet<String> = focus.iter().cloned().collect();
     for (child, parent) in parents {
         if focus.contains(parent) {
@@ -469,6 +538,7 @@ fn focus_filter(focus: &[String], views: Vec<EntityView>, events: Vec<CanonicalE
             lids.insert(parent.clone());
         }
     }
+    let events: Vec<CanonicalEvent> = events.into_iter().chain(context).collect();
     let mut links: BTreeSet<String> = BTreeSet::new();
     for e in &events {
         if e.logical_entity_id.as_ref().is_some_and(|l| lids.contains(l)) {
@@ -492,13 +562,12 @@ fn focus_filter(focus: &[String], views: Vec<EntityView>, events: Vec<CanonicalE
             spans.entry(s.as_str()).or_default().push(i);
         }
     }
-    let mut frontier: Vec<usize> = (0..events.len()).filter(|i| keep[*i]).collect();
-    for _ in 0..FOCUS_UPSTREAM_HOPS {
-        let mut next = Vec::new();
-        for i in frontier {
-            let e = &events[i];
+    // Explicit upstream refs of each event; their inverse gives the effects.
+    let ups: Vec<Vec<usize>> = events
+        .iter()
+        .map(|e| {
             let mut up: Vec<usize> = Vec::new();
-            if let Some(c) = &e.causation_ref {
+            for c in [&e.causation_ref, &e.correlation_ref].into_iter().flatten() {
                 for ce in causes.resolve(c).events {
                     up.extend(by_source_id.get(&(ce.source.as_str(), ce.event_id.as_str())).into_iter().flatten().copied());
                 }
@@ -506,19 +575,45 @@ fn focus_filter(focus: &[String], views: Vec<EntityView>, events: Vec<CanonicalE
             if let Some(p) = &e.parent_span_ref {
                 up.extend(spans.get(p.as_str()).into_iter().flatten().copied());
             }
-            for j in up {
-                if !keep[j] {
-                    keep[j] = true;
-                    next.push(j);
+            up
+        })
+        .collect();
+    let mut downs: Vec<Vec<usize>> = vec![vec![]; events.len()];
+    for (j, up) in ups.iter().enumerate() {
+        for i in up {
+            downs[*i].push(j);
+        }
+    }
+    let mut truncated = false;
+    let mut kept = keep.iter().filter(|k| **k).count();
+    let mut grow = |frontier: Vec<usize>, hops: usize, next_of: &[Vec<usize>], keep: &mut [bool]| {
+        let mut frontier = frontier;
+        for _ in 0..hops {
+            let mut next = Vec::new();
+            for i in frontier {
+                for j in next_of[i].iter().copied() {
+                    if !keep[j] {
+                        if kept >= FOCUS_MAX_EVENTS {
+                            truncated = true;
+                            continue;
+                        }
+                        keep[j] = true;
+                        kept += 1;
+                        next.push(j);
+                    }
                 }
             }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
         }
-        if next.is_empty() {
-            break;
-        }
-        frontier = next;
-    }
+    };
+    let seed: Vec<usize> = (0..events.len()).filter(|i| keep[*i]).collect();
+    grow(seed, FOCUS_UPSTREAM_HOPS, &ups, &mut keep);
+    let retained: Vec<usize> = (0..events.len()).filter(|i| keep[*i]).collect();
+    grow(retained, FOCUS_DOWNSTREAM_HOPS, &downs, &mut keep);
     let events: Vec<CanonicalEvent> = events.into_iter().zip(keep).filter_map(|(e, k)| k.then_some(e)).collect();
     let views = views.into_iter().filter(|v| lids.contains(&v.logical_id)).collect();
-    (views, events)
+    (views, events, truncated)
 }
