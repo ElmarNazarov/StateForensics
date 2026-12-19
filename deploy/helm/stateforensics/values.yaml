@@ -27,6 +27,7 @@ existingSecret: stateforensics
 # volume is configured.
 s3:
   enabled: false
+  # host[:port] (TLS) or https://host[:port] / http://host[:port]; no path, the bucket is below.
   endpoint: ""
   bucket: stateforensics
 persistence:

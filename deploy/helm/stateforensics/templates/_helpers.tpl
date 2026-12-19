@@ -22,6 +22,9 @@ an existing S3 install is never moved to a new ReadWriteMany claim by an upgrade
 {{- if and .Values.s3.enabled (not .Values.s3.endpoint) }}
 {{- fail "stateforensics: s3.enabled=true requires s3.endpoint" }}
 {{- end }}
+{{- if and .Values.s3.enabled (regexMatch "^[A-Za-z][A-Za-z0-9+.-]*://[^/]+/.+|^[^:/]+(:[0-9]+)?/" (toString .Values.s3.endpoint)) }}
+{{- fail "stateforensics: s3.endpoint must be host[:port] or https://host[:port] without a path (the bucket is s3.bucket)" }}
+{{- end }}
 {{- if not (or (include "sf.sharedData" .) .Values.bundleSigning.existingSecret) }}
 {{- fail "stateforensics: pods would each generate their own bundle signing key; create a Secret from `stateforensics keygen` (SF_BUNDLE_SIGNING_KEY, SF_BUNDLE_PUBLIC_KEY) and set bundleSigning.existingSecret, or use a shared /data volume (persistence)" }}
 {{- end }}

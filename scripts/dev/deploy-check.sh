@@ -24,7 +24,7 @@ if [ $? -ne 0 ]; then bad "helm template (defaults): $out"; else
 
 fi
 
-multi="--set api.replicas=3 --set worker.replicas=2 --set connector.replicas=2 --set s3.enabled=true --set s3.endpoint=https://s3.example.test --set persistence.enabled=false --set bundleSigning.existingSecret=sf-bundle-signing"
+multi="--set api.replicas=3 --set worker.replicas=2 --set connector.replicas=2 --set s3.enabled=true --set s3.endpoint=s3.example.test --set persistence.enabled=false --set bundleSigning.existingSecret=sf-bundle-signing"
 out=$(helm template sf "$CHART" $multi 2>&1)
 if [ $? -ne 0 ]; then bad "helm template (replicas>1 + s3): $out"; else
   ok "helm template (replicas>1 + s3)"
@@ -34,7 +34,7 @@ fi
 # An existing S3 install (s3 + bundleSigning.existingSecret, no persistence value) must keep
 # its per-pod /data on upgrade: the default must not create a ReadWriteMany claim, which stays
 # Pending on clusters without RWX storage.
-s3upg="--set s3.enabled=true --set s3.endpoint=https://s3.example.test --set bundleSigning.existingSecret=sf-bundle-signing"
+s3upg="--set s3.enabled=true --set s3.endpoint=s3.example.test --set bundleSigning.existingSecret=sf-bundle-signing"
 out=$(helm template sf "$CHART" $s3upg 2>&1)
 if [ $? -ne 0 ]; then bad "helm template (s3 upgrade, default persistence): $out"; else
   has "$out" "kind: PersistentVolumeClaim" && bad "s3 install with default persistence must not create a data claim" || ok "s3 install with default persistence keeps per-pod /data (no claim)"
@@ -46,7 +46,9 @@ fi
 helm lint "$CHART" $multi >/dev/null 2>&1 && ok "helm lint (replicas>1 + s3)" || bad "helm lint (replicas>1 + s3)"
 
 out=$(helm template sf "$CHART" --set persistence.enabled=false 2>&1) && bad "no shared storage must be refused" || { has "$out" "s3.enabled" && ok "no shared storage refused" || bad "unexpected error: $out"; }
-out=$(helm template sf "$CHART" --set persistence.enabled=false --set s3.enabled=true --set s3.endpoint=https://s3.example.test 2>&1) && bad "per-pod signing keys must be refused" || { has "$out" "stateforensics keygen" && ok "per-pod signing keys refused with keygen hint" || bad "unexpected error: $out"; }
+out=$(helm template sf "$CHART" --set persistence.enabled=false --set s3.enabled=true --set s3.endpoint=s3.example.test 2>&1) && bad "per-pod signing keys must be refused" || { has "$out" "stateforensics keygen" && ok "per-pod signing keys refused with keygen hint" || bad "unexpected error: $out"; }
+
+out=$(helm template sf "$CHART" $s3upg --set s3.endpoint=https://s3.example.test/stateforensics 2>&1) && bad "an s3.endpoint with a path must be refused" || { has "$out" "without a path" && ok "s3.endpoint with a path refused" || bad "unexpected error: $out"; }
 
 grep -rn "sf-engine keygen" deploy >/dev/null && bad "deploy/ refers to a non-existent 'sf-engine keygen'" || ok "no reference to 'sf-engine keygen'"
 
