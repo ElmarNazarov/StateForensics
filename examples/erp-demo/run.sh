@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Reference scenario S1 through the CLI, local personal mode (no server, no network).
 # Expected: one CONFIRMED_MISMATCH (order 10482 line 1: ERP 10, warehouse 8), a
-# MODEL_ONLY plan, LAB_VERIFIED rehearsal, STILL_MISMATCHED live check and a replayable bundle.
+# MODEL_ONLY plan, LAB_VERIFIED rehearsal, an UNKNOWN (reason STILL_MISMATCHED) live check and a replayable bundle.
 set -u
 SF=${SF:-stateforensics}
 cd "$(dirname "$0")"

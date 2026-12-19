@@ -252,7 +252,7 @@ func New(c *client.Client) *mcp.Server {
 			return result(b)
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "verify_current_state", Description: "Read-only re-reconciliation of a plan's targets against current data: RESOLVED, STILL_MISMATCHED, INCONCLUSIVE or UNKNOWN (no target evaluated). Modifies no source.",
+	mcp.AddTool(s, &mcp.Tool{Name: "verify_current_state", Description: "Read-only re-reconciliation of a plan's targets and the case's other invariants against current data: VERIFIED_CURRENT_STATE, PARTIAL or UNKNOWN, with a reason (STILL_MISMATCHED, INCONCLUSIVE, NOT_EVALUATED, UNAFFECTED_REGRESSION). Modifies no source and infers no operator action.",
 		Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in PlanIn) (*mcp.CallToolResult, any, error) {
 			if err := need(map[string]string{"project": in.Project, "plan_id": in.PlanID}); err != nil {

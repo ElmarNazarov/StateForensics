@@ -34,11 +34,22 @@ export interface RecoveryPlan {
   candidates?: unknown[] | null; rejected?: unknown[] | null; model_result?: Record<string, unknown>; approved_by?: string; approval_id?: string;
   expires_at?: string; created_by?: string; created_at?: string; live_state_warning?: string;
 }
-/** UNKNOWN: no verification target was evaluated, so nothing can be said about the current state. */
-export type VerifyStatus = "RESOLVED" | "STILL_MISMATCHED" | "INCONCLUSIVE" | "UNKNOWN";
+/**
+ * VERIFIED_CURRENT_STATE: every target invariant passes and no other invariant of the case
+ * regressed. PARTIAL: some, not all, hold (see `reason`). UNKNOWN: nothing can be said about
+ * the current state (see `reason`). Former values: RESOLVED → VERIFIED_CURRENT_STATE;
+ * STILL_MISMATCHED → UNKNOWN or PARTIAL with reason STILL_MISMATCHED; INCONCLUSIVE → UNKNOWN or
+ * PARTIAL with reason INCONCLUSIVE; UNKNOWN → UNKNOWN with reason NOT_EVALUATED.
+ */
+export type VerifyStatus = "VERIFIED_CURRENT_STATE" | "PARTIAL" | "UNKNOWN";
+export type VerifyReason = "STILL_MISMATCHED" | "INCONCLUSIVE" | "NOT_EVALUATED" | "UNAFFECTED_REGRESSION";
 export interface VerificationResult {
-  id: string; project_id?: string; plan_id: string; status: VerifyStatus; snapshot_digest?: string; created_at?: string; note: string;
+  id: string; project_id?: string; plan_id: string; status: VerifyStatus; reason?: VerifyReason; snapshot_digest?: string; created_at?: string; note: string;
   details: { logical_id: string; rule_id: string; category: string }[] | null;
+  /** Each target's outcome and field values at plan time (before) and now (after); no operator action is inferred. */
+  changes?: Record<string, unknown>[] | null;
+  /** The other invariants of the case entities that passed at plan time, re-checked now. */
+  unaffected?: { logical_id: string; rule_id: string; before: string; after: string }[] | null;
   /** Source id → the ingest batch (snapshot) this verification read. */
   source_batches?: Record<string, string>;
 }
