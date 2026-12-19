@@ -165,7 +165,30 @@ pub struct ReconcileOutput {
     pub findings: Vec<Finding>,
     pub superseded: Vec<String>,
     pub summary: Summary,
+    /// Result digest (SF-NFR-05): over every evaluated outcome (entity type, logical id, rule
+    /// id and version, signature, category) in evaluation order. It does not depend on the
+    /// earlier findings passed in, on revision numbers, on `include_matched` or on evidence
+    /// delivery metadata, so the same views, rules, cutoff and completeness give the same
+    /// digest in a fresh store and in one with a long history.
     pub digest: String,
+    /// Revision linkage of this run, kept apart from the result digest: (finding id,
+    /// revision, supersedes) of every emitted finding.
+    #[serde(default)]
+    pub lineage_digest: String,
+    /// Digest of the earlier findings passed in (finding id, signature), for replay.
+    #[serde(default)]
+    pub previous_digest: String,
+}
+
+/// Run options besides the evaluated input.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReconcileOptions {
+    /// Finding chain scope (the control plane passes the rule set name, or the name and the
+    /// cutoff for a historical run). Finding ids are keyed by (scope, logical id, rule id), so
+    /// two rule sets that share an invariant id, or a historical run, never share or revise a
+    /// chain. Empty: the unscoped key used before scopes existed.
+    #[serde(default)]
+    pub finding_scope: String,
 }
 
 fn parse_t(s: &str) -> Option<DateTime<Utc>> {
@@ -262,8 +285,32 @@ fn select_invariants(rules: &RuleSpec) -> Vec<&Invariant> {
     by_id.into_values().collect()
 }
 
-fn finding_key(lid: &str, rule: &str) -> String {
-    sha256_hex(format!("{lid}\u{1f}{rule}").as_bytes())[..20].to_string()
+fn finding_key(scope: &str, lid: &str, rule: &str) -> String {
+    let material = if scope.is_empty() { format!("{lid}\u{1f}{rule}") } else { format!("{scope}\u{1e}{lid}\u{1f}{rule}") };
+    sha256_hex(material.as_bytes())[..20].to_string()
+}
+
+fn finding_id(key: &str, revision: u32) -> String {
+    format!("f-{key}-r{revision}")
+}
+
+/// Revision, supersedes and occurrences of a finding with signature `sig` given the earlier
+/// finding of its chain. Unchanged signature: same revision, an occurrence is added only for
+/// new evidence. Changed signature, or an earlier finding keyed in another scope (re-keyed
+/// chain): a new revision that supersedes it.
+fn next_revision(prior: Option<&&Finding>, key: &str, sig: &str, occ: Occurrence, superseded: &mut Vec<String>) -> (u32, Option<String>, Vec<Occurrence>) {
+    let (revision, supersedes, mut occurrences) = match prior {
+        Some(pf) if pf.signature == sig && pf.finding_id == finding_id(key, pf.revision) => (pf.revision, pf.supersedes.clone(), pf.occurrences.clone()),
+        Some(pf) => {
+            superseded.push(pf.finding_id.clone());
+            (pf.revision + 1, Some(pf.finding_id.clone()), vec![])
+        }
+        None => (1, None, vec![]),
+    };
+    if occurrences.last().is_none_or(|l| l.evidence_digest != occ.evidence_digest) {
+        occurrences.push(occ);
+    }
+    (revision, supersedes, occurrences)
 }
 
 struct Outcome {
@@ -306,9 +353,12 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
     }
     let tol = match inv.tolerance.abs.as_deref().map(Decimal::from_str) {
         None => None,
-        Some(Ok(d)) => Some(d),
-        Some(Err(_)) => return Some(base(Category::UnknownRule, "invalid tolerance")),
+        Some(Ok(d)) if !d.is_sign_negative() => Some(d),
+        Some(_) => return Some(base(Category::UnknownRule, "invalid tolerance")),
     };
+    if inv.tolerance.scale.is_some_and(|dp| dp > 28) {
+        return Some(base(Category::UnknownRule, "invalid tolerance scale (0..=28)"));
+    }
     let ctx = Ctx {
         logical_id: &view.logical_id,
         entity_type: &view.entity_type,
@@ -316,6 +366,7 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
         children,
         rules: &input.rules,
         tolerance: tol,
+        scale: inv.tolerance.scale,
         cutoff,
         used_authority: RefCell::new(None),
         absences: RefCell::new(BTreeSet::new()),
@@ -468,6 +519,7 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
                 {
                     Some(mk(Category::SourceGap, format!("authority for {field}: record observed only after the cutoff (state at the cutoff unknown)"), vec![u], None))
                 }
+                Unknown::AmbiguousAuthority { .. } | Unknown::AmbiguousRate { .. } => Some(mk(Category::UnknownRule, u.describe(), vec![u], comparable)),
                 Unknown::NoAuthority { .. } | Unknown::UnitMismatch { .. } | Unknown::TypeError { .. } => Some(mk(Category::UnknownRule, reason, vec![u], comparable)),
             }
         }
@@ -492,6 +544,11 @@ fn mismatch_class(o: &Outcome) -> String {
 }
 
 pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
+    reconcile_with(input, &ReconcileOptions::default())
+}
+
+pub fn reconcile_with(input: &ReconcileInput, opts: &ReconcileOptions) -> Result<ReconcileOutput, String> {
+    let scope = opts.finding_scope.as_str();
     let cutoff = parse_t(&input.cutoff).ok_or_else(|| format!("invalid cutoff '{}'", input.cutoff))?;
     let mut children: BTreeMap<&str, Vec<ChildView>> = BTreeMap::new();
     for v in &input.entities {
@@ -510,7 +567,17 @@ pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
         }
     }
     let no_later = BTreeSet::new();
-    let prev: BTreeMap<String, &Finding> = input.previous.iter().map(|f| (finding_key(&f.logical_id, &f.rule_id), f)).collect();
+    // The latest revision per chain key (a caller may pass several revisions of one chain).
+    let mut prev: BTreeMap<String, &Finding> = BTreeMap::new();
+    for f in &input.previous {
+        let k = finding_key(scope, &f.logical_id, &f.rule_id);
+        if prev.get(&k).is_none_or(|cur| (cur.revision, &cur.finding_id) < (f.revision, &f.finding_id)) {
+            prev.insert(k, f);
+        }
+    }
+    let previous_digest = sha256_ref(&prev.values().map(|f| (&f.finding_id, &f.signature)).collect::<Vec<_>>());
+    // Evaluated outcomes for the result digest (independent of history and emission).
+    let mut evaluated_outcomes: Vec<(String, String, String, u32, String, Category)> = Vec::new();
     let mut findings = Vec::new();
     let mut superseded = Vec::new();
     let mut summary = Summary { entities: input.entities.len(), ..Default::default() };
@@ -534,7 +601,7 @@ pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
         for p in invariants.iter().filter(|p| p.inv.entity_type == view.entity_type) {
             let inv = p.inv;
             summary.evaluations += 1;
-            let key = finding_key(&view.logical_id, &inv.id);
+            let key = finding_key(scope, &view.logical_id, &inv.id);
             evaluated.insert(key.clone());
             let o = match evaluate(p, view, kids, input, cutoff, later.get(view.logical_id.as_str()).unwrap_or(&no_later)) {
                 Some(o) => o,
@@ -563,7 +630,12 @@ pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
                     *summary.impact.entry(format!("{}@{}:{:?}", inv.id, inv.version, o.category)).or_default() += 1;
                 }
             }
-            let sig = sha256_ref(&(&view.entity_type, &view.logical_id, &inv.id, inv.version, o.category, mismatch_class(&o), inv.lag_seconds, &inv.requires));
+            // The signature covers the authority (source and version) the expectation came
+            // from: an authority change is a new result, not the same finding (SF-FR-23).
+            let sig = sha256_ref(&(&view.entity_type, &view.logical_id, &inv.id, inv.version, o.category, mismatch_class(&o), inv.lag_seconds, &inv.requires, &o.authority));
+            if !o.not_applicable {
+                evaluated_outcomes.push((view.entity_type.clone(), view.logical_id.clone(), inv.id.clone(), inv.version, sig.clone(), o.category));
+            }
             let prior = prev.get(&key);
             // MATCHED may be left out, unless it is needed to supersede an earlier finding.
             if o.category == Category::Matched && !input.include_matched && prior.is_none_or(|pf| pf.signature == sig) {
@@ -575,19 +647,9 @@ pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
             evidence.sort();
             evidence.dedup();
             let occ = Occurrence { cutoff: cutoff_s.clone(), evidence_digest: sha256_ref(&evidence) };
-            let (revision, supersedes, mut occurrences) = match prior {
-                Some(pf) if pf.signature == sig => (pf.revision, pf.supersedes.clone(), pf.occurrences.clone()),
-                Some(pf) => {
-                    superseded.push(pf.finding_id.clone());
-                    (pf.revision + 1, Some(pf.finding_id.clone()), vec![])
-                }
-                None => (1, None, vec![]),
-            };
-            if occurrences.last().is_none_or(|l| l.evidence_digest != occ.evidence_digest) {
-                occurrences.push(occ);
-            }
+            let (revision, supersedes, occurrences) = next_revision(prior, &key, &sig, occ, &mut superseded);
             findings.push(Finding {
-                finding_id: format!("f-{key}-r{revision}"),
+                finding_id: finding_id(&key, revision),
                 signature: sig,
                 category: o.category,
                 status: o.category.status().into(),
@@ -641,17 +703,9 @@ pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
             *summary.impact.entry(format!("{}@{}:{:?}", inv.id, inv.version, category)).or_default() += 1;
         }
         let occ = Occurrence { cutoff: cutoff_s.clone(), evidence_digest: sha256_ref(&Vec::<EvidenceRef>::new()) };
-        let (revision, supersedes, mut occurrences) = if pf.signature == sig {
-            (pf.revision, pf.supersedes.clone(), pf.occurrences.clone())
-        } else {
-            superseded.push(pf.finding_id.clone());
-            (pf.revision + 1, Some(pf.finding_id.clone()), vec![])
-        };
-        if occurrences.last().is_none_or(|l| l.evidence_digest != occ.evidence_digest) {
-            occurrences.push(occ);
-        }
+        let (revision, supersedes, occurrences) = next_revision(Some(pf), key, &sig, occ, &mut superseded);
         findings.push(Finding {
-            finding_id: format!("f-{key}-r{revision}"),
+            finding_id: finding_id(key, revision),
             signature: sig,
             category,
             status: category.status().into(),
@@ -674,6 +728,7 @@ pub fn reconcile(input: &ReconcileInput) -> Result<ReconcileOutput, String> {
             evidence: vec![],
         });
     }
-    let digest = sha256_ref(&findings.iter().map(|f| (&f.finding_id, &f.signature, &f.category)).collect::<Vec<_>>());
-    Ok(ReconcileOutput { findings, superseded, summary, digest })
+    let digest = sha256_ref(&evaluated_outcomes);
+    let lineage_digest = sha256_ref(&findings.iter().map(|f| (&f.finding_id, f.revision, &f.supersedes)).collect::<Vec<_>>());
+    Ok(ReconcileOutput { findings, superseded, summary, digest, lineage_digest, previous_digest })
 }

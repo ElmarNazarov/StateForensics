@@ -982,6 +982,7 @@ dependencies = [
  "base64",
  "chrono",
  "proptest",
+ "rust_decimal",
  "serde",
  "serde_json",
  "sf-artifact",
