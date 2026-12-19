@@ -81,6 +81,7 @@ func ValidateSpec(spec domain.SourceSpec) map[string]string {
 	if spec.Time.AllowedLateSeconds < 0 {
 		errs["time.allowedLateSeconds"] = "must be >= 0"
 	}
+	validateEntityTypesAndFormat(spec, errs)
 	return errs
 }
 

@@ -193,7 +193,7 @@ func resolveNext(base, next string) string {
 }
 
 func (c *httpConnector) Discover(ctx context.Context) (Discovery, error) {
-	d := Discovery{Capabilities: SupportedAdapters[c.spec.Adapter], EntityTypes: []string{entityTypeOf(c.spec)}, Partitions: c.sets()}
+	d := Discovery{Capabilities: SupportedAdapters[c.spec.Adapter], EntityTypes: EntityTypes(c.spec), Partitions: c.sets()}
 	set := c.sets()[0]
 	b, _, err := c.get(ctx, c.collectionURL(set))
 	if err != nil {
@@ -271,7 +271,7 @@ func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, 
 		for i, it := range p.items {
 			f := map[string]*string{}
 			flatten("", it, f)
-			rec := buildRecord(c.spec, part, "", f, now)
+			rec := buildRecordFor(c.spec, set, part, "", f, now)
 			if rec.EventID == nil {
 				// Position plus content: an unchanged item re-read later is a duplicate, a
 				// changed one is a new observation (not a conflicting redelivery).

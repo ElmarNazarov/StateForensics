@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -75,6 +76,11 @@ type Discovery struct {
 	PIIPreview   map[string]string `json:"pii_preview"`
 	Warnings     []string          `json:"warnings"`
 	ReadScopes   []string          `json:"read_scopes"`
+	// Columns, RowCounts and Privileges profile the source (kept by the service as the
+	// source profile on validation).
+	Columns    []domain.ColumnInfo `json:"columns,omitempty"`
+	RowCounts  map[string]int64    `json:"row_counts,omitempty"`
+	Privileges string              `json:"privileges,omitempty"`
 }
 
 type Connector interface {
@@ -427,14 +433,63 @@ func Open(spec domain.SourceSpec, env Env) (Connector, error) {
 	return nil, fmt.Errorf("adapter %q not wired", spec.Adapter)
 }
 
+// entityTypeOf is the entity type of records that no table, topic or entity set routes:
+// scope.entityType, else the only key type. With several key types and no declaration it is
+// "" (undetermined): the service quarantines such records as unknown_entity_type, the same way
+// on every read, instead of picking a type by map iteration order (SF-NFR-05).
 func entityTypeOf(spec domain.SourceSpec) string {
 	if spec.Scope.EntityType != "" {
 		return spec.Scope.EntityType
 	}
-	for k := range spec.Keys {
-		return k
+	switch len(spec.Keys) {
+	case 0:
+		return "record"
+	case 1:
+		for k := range spec.Keys {
+			return k
+		}
 	}
-	return "record"
+	return ""
+}
+
+// entityTypeFor is the entity type of a record read from one scope item (a table, sheet,
+// topic or entity set): its scope.entityTypeMap entry, else entityTypeOf.
+func entityTypeFor(spec domain.SourceSpec, item string) string {
+	if et, ok := spec.Scope.EntityTypeMap[item]; ok && item != "" {
+		return et
+	}
+	return entityTypeOf(spec)
+}
+
+// EntityTypes lists the entity types a spec's records can have (sorted, without "").
+func EntityTypes(spec domain.SourceSpec) []string {
+	set := map[string]bool{}
+	if et := entityTypeOf(spec); et != "" {
+		set[et] = true
+	}
+	for _, et := range spec.Scope.EntityTypeMap {
+		set[et] = true
+	}
+	out := make([]string, 0, len(set))
+	for et := range set {
+		out = append(out, et)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// RoutingScope returns the scope items an adapter routes entity types by ("tables",
+// "topics" or "entitySets") and the declared items; "" when the adapter has none.
+func RoutingScope(spec domain.SourceSpec) (string, []string) {
+	switch spec.Adapter {
+	case "postgres-snapshot-v1", "mysql-snapshot-v1", "xlsx-v1":
+		return "tables", spec.Scope.Tables
+	case "debezium-postgres-v1", "debezium-mysql-v1", "kafka-v1":
+		return "topics", spec.Scope.Topics
+	case "rest-v1", "odata-v4", "odata-v3":
+		return "entitySets", spec.Scope.EntitySets
+	}
+	return "", nil
 }
 
 // piiPreview reports classified fields so onboarding shows what will be tokenized/redacted.
@@ -474,6 +529,14 @@ func RecordClassification(spec domain.SourceSpec) string {
 
 // buildRecord maps a flat field map to a RawRecord according to the spec's event id fields.
 func buildRecord(spec domain.SourceSpec, partition, offset string, fields map[string]*string, now time.Time) RawRecord {
+	return buildRecordFor(spec, "", partition, offset, fields, now)
+}
+
+// buildRecordFor is buildRecord for a record read from one scope item (table, sheet, topic
+// or entity set), whose entity type scope.entityTypeMap may declare. With
+// schemaVersionField set, the record carries the version named by that field ("" when the
+// field is missing, which the engine quarantines as an unknown schema version).
+func buildRecordFor(spec domain.SourceSpec, item, partition, offset string, fields map[string]*string, now time.Time) RawRecord {
 	get := func(name string) *string {
 		if name == "" {
 			return nil
@@ -485,7 +548,7 @@ func buildRecord(spec domain.SourceSpec, partition, offset string, fields map[st
 		return nil
 	}
 	r := RawRecord{
-		Source: spec.SourceID, Partition: partition, EntityType: entityTypeOf(spec), SchemaVersion: spec.SchemaVersion,
+		Source: spec.SourceID, Partition: partition, EntityType: entityTypeFor(spec, item), SchemaVersion: spec.SchemaVersion,
 		Fields: map[string]*string{}, ObservedTime: now.UTC().Format(time.RFC3339Nano), Classification: RecordClassification(spec),
 	}
 	if offset != "" {
@@ -509,8 +572,14 @@ func buildRecord(spec domain.SourceSpec, partition, offset string, fields map[st
 	r.ParentSpanRef = get(spec.EventID.ParentSpanField)
 	r.TransactionRef = get(spec.EventID.TransactionField)
 	r.EventTime = get(spec.Time.EventTimeField)
+	if spec.SchemaVersionField != "" {
+		r.SchemaVersion = ""
+		if v := get(spec.SchemaVersionField); v != nil {
+			r.SchemaVersion = *v
+		}
+	}
 	meta := map[string]bool{}
-	for _, m := range []string{spec.EventID.Field, spec.EventID.OffsetField, spec.EventID.PartitionField, spec.EventID.OpField, spec.EventID.CausationField, spec.EventID.CorrelationField, spec.EventID.TraceField, spec.EventID.SpanField, spec.EventID.ParentSpanField, spec.EventID.TransactionField, spec.Time.EventTimeField} {
+	for _, m := range []string{spec.EventID.Field, spec.EventID.OffsetField, spec.EventID.PartitionField, spec.EventID.OpField, spec.EventID.CausationField, spec.EventID.CorrelationField, spec.EventID.TraceField, spec.EventID.SpanField, spec.EventID.ParentSpanField, spec.EventID.TransactionField, spec.Time.EventTimeField, spec.SchemaVersionField} {
 		if m != "" {
 			meta[m] = true
 		}
