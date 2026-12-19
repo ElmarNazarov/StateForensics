@@ -12,7 +12,6 @@ import (
 	"github.com/stateforensics/stateforensics/internal/auth"
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/service"
-	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
 func (s *Server) respond(w http.ResponseWriter, r *http.Request, status int, v any, err error) {
@@ -552,6 +551,7 @@ type tokenReq struct {
 	Subject  string   `json:"subject"`
 	Scopes   []string `json:"scopes"`
 	Projects []string `json:"projects"`
+	Sources  []string `json:"sources"`
 	TTLHours int      `json:"ttl_hours"`
 }
 
@@ -563,8 +563,10 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request) {
 	if in.Subject == "" {
 		in.Subject = auth.From(r.Context()).Subject
 	}
-	tok, t, err := s.Svc.IssueToken(r.Context(), in.Subject, in.Scopes, in.Projects, time.Duration(in.TTLHours)*time.Hour)
-	s.respond(w, r, 201, map[string]any{"token": tok, "id": t.ID, "expires_at": t.ExpiresAt, "scopes": t.Scopes}, err)
+	tok, t, err := s.Svc.IssueTokenFor(r.Context(), service.TokenRequest{Subject: in.Subject, Scopes: in.Scopes, Projects: in.Projects, Sources: in.Sources,
+		TTL: time.Duration(in.TTLHours) * time.Hour})
+	w.Header().Set("Cache-Control", "no-store")
+	s.respond(w, r, 201, map[string]any{"token": tok, "id": t.ID, "expires_at": t.ExpiresAt, "scopes": t.Scopes, "projects": t.Projects, "sources": t.Sources}, err)
 }
 
 func (s *Server) listPlugins(w http.ResponseWriter, r *http.Request) {
@@ -608,30 +610,15 @@ func (s *Server) doctor(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.Svc.Doctor(r.Context()))
 }
 
+// connectorHealth and workerPools: a project operator (ops.read) passes ?project=<id>; the
+// deployment-wide view (no project) needs a global administrator. The service authorizes.
 func (s *Server) connectorHealth(w http.ResponseWriter, r *http.Request) {
-	if !s.admin(w, r) {
-		return
-	}
-	var all []domain.Source
-	_, _ = s.Svc.Store.List(r.Context(), storage.KSource, "*", storage.ListQuery{Limit: 1000}, &all)
-	out := []map[string]any{}
-	for _, x := range all {
-		out = append(out, map[string]any{"project": x.ProjectID, "source": x.Spec.SourceID, "adapter": x.Spec.Adapter, "state": x.State, "completeness": x.Completeness,
-			"last_error": x.LastError, "updated_at": x.UpdatedAt})
-	}
-	writeJSON(w, 200, page[map[string]any]{Items: out})
+	v, err := s.Svc.ConnectorHealth(r.Context(), r.URL.Query().Get("project"))
+	s.respond(w, r, 200, page[map[string]any]{Items: v}, err)
 }
 func (s *Server) workerPools(w http.ResponseWriter, r *http.Request) {
-	if !s.admin(w, r) {
-		return
-	}
-	counts := map[string]int{}
-	for _, st := range []string{domain.JobQueued, domain.JobRunning, domain.JobBlocked, domain.JobFailed} {
-		var jobs []domain.Job
-		_, _ = s.Svc.Store.List(r.Context(), storage.KJob, storage.GlobalProject, storage.ListQuery{Where: map[string]any{"state": st}, Limit: 1000}, &jobs)
-		counts[st] = len(jobs)
-	}
-	writeJSON(w, 200, map[string]any{"pools": []map[string]any{{"name": "default", "queue": counts}}})
+	v, err := s.Svc.WorkerPools(r.Context(), r.URL.Query().Get("project"))
+	s.respond(w, r, 200, v, err)
 }
 func (s *Server) purge(w http.ResponseWriter, r *http.Request) {
 	if !s.admin(w, r) {

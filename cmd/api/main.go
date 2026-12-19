@@ -4,13 +4,10 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/stateforensics/stateforensics/internal/api"
 	"github.com/stateforensics/stateforensics/internal/auth"
@@ -35,13 +32,20 @@ func run() error {
 	}
 	defer rt.Close()
 	svc := rt.Svc
+	lc := listenConfig{Addr: daemon.Env("SF_LISTEN", "127.0.0.1:8080"), CertFile: os.Getenv("SF_TLS_CERT"), KeyFile: os.Getenv("SF_TLS_KEY"),
+		TerminatedUpstream: envBool(os.Getenv("SF_TLS_TERMINATED_UPSTREAM")), PublishedLoopbackOnly: envBool(os.Getenv("SF_LISTEN_PUBLISHED_LOOPBACK_ONLY"))}
+	mode, err := lc.tlsMode()
+	if err != nil {
+		return err // refuse before starting workers or writing a bootstrap token
+	}
 	if err := daemon.BootstrapAdmin(ctx, svc, sfrt.DefaultDataDir(), os.Getenv("SF_BOOTSTRAP_ADMIN")); err != nil {
 		return err
 	}
 	srv := api.New(svc)
 	srv.WebDir = os.Getenv("SF_WEB_DIR")
 	if iss := os.Getenv("SF_OIDC_ISSUER"); iss != "" {
-		v, err := auth.NewOIDCVerifier(ctx, iss, os.Getenv("SF_OIDC_CLIENT_ID"), daemon.Env("SF_OIDC_SUBJECT_CLAIM", "sub"))
+		v, err := auth.NewOIDC(ctx, auth.OIDCConfig{Issuer: iss, ClientID: os.Getenv("SF_OIDC_CLIENT_ID"), SubjectClaim: daemon.Env("SF_OIDC_SUBJECT_CLAIM", "sub"),
+			Namespace: os.Getenv("SF_OIDC_NAMESPACE")})
 		if err != nil {
 			return err
 		}
@@ -51,17 +55,6 @@ func run() error {
 		host, _ := os.Hostname()
 		go daemon.Worker(ctx, svc, "api-"+host, daemon.EnvInt("SF_WORKER_CONCURRENCY", 2))
 	}
-	addr := daemon.Env("SF_LISTEN", "127.0.0.1:8080")
-	hs := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
-	go func() {
-		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_ = hs.Shutdown(sctx)
-	}()
-	slog.Info("listening", "addr", addr)
-	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	srv.SecureCookies = secureCookies(mode)
+	return serve(ctx, lc, srv.Handler())
 }
