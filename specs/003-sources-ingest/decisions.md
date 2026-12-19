@@ -1,0 +1,148 @@
+# Decisions — Read-only sources and ingestion ledger (work package sources-breadth)
+
+Each decision names the gap it closes, what was chosen and why, and what was left out.
+
+## D-01 Entity type routing is declared, never guessed
+
+Gap: entity-type-single-and-nondeterministic (SF-FR-02, SF-FR-04, SF-NFR-05).
+
+- The entity type of a record comes from `scope.entityTypeMap` for its table (SQL, XLSX sheet), topic
+  (Debezium, Kafka) or entity set (REST, OData), else `scope.entityType`, else the only key type.
+- With several key types and no declaration the connector assigns no type, and the service quarantines
+  the record as `unknown_entity_type`. This happens the same way on every read: a type is never picked by
+  map iteration order.
+- `ValidateSpec` refuses a spec that declares several key types unless it sets `scope.entityType` or maps
+  every table, topic or entity set of its scope. It also refuses map entries that point outside the scope
+  or to types not declared in keys, and a map on an adapter that has nothing to route by.
+- XLSX now reads every sheet listed in `scope.tables`, not only the first, so each sheet can be routed.
+
+## D-02 Source lifecycle is a table with a guard
+
+Gap: source-campaign-lifecycle-incomplete (source part; the campaign part belongs to a later WP).
+
+- `domain.SourceTransitions` is the transition table and `CanTransitionSource` is its guard. Every state
+  change is audited as `source.state` with `from` and `to`.
+- VALIDATING is entered by a connection test. Afterwards the source returns to the state it came from,
+  or to FAILED.
+- QUARANTINED: a snapshot or file read that quarantined records ends here. The source leaves it when its
+  quarantine gaps are resolved or the records are reprocessed. Streaming sources stay STREAMING
+  (unchanged behaviour), because the gap carries the problem.
+- STOPPING: a stop requested while a snapshot is read. The read ends after the page in progress (that
+  page's checkpoint is committed and completeness is `partial`), and then the source becomes STOPPED.
+- A user transition outside the table is refused with CONFLICT. An internal step (read, validation)
+  never overrides a stop or pause requested meanwhile.
+
+## D-03 SQL snapshot dedup without DELETE events
+
+Gap: sql-snapshot-ledger-growth.
+
+- Baseline: the newest ledger event per entity key. A row whose state digest equals the baseline is not
+  appended; `batch.unchanged` counts it.
+  - The state digest leaves out the read-scoped event id, partition, offset and observed time.
+  - The newest event already carries the same state, so the engine projects exactly the same thing.
+- Rows that are new or changed are appended. A row that was missing from the previous complete snapshot
+  is also appended, even if unchanged, so that its return is a ledger observation.
+- Each read stores a membership manifest as a sanitized artifact (expires after `sanitized_days`).
+  - It records the entity key reference (entity type plus tokenized key, never the raw key) and the row
+    digest of every row seen.
+  - It lists explicitly, as `deleted`, the keys of the previous complete snapshot that a complete read no
+    longer contains.
+  - The batch boundary references it (`membership_digest`, `membership_artifact`, `membership_rows`), and
+    `batch.deleted` counts the deletions.
+- Absence semantics are unchanged: snapshot membership is still every row seen, unchanged rows included.
+- Retention is unchanged: it still keeps each entity's newest event.
+- No DELETE ledger event is appended for a missing row. The engine orders a source's events by event
+  time. A row restored with its old `updated_at` would sort before such a delete, and the row would stay
+  absent while it is present. Absence keeps coming from snapshot membership, as before.
+
+## D-04 Schema history: immutable versions, four-eyes revisions, policy of the current spec
+
+Gap: schema-version-history-missing (SF-FR-10).
+
+- Source approval records the approved spec's version in `schema_version` (id `<source>|<version>`).
+  Versions are immutable.
+- A revision (`POST /sources/{id}/revisions`) proposes a new spec, and a member other than its author
+  approves it (four-eyes, with the same deployment self-approval switch as rule sets).
+- Approval applies only to the spec the revision was proposed against (`base_spec_hash`). It keeps the
+  source id, approval, checkpoints and ledger history, and records the new version.
+- Rules checked when a revision is proposed:
+  - `sourceId` and `adapter` are immutable.
+  - Changing fields, keys, the entity type mapping or `schemaVersionField` needs a new `schemaVersion`.
+  - A new version must not redefine an existing one.
+  - The new version must satisfy the compatibility rule of the current spec:
+    - `backward` (the default): keys unchanged, no field removed or retyped, fields may be added.
+    - `full`: keys and field names and types unchanged.
+    - `none`: no restriction.
+  - Using the current spec's rule means a revision cannot relax the rule that judges it.
+- Records carry a version: the spec's own, or the value of the declared `schemaVersionField` (a missing
+  value is the empty version).
+  - Each record is normalized with the approved version it carries.
+  - Any other version is quarantined as `unknown_schema_version`, so nothing is silently reinterpreted.
+
+## D-05 Quarantine raw buffer and reprocessing
+
+Gap: quarantine-dead-letter-not-reprocessable (SF-FR-10, SF-NFR-12).
+
+- What is buffered: when the project keeps raw data (`retention.raw_days > 0`), each quarantined input is
+  stored in the restricted CAS namespace.
+  - Connector raw records are buffered as `record`, which can be re-normalized.
+  - Rejected file rows are buffered as `row`, for inspection only.
+  - At most 64 KiB is kept per input. The input expires with its quarantine record after `raw_days`.
+- Reading raw input: needs the new `evidence.raw.read` permission (owner role only, never service tokens),
+  and every read is audited (`quarantine.raw.read`).
+- Reprocessing (`POST /sources/{id}/quarantine/reprocess`, permission `source.ingest`):
+  - Buffered records are re-normalized with the current approved spec. They keep their own version when
+    `schemaVersionField` is declared; otherwise they are re-tagged with the current version.
+  - The results are appended in a new batch with method `quarantine-reprocess`.
+  - The old records are marked `reprocessed` and point to that batch. Records that fail again are
+    quarantined anew in the reprocess batch, which opens its own gap.
+  - A batch's quarantine gap is resolved once every one of its quarantined records has been reprocessed.
+
+## D-06 Source approval is four-eyes
+
+Admitted limit: self-approval of sources.
+
+- The registrant of a source (`created_by`) cannot approve it.
+- The deployment switch that permits self-approval of rule sets also governs sources: `AllowSelfApproval`
+  is on only for local personal mode or with `SF_ALLOW_SELF_APPROVAL=true`. When on, the approval is
+  audited as `self_approved`.
+- There is no per-project override. A project setting would let the same owner switch four-eyes off for
+  their own source.
+
+## D-07 Reconciliation event budget is configurable
+
+Admitted limit: fixed event budget.
+
+- `SF_MAX_EVENTS` sets the deployment value (default 5,000,000), which is both the default and the
+  maximum.
+- A project admin can set a lower or equal `reconcile_event_budget` (`PUT /v1/projects/{p}/limits`,
+  audited). 0 restores the default.
+- `/v1/capabilities` shows the deployment default, the maximum and the override endpoint.
+
+## D-08 CSV encodings and uniform row limits
+
+Gap: csv-encoding-and-row-limits (SF-FR-03, SF-T-03).
+
+- Encodings: `format.encoding` declares `utf-8` (the default), `windows-1251` or `latin1` for `csv-v1`.
+  - The file is decoded to UTF-8 with `golang.org/x/text` before parsing, and the batch boundary records
+    the encoding.
+  - Without a declaration, legacy bytes stay quarantined as `invalid_utf8`.
+- Row limits: `limits.maxRows` applies the same way to CSV, JSON/JSONL, XLSX and OTLP files: every row
+  counts, rejected rows included. It also applies to SQL snapshots.
+- Size and column limits were already uniform.
+
+## D-09 MySQL least privilege and consistent snapshot
+
+Gaps: sql-discovery-not-preserved, t04-sql-readonly-live (SF-FR-04, SF-T-04, SF-NFR-13).
+
+- MySQL privilege check: `SHOW GRANTS FOR CURRENT_USER()` is read, with the privileges of granted roles
+  expanded through `USING`.
+  - A write or DDL privilege on `*.*`, on the table's database (including LIKE wildcards) or on the table
+    refuses the source.
+  - A failure to verify privileges also refuses it (fail closed).
+- PostgreSQL privilege check: TRUNCATE is now checked too.
+- MySQL snapshots run in one pinned connection with `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ
+  ONLY`. The GTID set read before and after brackets the boundary (when GTID mode is on).
+- Profile: validation profiles the approved tables (column types, nullability, exact row counts) inside a
+  read-only transaction and keeps the profile. Every snapshot also records the per-table row counts and
+  column types in its boundary.
