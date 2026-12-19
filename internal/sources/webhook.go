@@ -21,7 +21,7 @@ import (
 type webhookConnector struct{ spec domain.SourceSpec }
 
 func (w webhookConnector) Discover(context.Context) (Discovery, error) {
-	return Discovery{Capabilities: SupportedAdapters[w.spec.Adapter], EntityTypes: []string{entityTypeOf(w.spec)},
+	return Discovery{Capabilities: SupportedAdapters[w.spec.Adapter], EntityTypes: EntityTypes(w.spec),
 		Partitions: []string{"webhook"}, ReadScopes: []string{"inbound POST /v1/webhooks/" + w.spec.SourceID}}, nil
 }
 func (w webhookConnector) ReadPage(context.Context, map[string]string, int) (Page, error) {

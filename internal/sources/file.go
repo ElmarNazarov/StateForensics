@@ -70,7 +70,7 @@ func (c *fileConnector) partition() string { return "file:" + c.digest[7:19] }
 
 func (c *fileConnector) Discover(context.Context) (Discovery, error) {
 	return Discovery{
-		Capabilities: SupportedAdapters[c.spec.Adapter], Fields: c.cols, EntityTypes: []string{entityTypeOf(c.spec)},
+		Capabilities: SupportedAdapters[c.spec.Adapter], Fields: c.cols, EntityTypes: EntityTypes(c.spec),
 		Partitions: []string{c.partition()}, Sample: len(c.rows), PIIPreview: piiPreview(c.spec, c.cols), Warnings: c.warn,
 		ReadScopes: []string{"file:" + c.spec.Location},
 	}, nil

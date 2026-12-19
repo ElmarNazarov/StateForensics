@@ -72,7 +72,15 @@
           "type": "string"
         },
         "entityType": {
-          "type": "string"
+          "type": "string",
+          "description": "Entity type of every record, or of records whose table, topic or entity set entityTypeMap does not list."
+        },
+        "entityTypeMap": {
+          "type": "object",
+          "description": "Table (SQL, XLSX sheet), topic (Debezium, Kafka) or entity set (REST, OData) of the scope -> declared entity type (a key of keys). Required, with entityType, when keys declares several entity types.",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false
@@ -221,17 +229,48 @@
     },
     "limits": {
       "type": "object",
+      "description": "Uniform parse limits for every file format and SQL snapshots: file size, rows and columns.",
       "properties": {
         "maxBytes": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0
         },
         "maxRows": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0
         },
         "maxColumns": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0
         }
       }
+    },
+    "format": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "encoding": {
+          "enum": [
+            "utf-8",
+            "windows-1251",
+            "latin1"
+          ],
+          "description": "Declared encoding of a csv-v1 file (default utf-8); decoded to UTF-8 before parsing."
+        }
+      }
+    },
+    "schemaVersionField": {
+      "type": "string",
+      "description": "Record field that carries the record's schema version; records of a version that is not approved for the source are quarantined."
+    },
+    "schemaCompatibility": {
+      "enum": [
+        "backward",
+        "full",
+        "none"
+      ],
+      "default": "backward",
+      "description": "Rule a revision with a new schemaVersion must satisfy against the current version."
     }
   }
 }
