@@ -177,9 +177,15 @@ func mysqlWritePrivileges(ctx context.Context, q sqlQueryer, tables []string) ([
 			return nil, err
 		}
 	}
+	return grantedWriteTables(grants, curDB.String, tables), nil
+}
+
+// grantedWriteTables returns the tables (in the current database curDB unless qualified) on
+// which one of the SHOW GRANTS lines gives a write privilege.
+func grantedWriteTables(grants []string, curDB string, tables []string) []string {
 	var out []string
 	for _, t := range tables {
-		db, name := curDB.String, t
+		db, name := curDB, t
 		if d, n, ok := strings.Cut(t, "."); ok {
 			db, name = d, n
 		}
@@ -194,7 +200,7 @@ func mysqlWritePrivileges(ctx context.Context, q sqlQueryer, tables []string) ([
 			}
 		}
 	}
-	return out, nil
+	return out
 }
 
 func showGrants(ctx context.Context, q sqlQueryer, stmt string) ([]string, error) {
