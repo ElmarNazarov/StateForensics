@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use sf_canonical::{CanonicalEvent, Quarantine, RawRecord, RecordSchema, Value, sha256_ref};
-use sf_diff::reconcile::{Completeness, EntityView, Finding, ReconcileInput, ReconcileOutput, UnknownAtCutoff, reconcile};
+use sf_diff::reconcile::{Completeness, EntityView, Finding, ReconcileInput, ReconcileOptions, ReconcileOutput, UnknownAtCutoff, reconcile_with};
 use sf_diff::{RuleSpec, project_events};
 use sf_match::{Assignment, CrosswalkEntry, EntityTypeCfg, FuzzyCfg, MatchInput, MatchRecord, ParentRef, SourceMapping};
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,6 +83,7 @@ pub fn normalize(r: &NormalizeReq) -> NormalizeOut {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SourceBinding {
     #[serde(rename = "entityType")]
     pub entity_type: String,
@@ -97,6 +98,7 @@ pub struct SourceBinding {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct EntityTypeSpec {
     pub key: Vec<String>,
     #[serde(default)]
@@ -122,6 +124,9 @@ pub struct PipelineReq {
     pub completeness: BTreeMap<String, Completeness>,
     #[serde(default)]
     pub previous: Vec<Finding>,
+    /// Finding chain scope (see `ReconcileOptions::finding_scope`).
+    #[serde(default)]
+    pub finding_scope: String,
     #[serde(default = "yes")]
     pub include_matched: bool,
     #[serde(default)]
@@ -156,6 +161,7 @@ fn yes() -> bool {
 }
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct MatchingSpec {
     #[serde(default)]
     pub fuzzy: Option<FuzzyCfg>,
@@ -291,7 +297,13 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     let events = as_of_cutoff(load_events(r)?, r)?;
     let mut ets: BTreeMap<String, EntityTypeSpec> = BTreeMap::new();
     for (name, v) in &r.rules.entity_types {
-        ets.insert(name.clone(), serde_json::from_value(v.clone()).map_err(|e| format!("entityTypes.{name}: {e}"))?);
+        let spec: EntityTypeSpec = serde_json::from_value(v.clone()).map_err(|e| format!("entityTypes.{name}: {e}"))?;
+        for (src, b) in &spec.sources {
+            if let Some((field, how)) = b.normalize.iter().find(|(_, h)| !crate::validate::KEY_NORMALIZATIONS.contains(&h.as_str())) {
+                return Err(format!("entityTypes.{name}.sources.{src}.normalize.{field}: unknown normalisation '{how}'"));
+            }
+        }
+        ets.insert(name.clone(), spec);
     }
     let fuzzy = r.matching.as_ref().and_then(|m| m.fuzzy.clone());
     let crosswalk = normalise_crosswalk(&r.crosswalk, &ets);
@@ -312,14 +324,20 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         let mut reps: BTreeMap<String, (&CanonicalEvent, Phase)> = BTreeMap::new();
         let mut members: Vec<(&CanonicalEvent, &SourceBinding, String, Phase)> = Vec::new();
         let mut at_cutoff: BTreeSet<String> = BTreeSet::new();
-        let rank = |e: &CanonicalEvent, ph: Phase| (ph == Phase::AtCutoff, e.event_time.clone().unwrap_or_else(|| e.observed_time.clone()), e.offset.clone());
+        // Ties (same time and offset) are broken by event id, partition and content, never
+        // by input order (SF-NFR-05).
+        let rank = |e: &CanonicalEvent, ph: Phase| (ph == Phase::AtCutoff, e.event_time.clone().unwrap_or_else(|| e.observed_time.clone()), e.offset.clone(), e.event_id.clone(), e.partition.clone());
+        let later = |e: &CanonicalEvent, ph: Phase, cur: &CanonicalEvent, cph: Phase| match rank(e, ph).cmp(&rank(cur, cph)) {
+            std::cmp::Ordering::Equal => sf_canonical::canonical_json(&(&e.op, &e.fields)) >= sf_canonical::canonical_json(&(&cur.op, &cur.fields)),
+            o => o == std::cmp::Ordering::Greater,
+        };
         for (e, ph) in &events {
             let Some(b) = spec.sources.get(&e.source) else { continue };
             if e.entity_type != b.entity_type {
                 continue;
             }
             let rref = format!("{}\u{1f}{}", e.source, e.source_key.clone().unwrap_or_else(|| e.source_key_ref.clone()));
-            let newer = reps.get(&rref).is_none_or(|(cur, cph)| rank(e, *ph) >= rank(cur, *cph));
+            let newer = reps.get(&rref).is_none_or(|(cur, cph)| later(e, *ph, cur, *cph));
             if newer {
                 reps.insert(rref.clone(), (e, *ph));
             }
@@ -408,17 +426,20 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         })
         .collect();
     let mut case_inputs = r.include_views.then(|| CaseInputs { unresolved: unresolved_sources.clone(), orphaned: orphaned.clone(), unknown_at_cutoff: unknown_at_cutoff.clone() });
-    let rec = reconcile(&ReconcileInput {
-        rules: r.rules.clone(),
-        cutoff: r.cutoff.clone(),
-        entities: views.clone(),
-        completeness: r.completeness.clone(),
-        previous: r.previous.clone(),
-        include_matched: r.include_matched,
-        unresolved: unresolved_sources,
-        orphaned,
-        unknown_at_cutoff,
-    })?;
+    let rec = reconcile_with(
+        &ReconcileInput {
+            rules: r.rules.clone(),
+            cutoff: r.cutoff.clone(),
+            entities: views.clone(),
+            completeness: r.completeness.clone(),
+            previous: r.previous.clone(),
+            include_matched: r.include_matched,
+            unresolved: unresolved_sources,
+            orphaned,
+            unknown_at_cutoff,
+        },
+        &ReconcileOptions { finding_scope: r.finding_scope.clone() },
+    )?;
     let digest = sha256_ref(&(matching.iter().map(|m| &m.digest).collect::<Vec<_>>(), &rec.digest));
     let entity_count = views.len();
     let (views, mapped_events) = if r.focus.is_empty() { (views, mapped_events) } else { focus_filter(&r.focus, views, mapped_events, &parents) };
