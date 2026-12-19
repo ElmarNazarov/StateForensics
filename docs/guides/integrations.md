@@ -5,8 +5,9 @@
 The contract is [api/openapi.yaml](../../api/openapi.yaml). A test fails if the router and
 the document drift apart.
 
-- Authentication: `Authorization: Bearer sf_...`, or an OIDC access token when
-  `SF_OIDC_ISSUER` is set.
+- Authentication: `Authorization: Bearer sf_...`, or an OIDC ID token when
+  `SF_OIDC_ISSUER` is set. Browsers use a session cookie from `POST /v1/sessions` instead
+  (never an administrator token); cookie-authenticated writes need the `X-SF-CSRF` header.
 - Errors are `application/problem+json` with a stable `code`: `INVALID_INPUT`,
   `POLICY_DENIED`, `APPROVAL_REQUIRED`, `CONFLICT`, `RESOURCE_LIMIT`, `UNSUPPORTED`,
   `INCONCLUSIVE`, `INTERNAL_ERROR`, `NOT_FOUND` or `UNAUTHENTICATED`. They also carry the
@@ -22,15 +23,25 @@ the document drift apart.
 
 ```sh
 stateforensics token create --scopes read,reconcile --ttl-hours 72
+stateforensics token list
+stateforensics token revoke tok_...
 ```
 
 `POST /v1/tokens` can only narrow the caller's own token. Scopes are `read`, `write`,
-`ingest`, `reconcile`, `lab`, `export` and (admins only) `admin`. Omitted scopes and
-projects default to the caller's; asking for a scope or project the caller lacks is
-`POLICY_DENIED`. A service token, or any token that carries scopes, is limited to those
-scopes, so a service token with no scopes cannot mint scoped tokens. The lifetime defaults
-to 30 days, is at most 90 days, and never exceeds the calling token's expiry. Only admins
-issue tokens for other subjects.
+`ingest`, `reconcile`, `lab`, `export` and (admins only) `admin`. Omitted scopes, projects
+and sources default to the caller's; asking for a scope, project or source the caller lacks
+is `POLICY_DENIED`. A service token, or any token that carries scopes, is limited to those
+scopes, so a service token with no scopes cannot mint scoped tokens. `sources` (with
+`projects`) restricts a connector token to reading the project and ingesting those sources.
+Creating a project needs an unrestricted token with `write`. The lifetime defaults to 7 days
+(`SF_TOKEN_DEFAULT_TTL_HOURS`), is at most 90 days (`SF_TOKEN_MAX_TTL_HOURS`), and never
+exceeds the calling token's expiry. Only admins issue tokens for other subjects, and nobody
+can issue one for an `oidc:` subject other than that subject.
+
+`GET /v1/tokens` lists your tokens and browser sessions without their hashes;
+`POST /v1/tokens/{id}/revoke` revokes one, and every token and session minted with it, on
+the next request (another subject's token is `404`). The SDKs have `tokens()`,
+`issue_token()`/`issueToken()` and `revoke_token()`/`revokeToken()`.
 
 ### Behaviour worth knowing
 
@@ -106,7 +117,7 @@ instructions, and evidence classes (`OBSERVED_FACT`, `CORRELATED`, `MECHANISM_SU
 | Streamable HTTP | `-http <addr>` (or `SF_MCP_HTTP`), with or without `SF_SERVER` | each HTTP caller sends its own StateForensics bearer token, and the MCP session is bound to that token |
 
 Over HTTP the token is checked with `GET /v1/whoami` and every call acts as that principal;
-a missing or invalid token gets `401`. Listening on anything other than loopback requires
+a missing, invalid or revoked token gets `401` (revocation applies to open sessions at once). Listening on anything other than loopback requires
 `-tls-cert` and `-tls-key` (`SF_MCP_TLS_CERT`, `SF_MCP_TLS_KEY`); the server refuses to
 start otherwise. Authentication uses StateForensics tokens, not the MCP OAuth
 protected-resource-metadata flow.
