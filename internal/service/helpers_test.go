@@ -50,7 +50,7 @@ func setup(t *testing.T, erp, wms string) *world {
 	w.erp = m(w.svc.CreateSource(w.alice, prj.ID, erpSpec()))
 	w.wms = m(w.svc.CreateSource(w.alice, prj.ID, wmsSpec()))
 	for _, s := range []domain.Source{w.erp, w.wms} {
-		m(w.svc.ApproveSource(w.alice, prj.ID, s.ID))
+		approveSrc(t, w.svc, w.alice, prj.ID, s.ID)
 	}
 	raw, err := os.ReadFile("testdata/s1/rules.json")
 	if err != nil {

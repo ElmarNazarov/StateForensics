@@ -43,7 +43,7 @@ func setupS1PlanAt(t *testing.T, importRoot, cutoff string, specs ...domain.Sour
 	for _, spec := range specs {
 		s := m(svc.CreateSource(alice, prj.ID, spec))
 		m(svc.ValidateSource(alice, prj.ID, s.ID))
-		m(svc.ApproveSource(alice, prj.ID, s.ID))
+		approveSrc(t, svc, alice, prj.ID, s.ID)
 		m(svc.Ingest(alice, prj.ID, s.ID, 0))
 	}
 	raw, _ := os.ReadFile(importRoot + "/rules.json")

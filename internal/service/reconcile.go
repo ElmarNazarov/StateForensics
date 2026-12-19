@@ -298,13 +298,14 @@ func (s *Service) writeEvents(ctx context.Context, project string, srcs []string
 	w := bufio.NewWriterSize(f, 1<<20)
 	n := 0
 	per := map[string]int{}
+	budget := s.eventBudget(ctx, project)
 	err = s.eachEvent(ctx, project, srcs, func(e domain.LedgerEvent) error {
 		w.Write(e.Event)
 		w.WriteByte('\n')
 		n++
 		per[e.Source]++
-		if n > s.Cfg.MaxEvents {
-			return budgetError(s.Cfg.MaxEvents, per)
+		if n > budget {
+			return budgetError(budget, per)
 		}
 		return nil
 	})
@@ -332,7 +333,8 @@ func budgetError(limit int, per map[string]int) error {
 		parts = append(parts, fmt.Sprintf("%s=%d", k, per[k]))
 	}
 	return errf(CodeResourceLimit, 413, "event budget %d exceeded: the ledger of this rule set's sources holds more events, superseded history included (counted before stopping: %s). "+
-		"Each SQL snapshot read adds one event per row and retention removes superseded reads only after the project's sanitized_days: "+
+		"Each SQL snapshot read adds one event per new or changed row and retention removes superseded events only after the project's sanitized_days: "+
+		"raise the project's reconcile_event_budget (PUT /v1/projects/{project}/limits, up to the deployment maximum SF_MAX_EVENTS), "+
 		"read large SQL sources less often, or lower sanitized_days; nothing was concluded from a partial ledger", limit, strings.Join(parts, ", "))
 }
 

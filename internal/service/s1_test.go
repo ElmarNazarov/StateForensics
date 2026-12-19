@@ -97,7 +97,7 @@ func TestS1EndToEnd(t *testing.T) {
 	wms := m(svc.CreateSource(alice, prj.ID, wmsSpec()))
 	for _, s := range []domain.Source{erp, wms} {
 		m(svc.ValidateSource(alice, prj.ID, s.ID))
-		m(svc.ApproveSource(alice, prj.ID, s.ID))
+		approveSrc(t, svc, alice, prj.ID, s.ID)
 		r := m(svc.Ingest(alice, prj.ID, s.ID, 0))
 		if r.Batch.Accepted != 3 || r.Batch.Quarantined != 0 {
 			t.Fatalf("ingest %s: %+v", s.Spec.SourceID, r.Batch)

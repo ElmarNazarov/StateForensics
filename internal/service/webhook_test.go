@@ -74,7 +74,7 @@ func TestWebhookRetryAfterFailedIngestIsAccepted(t *testing.T) {
 	prj := m(svc.CreateProject(ctx, service.CreateProject{Name: "wh"}))
 	t.Setenv(sources.ProjectSecretEnvPrefix(prj.ID)+"WH_RETRY", "whsec-retry")
 	src := m(svc.CreateSource(ctx, prj.ID, webhookSpec("env://"+sources.ProjectSecretEnvPrefix(prj.ID)+"WH_RETRY")))
-	m(svc.ApproveSource(ctx, prj.ID, src.ID))
+	approveSrc(t, svc, ctx, prj.ID, src.ID)
 	payload := []byte(`{"event_id":"e-1","order_id":"A1"}`)
 	sig := sources.SignWebhook([]byte("whsec-retry"), fixed, payload)
 	// The ingest fails after the signature was verified (here: the request is cancelled while
@@ -100,7 +100,7 @@ func TestWebhookBatchesUseMonotonicRevision(t *testing.T) {
 	prj := m(svc.CreateProject(ctx, service.CreateProject{Name: "wh-rev"}))
 	t.Setenv(sources.ProjectSecretEnvPrefix(prj.ID)+"WH_REV", "whsec-rev")
 	src := m(svc.CreateSource(ctx, prj.ID, webhookSpec("env://"+sources.ProjectSecretEnvPrefix(prj.ID)+"WH_REV")))
-	m(svc.ApproveSource(ctx, prj.ID, src.ID))
+	approveSrc(t, svc, ctx, prj.ID, src.ID)
 	for i, body := range []string{`{"event_id":"e-1","order_id":"A1"}`, `{"event_id":"e-2","order_id":"A2"}`} {
 		svc.Now = func() time.Time { return fixed.Add(time.Duration(i) * time.Minute) }
 		payload := []byte(body)
