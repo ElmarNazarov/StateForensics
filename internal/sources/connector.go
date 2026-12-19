@@ -50,6 +50,9 @@ type Reject struct {
 	RawDigest string `json:"raw_digest"`
 	Partition string `json:"partition,omitempty"`
 	Offset    string `json:"offset,omitempty"`
+	// Raw is the rejected input (restricted: kept only in the quarantine raw buffer when the
+	// project retains raw data, never in evidence or logs).
+	Raw []byte `json:"-"`
 }
 
 type Page struct {
@@ -451,6 +454,10 @@ func entityTypeOf(spec domain.SourceSpec) string {
 	}
 	return ""
 }
+
+// DefaultEntityType is the entity type of a record no table, topic or entity set routes
+// ("" when keys declare several types and scope.entityType is not set).
+func DefaultEntityType(spec domain.SourceSpec) string { return entityTypeOf(spec) }
 
 // entityTypeFor is the entity type of a record read from one scope item (a table, sheet,
 // topic or entity set): its scope.entityTypeMap entry, else entityTypeOf.
