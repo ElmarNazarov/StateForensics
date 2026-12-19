@@ -31,6 +31,29 @@ Authority registry, invariant DSL, watermarks and windows, nine finding categori
 - **SF-T-22** — dedup finding occurrence but distinct rule and logical entity preserved (FR23/24)
 - **SF-T-23** — impacted count partial with incompleteness explanation, unrelated entities untouched (FR24)
 
+## Semantics fixed by this feature
+
+- **Authority (SF-FR-14).** At most one approved authority may apply per entity type, field
+  and instant. `validate_rules` refuses overlapping windows unless they are a lifecycle
+  hand-over (same source and lifecycle field, disjoint states) and warns for lifecycle gates
+  on different records; at evaluation more than one applicable authority is
+  `UNKNOWN_RULE` ("ambiguous authority"), never the first match.
+- **Rule documents (SF-FR-15).** Every rule-set object is closed (unknown fields refused);
+  `tolerance` (`abs`, `scale`) and `negativeControl` have defined semantics; a negative
+  control must evaluate to `CONFIRMED_MISMATCH`.
+- **Finding identity (SF-FR-23).** The signature covers entity, rule id and version, result
+  class, window, required sources and the authority (source and version). Finding ids are
+  keyed by the chain scope (rule set name; `<name>@<cutoff>` for historical runs).
+- **Immutability (SF-FR-18).** What a reconciliation reported is stored per run
+  (`finding_occurrence`) and never rewritten; later runs add revisions or occurrences.
+- **Pinned cases.** A reconciliation records the ledger sequence bound and event-stream
+  digest, crosswalk revision, rule version, completeness and snapshot-absence artifact;
+  investigation, planning and export re-evaluate exactly those inputs, or are
+  `INCONCLUSIVE` when they cannot be reproduced.
+- **Determinism (SF-NFR-05).** `result_digest` covers evaluated results only (independent of
+  finding history); lineage is separate. Engine output is byte-identical across processes
+  and rayon thread counts.
+
 ## Out of scope
 
 - Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
