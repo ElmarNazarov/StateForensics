@@ -71,8 +71,9 @@ You get three things:
 - ranked hypotheses, each with an evidence class (`OBSERVED_FACT`, `EXPERIMENT_SUPPORTED`,
   `MECHANISM_SUPPORTED`, `CORRELATED` or `UNKNOWN`), supporting references, missing
   evidence and what to check next. A lab rehearsal is listed as recovery evidence and does
-  not raise a hypothesis to `EXPERIMENT_SUPPORTED`; no hypothesis reaches that class in
-  this build.
+  not raise a hypothesis to `EXPERIMENT_SUPPORTED`; only an approved cause-injection
+  experiment does, for its lab profile and fixture version (see
+  [recovery lab](recovery-lab.md#cause-injection-experiments)).
 
 When the evidence does not support a cause, it says so.
 
@@ -92,13 +93,13 @@ It does **not** mean production is fixed. See [recovery lab](recovery-lab.md).
 ## 7. Check the live state, read-only
 
 ```sh
-stateforensics verify-current-state <plan-id>    # RESOLVED | STILL_MISMATCHED | INCONCLUSIVE
+stateforensics verify-current-state <plan-id>    # VERIFIED_CURRENT_STATE | PARTIAL | UNKNOWN (+ reason)
 ```
 
 After a person repairs production through their own change process, this re-reads the
 plan's sources (read-only; with `source.ingest` permission) and reconciles again at the
 current time. Without ingest permission it uses snapshots pulled after the plan was
-created, or answers `INCONCLUSIVE`. It never calls a repair.
+created, or fails with `INCONCLUSIVE`. It never calls a repair.
 
 ## 8. Hand the case over
 
