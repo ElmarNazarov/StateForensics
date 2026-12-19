@@ -95,7 +95,7 @@ of earlier builds.
 
 ## Measured, not claimed
 
-Benchmark: the labelled synthetic suite `benchmarks/sfbench`, results committed on 2026-12-12. It has
+Benchmark: the labelled synthetic suite `benchmarks/sfbench`, results committed on 2026-12-19. It has
 80 public cases and 24 holdout cases, and the holdout is locked by digest. Artifacts are
 in [benchmarks/results](benchmarks/results). The committed artifact was produced before
 the audit fixes of the same day; the re-runs after each fix round reported the same
