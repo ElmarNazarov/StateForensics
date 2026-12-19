@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -99,7 +100,9 @@ func (a *app) conn(ctx context.Context) (*client.Client, error) {
 		}
 	}
 	if tok == "" {
-		t, _, err := auth.IssueToken(ctx, rt.Svc.Store, localSubject(), []string{"admin"}, nil, 365*24*time.Hour)
+		// Short-lived and re-issued automatically: the in-process token never leaves this
+		// machine, and a copied cli.json stops working within a day.
+		t, _, err := auth.IssueToken(ctx, rt.Svc.Store, localSubject(), []string{"admin"}, nil, 24*time.Hour)
 		if err != nil {
 			return nil, err
 		}
@@ -332,33 +335,126 @@ func cmdProject(a *app) *cobra.Command {
 			a.print(out, nil)
 		}
 		return err
-	}})
+	}}, &cobra.Command{Use: "policy", Short: "Show the project policy in force (version, hash, self-approval, export, role overrides)", RunE: func(cmd *cobra.Command, _ []string) error {
+		cl, err := a.conn(cmd.Context())
+		if err != nil {
+			return err
+		}
+		p, err := a.proj()
+		if err != nil {
+			return err
+		}
+		var out map[string]any
+		if err := cl.Get(cmd.Context(), client.P(p, "policy"), &out); err != nil {
+			return err
+		}
+		a.print(out, func(w io.Writer) {
+			fmt.Fprintf(w, "version\t%v\nhash\t%v\nallow_self_approval\t%v (effective: %v)\nexport_allowed\t%v\nrole_overrides\t%v\n", out["version"], out["hash"], out["allow_self_approval"],
+				out["effective_self_approval"], out["export_allowed"], out["role_overrides"])
+		})
+		return nil
+	}}, cmdBreakGlass(a))
+	return c
+}
+
+// cmdBreakGlass gives a global administrator an explicit, expiring and audited membership of
+// a project (administrators have no implicit project access).
+func cmdBreakGlass(a *app) *cobra.Command {
+	var role, reason string
+	var ttl int
+	c := &cobra.Command{Use: "break-glass", Short: "Global admins: take an expiring, audited auditor/owner membership of the project (needs --reason)", RunE: func(cmd *cobra.Command, _ []string) error {
+		cl, err := a.conn(cmd.Context())
+		if err != nil {
+			return err
+		}
+		p, err := a.proj()
+		if err != nil {
+			return err
+		}
+		var out map[string]any
+		if err := cl.Post(cmd.Context(), client.P(p, "break-glass"), map[string]any{"role": role, "reason": reason, "ttl_hours": ttl}, &out); err != nil {
+			return err
+		}
+		a.print(out, func(w io.Writer) {
+			fmt.Fprintf(w, "role\t%v\nexpires\t%v\n(recorded in the project's audit trail as member.add.breakglass)\n", out["role"], out["expires_at"])
+		})
+		return nil
+	}}
+	c.Flags().StringVar(&role, "role", "auditor", "auditor (inspect) or owner (recover a project without a reachable owner)")
+	c.Flags().StringVar(&reason, "reason", "", "why access is needed (10..500 characters; shown to the project's owners)")
+	c.Flags().IntVar(&ttl, "ttl-hours", 4, "lifetime in hours (1..24)")
 	return c
 }
 
 func cmdToken(a *app) *cobra.Command {
 	var subject string
-	var scopes []string
+	var scopes, projects, sources []string
 	var ttl int
-	c := &cobra.Command{Use: "token", Short: "Issue API tokens"}
+	c := &cobra.Command{Use: "token", Short: "Issue, list and revoke API tokens"}
 	cr := &cobra.Command{Use: "create", RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := a.conn(cmd.Context())
 		if err != nil {
 			return err
 		}
 		var out map[string]any
-		if err := cl.Post(cmd.Context(), "/v1/tokens", map[string]any{"subject": subject, "scopes": scopes, "ttl_hours": ttl}, &out); err != nil {
+		if err := cl.Post(cmd.Context(), "/v1/tokens", map[string]any{"subject": subject, "scopes": scopes, "projects": projects, "sources": sources, "ttl_hours": ttl}, &out); err != nil {
 			return err
 		}
 		a.print(out, func(w io.Writer) {
-			fmt.Fprintf(w, "token\t%s\nexpires\t%s\n(shown once; store it in your secret manager)\n", out["token"], out["expires_at"])
+			fmt.Fprintf(w, "token\t%s\nid\t%s\nexpires\t%s\n(shown once; store it in your secret manager; revoke with: stateforensics token revoke %s)\n", out["token"], out["id"], out["expires_at"], out["id"])
 		})
 		return nil
 	}}
 	cr.Flags().StringVar(&subject, "subject", "", "subject (default: yourself)")
 	cr.Flags().StringSliceVar(&scopes, "scopes", nil, "scopes: read,write,ingest,reconcile,lab,export[,admin]")
-	cr.Flags().IntVar(&ttl, "ttl-hours", 24*30, "lifetime in hours (max 2160)")
-	c.AddCommand(cr)
+	cr.Flags().StringSliceVar(&projects, "projects", nil, "restrict the token to these project ids")
+	cr.Flags().StringSliceVar(&sources, "sources", nil, "restrict the token to these source ids of its projects (connector tokens: read the project and ingest only)")
+	cr.Flags().IntVar(&ttl, "ttl-hours", 0, "lifetime in hours (default: the server default, 7 days; max: the server maximum, 2160 unless configured lower)")
+	var listSubject string
+	ls := &cobra.Command{Use: "list", Short: "List your tokens and browser sessions (admins: --subject <s> or '*')", RunE: func(cmd *cobra.Command, _ []string) error {
+		cl, err := a.conn(cmd.Context())
+		if err != nil {
+			return err
+		}
+		path := "/v1/tokens"
+		if listSubject != "" {
+			path += "?subject=" + url.QueryEscape(listSubject)
+		}
+		var out struct {
+			Items []map[string]any `json:"items"`
+		}
+		if err := cl.Get(cmd.Context(), path, &out); err != nil {
+			return err
+		}
+		a.print(out, func(w io.Writer) {
+			for _, t := range out.Items {
+				state := "active"
+				if t["revoked_at"] != nil {
+					state = "revoked"
+				}
+				kind := "token"
+				if k, _ := t["kind"].(string); k != "" {
+					kind = k
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%v\texpires %v\t%s\n", t["id"], kind, t["subject"], t["scopes"], t["expires_at"], state)
+			}
+		})
+		return nil
+	}}
+	ls.Flags().StringVar(&listSubject, "subject", "", "another subject's tokens, or '*' for all (global admins only)")
+	rv := &cobra.Command{Use: "revoke TOKEN_ID", Short: "Revoke a token or session (and every token minted with it), effective immediately", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		cl, err := a.conn(cmd.Context())
+		if err != nil {
+			return err
+		}
+		var out map[string]any
+		if err := cl.Post(cmd.Context(), "/v1/tokens/"+url.PathEscape(args[0])+"/revoke", nil, &out); err != nil {
+			return err
+		}
+		a.print(out, func(w io.Writer) { fmt.Fprintf(w, "revoked\t%s\nat\t%v\n", out["id"], out["revoked_at"]) })
+		return nil
+	}}
+	c.AddCommand(cr, ls, rv)
 	return c
 }
 
