@@ -1016,6 +1016,109 @@ paths:
             "application/problem+json":
               schema:
                 $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/limits":
+    get:
+      tags:
+        - "projects"
+      summary: "Effective resource limits of the project (reconcile event budget and the deployment maximum)"
+      operationId: "get_v1_projects_project_limits"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ProjectLimitsView"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+    put:
+      tags:
+        - "projects"
+      summary: "Set the project's reconcile event budget (project admin; 0 restores the default, never above the deployment maximum)"
+      operationId: "put_v1_projects_project_limits"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ProjectLimits"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ProjectLimitsView"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
   "/v1/projects/{project}/members":
     get:
       tags:
@@ -1486,7 +1589,7 @@ paths:
     post:
       tags:
         - "sources"
-      summary: "Record source-owner approval of the declared read scopes"
+      summary: "Record source-owner approval of the declared read scopes (four-eyes: not by the registrant unless the deployment allows self-approval)"
       operationId: "post_v1_projects_project_sources_source_approve"
       parameters:
         - name: "project"
@@ -1848,6 +1951,405 @@ paths:
             "application/json":
               schema:
                 $ref: "#/components/schemas/Page"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/sources/{source}/quarantine/{record}/raw":
+    get:
+      tags:
+        - "sources"
+      summary: "Restricted raw input of a quarantined record (raw-read permission, audited; expires after raw_days)"
+      operationId: "get_v1_projects_project_sources_source_quarantine_record_raw"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "source"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "record"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/QuarantineRaw"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/sources/{source}/quarantine/reprocess":
+    post:
+      tags:
+        - "sources"
+      summary: "Reprocess buffered quarantined records with the current approved spec into a new batch"
+      operationId: "post_v1_projects_project_sources_source_quarantine_reprocess"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "source"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ReprocessRequest"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Object"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/sources/{source}/profile":
+    get:
+      tags:
+        - "sources"
+      summary: "Source profile kept from the latest successful validation (columns, types, row counts, privileges)"
+      operationId: "get_v1_projects_project_sources_source_profile"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "source"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Object"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/sources/{source}/schema-versions":
+    get:
+      tags:
+        - "sources"
+      summary: "Approved schema versions of the source"
+      operationId: "get_v1_projects_project_sources_source_schema_versions"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "source"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Page"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/sources/{source}/revisions":
+    get:
+      tags:
+        - "sources"
+      summary: "Proposed and approved source spec revisions"
+      operationId: "get_v1_projects_project_sources_source_revisions"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "source"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Page"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+    post:
+      tags:
+        - "sources"
+      summary: "Propose a source spec revision (new schema version, mapping, scope); checked against the compatibility rule"
+      operationId: "post_v1_projects_project_sources_source_revisions"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "source"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/SourceRevisionRequest"
+      responses:
+        "201":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Object"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/sources/{source}/revisions/{revision}/approve":
+    post:
+      tags:
+        - "sources"
+      summary: "Approve a source spec revision (four-eyes); keeps checkpoints and ledger history"
+      operationId: "post_v1_projects_project_sources_source_revisions_revision_approve"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "source"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "revision"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Source"
         "400":
           description: "invalid input"
           content:
@@ -4419,6 +4921,59 @@ components:
             - "local"
             - "openai"
             - "anthropic"
+    ProjectLimits:
+      type: "object"
+      properties:
+        reconcile_event_budget:
+          type: "integer"
+          minimum: 0
+    ProjectLimitsView:
+      type: "object"
+      properties:
+        reconcile_event_budget:
+          type: "integer"
+        reconcile_event_budget_max:
+          type: "integer"
+        reconcile_event_budget_default:
+          type: "boolean"
+    QuarantineRaw:
+      type: "object"
+      properties:
+        record_id:
+          type: "string"
+        kind:
+          type: "string"
+          enum:
+            - "record"
+            - "row"
+        classification:
+          type: "string"
+        digest:
+          type: "string"
+        expires_at:
+          type: "string"
+          format: "date-time"
+        record:
+          type: "object"
+          additionalProperties: true
+        row:
+          type: "string"
+    ReprocessRequest:
+      type: "object"
+      properties:
+        ids:
+          type: "array"
+          items:
+            type: "string"
+    SourceRevisionRequest:
+      type: "object"
+      required:
+        - "spec"
+      properties:
+        spec:
+          $ref: "../schemas/source/source-spec.v1.schema.json"
+        reason:
+          type: "string"
     Member:
       type: "object"
       required:

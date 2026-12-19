@@ -151,7 +151,17 @@ func TestAPIWebhookSignatureAndReplay(t *testing.T) {
 		t.Fatalf("create webhook source: %d %v", code, src)
 	}
 	sid := src["id"].(string)
-	alice.do("POST", "/v1/projects/"+pid+"/sources/"+sid+"/approve", nil, nil)
+	// Source approval is four-eyes: the registrant cannot approve; a second admin does.
+	if code, _, _ := alice.do("POST", "/v1/projects/"+pid+"/sources/"+sid+"/approve", nil, nil); code != 403 {
+		t.Fatalf("registrant approved their own source: %d", code)
+	}
+	if code, body, _ := alice.do("POST", "/v1/projects/"+pid+"/members", map[string]any{"subject": "bob", "role": "admin"}, nil); code != 201 {
+		t.Fatalf("add member: %d %v", code, body)
+	}
+	bob := client{t: t, base: base, token: mint("bob", false)}
+	if code, body, _ := bob.do("POST", "/v1/projects/"+pid+"/sources/"+sid+"/approve", nil, nil); code != 200 {
+		t.Fatalf("second-member source approval: %d %v", code, body)
+	}
 	payload := []byte(`{"event_id":"e-1","order_id":"A1","total":"10.50"}`)
 	sig := sources.SignWebhook([]byte("whsec-test-value"), svc.Now(), payload)
 	anon := client{t: t, base: base}
