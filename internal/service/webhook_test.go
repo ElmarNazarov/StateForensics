@@ -65,7 +65,7 @@ func TestWebhookReplayAcrossReplicasAndProjectScopedSecrets(t *testing.T) {
 	}
 }
 
-// the replay key of a delivery whose ingest failed after verification is released, so
+// The replay key of a delivery whose ingest failed after verification is released, so
 // the sender's retry of the same signed body is accepted; once a delivery has been ingested a
 // replay is still refused.
 func TestWebhookRetryAfterFailedIngestIsAccepted(t *testing.T) {
@@ -92,7 +92,7 @@ func TestWebhookRetryAfterFailedIngestIsAccepted(t *testing.T) {
 	}
 }
 
-// push batches take their revision from the monotonic per-source batch counter, like
+// Push batches take their revision from the monotonic per-source batch counter, like
 // pull batches, so batch listings of a webhook source are ordered.
 func TestWebhookBatchesUseMonotonicRevision(t *testing.T) {
 	svc := newSvc(t)

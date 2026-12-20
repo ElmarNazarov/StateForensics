@@ -221,7 +221,7 @@ fn bounded_subgraph() {
     assert!(g.nodes.len() < 10, "got {}", g.nodes.len());
 }
 
-/// a bare causation ref that names event ids in several sources is ambiguous; it
+/// A bare causation ref that names event ids in several sources is ambiguous; it
 /// never becomes an observed causal edge. A source-qualified ref resolves to one event.
 #[test]
 fn causation_ref_is_resolved_per_source() {
@@ -267,7 +267,7 @@ fn causation_ref_with_colon_is_ambiguous_when_it_also_splits() {
     assert_eq!((e2[0].src.as_str(), e2[0].confidence.as_str()), ("ev:kafka:k:1", "observed"));
 }
 
-/// a failure of a sibling entity that shares the upstream cause is not evidence of
+/// A failure of a sibling entity that shares the upstream cause is not evidence of
 /// the mechanism for this entity.
 #[test]
 fn sibling_failure_is_not_mechanism_for_this_entity() {
@@ -286,7 +286,7 @@ fn sibling_failure_is_not_mechanism_for_this_entity() {
     assert!(h2.iter().any(|h| h.kind == "downstream_processing_failure" && h.evidence_class == EvidenceClass::MechanismSupported));
 }
 
-/// a causal edge flagged as a clock conflict or cycle does not support a mechanism.
+/// A causal edge flagged as a clock conflict or cycle does not support a mechanism.
 #[test]
 fn flagged_causal_edge_is_not_mechanism() {
     let g = build(&input(

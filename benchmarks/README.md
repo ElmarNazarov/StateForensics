@@ -26,7 +26,8 @@ run if the generator changes them. Re-locking needs owner approval (D2).
 ## Results
 
 `benchmarks/results/*.json|md` are **measured** artifacts (environment profile embedded).
-Results committed on 2026-12-19, Docker `golang:1.27` on a Windows 11 host:
+Results committed on 2026-12-19 in the pinned `golang:1.27` container (linux/amd64; see the
+`environment` block of the JSON artifact):
 
 * holdout (24): 100% category agreement, 0 false CONFIRMED on incomplete/ambiguous/pending/
   unknown (baseline: 5), cause 5/5, abstain 1/1, recovery 2/2 LAB_VERIFIED, 0 false

@@ -10,7 +10,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-// the same request without a cutoff, retried later with the same key, is the same job.
+// The same request without a cutoff, retried later with the same key, is the same job.
 func TestReconcileIdempotencyWithoutCutoff(t *testing.T) {
 	w := setup(t, s1ERP, "")
 	w.ingest(t, w.erp)
@@ -31,7 +31,7 @@ func TestReconcileIdempotencyWithoutCutoff(t *testing.T) {
 	}
 }
 
-// a retried reconcile job does not leave the earlier attempt's record non-terminal.
+// A retried reconcile job does not leave the earlier attempt's record non-terminal.
 func TestReconcileRetryFinalizesOrphans(t *testing.T) {
 	w := setup(t, s1ERP, "")
 	w.ingest(t, w.erp)

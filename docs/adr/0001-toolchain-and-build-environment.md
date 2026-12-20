@@ -24,4 +24,4 @@ without weakening that control.
 - Native Windows execution of the CLI is not verified; the CLI is cross-compiled
   (`GOOS=windows`) but marked *unverified* in the compatibility matrix.
 - `sqlc` code generation is replaced by hand-written pgx queries in `internal/storage/pg`
-  (small query surface); revisit if the query count grows (see ADR-0003).
+  (small query surface); revisit if the query count grows.

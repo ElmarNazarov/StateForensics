@@ -73,21 +73,20 @@ A project can never name another project's env secret, a shared `SF_SECRET_*` va
 without its own project prefix, or platform configuration such as `SF_DATABASE_URL`. Every
 refusal names the form to use instead, and never contains a secret value.
 
-**Upgrading from an earlier build.** References written before the hardening are refused
-at validation and at ingest, with a message naming the replacement:
+**Unsupported forms** are refused at validation and at ingest, with a message naming the
+replacement:
 
 - `env://ERP_DSN` → set `SF_SECRET_<PROJECT>__ERP_DSN` and use that name;
 - an unscoped `env://SF_SECRET_ERP_DSN` → rename it with the project prefix;
-- `file://` paths that resolved against the import root → copy the file into
+- a `file://` path outside the project's secrets directory → copy the file into
   `$SF_DATA_DIR/secrets/<project-id>/` and use `file://<name>`.
 
-Sources are validated when they are created, so a source approved before the upgrade keeps
-its old reference until ingest fails. `stateforensics doctor` (and `GET /v1/ops/doctor`) has
-a `source-secrets` check that lists such sources, each with the exact variable to set
+`stateforensics doctor` (and `GET /v1/ops/doctor`) has a `source-secrets` check that lists
+stored sources whose reference cannot resolve, each with the exact variable to set
 (`SF_SECRET_<PROJECT>__<NAME>` for that source's project). It flags env names outside the
-project's own prefix, including the unscoped `SF_SECRET_*` names an earlier build accepted,
-`file://` paths outside the project's secrets directory and missing `file://` secrets. It
-does not check that an env variable is set.
+project's own prefix, including unscoped `SF_SECRET_*` names, `file://` paths outside the
+project's secrets directory and missing `file://` secrets. It does not check that an env
+variable is set.
 
 Each project needs its own env variables: project ids are generated, so you can name them
 only after the project exists, and the server reads its environment at start, so the
@@ -141,17 +140,6 @@ snapshot) also records which keys the source contained. Keys missing from it are
 that source from that snapshot's ingest time on. At an earlier cutoff such a row was
 deleted at an unknown time, and results that depend on it are `SOURCE_GAP`.
 
-Gaps opened by retention in an earlier build ("retention purged ledger events") can be
-resolved only after a fresh complete read of the source taken after the gap; `ResolveGap`
-returns `CONFLICT` otherwise. For a file or SQL source that is a snapshot read in full from
-its start. A stream continues at its checkpoint and never re-reads purged entities, so for
-a Debezium source it is a re-snapshot read entirely after the gap: every batch from the one
-in which the snapshot was in progress first up to the one that read its `last` record was
-created after the gap, and none recorded an offset gap, a quarantined record or an
-unfinished read. Plain Kafka and RabbitMQ streams cannot re-read their history, so such a
-gap on them stays open. Current retention opens no gaps; see
-[operations](operations.md#retention).
-
 ## SQL snapshots
 
 Every pull opens a new `READ ONLY` repeatable-read transaction and reads the approved
@@ -188,10 +176,10 @@ Sources with a streaming adapter (`debezium-*`, `kafka-v1`, `rabbitmq-mirror-v1`
 sources set to `STREAMING` stay `STREAMING` whatever one run finds. A failed run (including
 a cancelled job or a lost lease) records `last_error` and sets completeness to `unknown`; a
 quarantined record opens a gap. `stateforensics-connector` polls every approved streaming
-source every `SF_STREAM_INTERVAL_SECONDS` (default 30), and also polls streaming adapters
-that an earlier build left in `FAILED` or `GAP_DETECTED`. The next good read clears the
-error. There is no backoff: a stream that keeps failing is re-polled every interval. A
-snapshot or file source whose read fails is `FAILED` until it is read again.
+source every `SF_STREAM_INTERVAL_SECONDS` (default 30), including streaming sources in
+`FAILED` or `GAP_DETECTED`. The next good read clears the error. There is no backoff: a
+stream that keeps failing is re-polled every interval. A snapshot or file source whose
+read fails is `FAILED` until it is read again.
 
 Every ingest batch, pull or webhook push, carries `revision`, from a monotonic per-source
 counter (`batch_revision` on the source). The source also records `history_purged_until` once

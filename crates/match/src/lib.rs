@@ -606,7 +606,7 @@ mod tests {
         assert_eq!(run(&mk()).digest, run(&mk()).digest);
     }
 
-    /// composite parts containing the separator must not collide across sources.
+    /// Composite parts containing the separator must not collide across sources.
     #[test]
     fn composite_parts_with_separator_do_not_collide() {
         let cfg = EntityTypeCfg { key: vec!["order_no".into(), "line".into()], ..et(&[("erp", SourceMapping::default()), ("wms", SourceMapping::default())]) };
@@ -626,7 +626,7 @@ mod tests {
         assert_ne!(logical_id_for("o", &["a\\".into(), "|b".into()]), logical_id_for("o", &["a\\|".into(), "b".into()]));
     }
 
-    /// a unit on one source's numeric key column does not split the logical id.
+    /// A unit on one source's numeric key column does not split the logical id.
     #[test]
     fn numeric_key_unit_does_not_split_identity() {
         let seven = |u: Option<&str>| Value::dec(rust_decimal::Decimal::from(7), u);
@@ -645,7 +645,7 @@ mod tests {
         CrosswalkEntry { source: src.into(), namespace: String::new(), external_id: ext.into(), logical_id: lid.into(), status: "approved".into(), valid_from: None, valid_to: None }
     }
 
-    /// a crosswalk entry for another entity type never attaches records of this one.
+    /// A crosswalk entry for another entity type never attaches records of this one.
     #[test]
     fn crosswalk_is_scoped_to_entity_type() {
         let m = SourceMapping { use_crosswalk: true, ..Default::default() };
@@ -656,7 +656,7 @@ mod tests {
         assert!(out.entities.is_empty());
     }
 
-    /// the child's parent ref uses the parent's own key normalisation and crosswalk.
+    /// The child's parent ref uses the parent's own key normalisation and crosswalk.
     #[test]
     fn parent_ref_uses_parent_normalisation_and_crosswalk() {
         let upper = SourceMapping { normalize: [("order_no".to_string(), "upper".to_string())].into(), ..Default::default() };
@@ -686,7 +686,7 @@ mod tests {
         assert!(out.conflicts.iter().any(|c| c.kind == "unresolved_parent" && c.logical_id == "order_line:ZK-9|1"));
     }
 
-    /// a child from a source the parent has no binding for cannot borrow a
+    /// A child from a source the parent has no binding for cannot borrow a
     /// normalisation; when the parent normalises or crosswalks its key elsewhere, the ref is
     /// unresolved (never a raw-value guess that detaches the child).
     #[test]
@@ -708,7 +708,7 @@ mod tests {
         assert_eq!(out.parents["order_line:ab12|1"], "order:ab12");
     }
 
-    /// a numeric parent key is looked up in the parent's crosswalk by its number, so
+    /// A numeric parent key is looked up in the parent's crosswalk by its number, so
     /// the crosswalk's source spelling ('007') still resolves; two spellings → unresolved.
     #[test]
     fn numeric_parent_key_resolves_crosswalk_by_number() {

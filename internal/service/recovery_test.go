@@ -71,7 +71,8 @@ func approve(t *testing.T, c s1Case, decision, scope string) {
 }
 
 // Export always needs a non-rejected export-scope approval: a lab approval is not export
-// authority, a finding export is not exempt, and an export reject blocks. An expired plan cannot be exported.
+// authority, a finding export is not exempt, and an export reject blocks. An
+// expired plan cannot be exported.
 func TestExportRequiresExportApproval(t *testing.T) {
 	c := setupS1Plan(t)
 	if _, err := c.svc.ExportBundle(c.alice, c.prj, service.ExportRequest{FindingID: c.finding.ID}); code(err) != service.CodeApprovalRequired {
@@ -166,8 +167,7 @@ func TestRehearsalRefusesExpiredPlan(t *testing.T) {
 	}
 }
 
-// When the current case cannot be loaded, the stale-precondition guard fails closed
-//.
+// When the current case cannot be loaded, the stale-precondition guard fails closed.
 func TestRehearsalStaleGuardFailsClosed(t *testing.T) {
 	c := setupS1Plan(t)
 	approve(t, c, "approve", "lab_rehearsal")
@@ -186,7 +186,7 @@ func TestRehearsalStaleGuardFailsClosed(t *testing.T) {
 	}
 }
 
-// SF-T-30 / after a human repairs the source, verify-current-state re-reads the
+// SF-T-30: after a human repairs the source, verify-current-state re-reads the
 // plan's approved sources (read-only) and reports RESOLVED; it records which snapshot
 // batches it used. Without ingest permission it does not answer from a pre-plan ledger.
 func TestVerifyCurrentStateRereadsSources(t *testing.T) {
@@ -231,7 +231,7 @@ func TestVerifyCurrentStateRereadsSources(t *testing.T) {
 	}
 }
 
-// verify-current-state re-reconciles the case views
+// Verify-current-state re-reconciles the case views
 // with the pipeline's other inputs. A warehouse record whose only event lies after the
 // verification time has no observation at that cutoff: its state is unknown (SOURCE_GAP),
 // never "expected record missing" (a false STILL_MISMATCHED).

@@ -720,7 +720,7 @@ func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string,
 		LogicalID    string            `json:"logical_id"`
 		RuleID       string            `json:"rule_id"`
 		Signature    string            `json:"signature"`
-		// Case inputs besides the views (bundles from earlier builds have none).
+		// Case inputs besides the views; a bundle without them replays without them.
 		UnknownAtCutoff json.RawMessage `json:"unknown_at_cutoff"`
 		Unresolved      json.RawMessage `json:"unresolved"`
 		Orphaned        json.RawMessage `json:"orphaned"`

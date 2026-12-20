@@ -60,8 +60,7 @@ Replay runs fully offline: no server, no network, no model. It reports:
 - `signer` and `trusted`: whether the signer is a key you trust;
 - `finding_reproduced` and `reproduced_category`: the engine re-derives the same finding
   from the bundled evidence and rules, with the same `unknown_at_cutoff`, `unresolved` and
-  `orphaned` inputs as the original run (bundles from earlier builds lack them and replay
-  without them);
+  `orphaned` inputs as the original run;
 - `graph_digest_match`: the evidence graph is byte-identical.
 
 Who decides trust differs by surface:

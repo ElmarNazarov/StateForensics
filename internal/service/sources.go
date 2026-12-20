@@ -737,7 +737,7 @@ func (s *Service) ResolveGap(ctx context.Context, project, gapID, note string) (
 	return g, err
 }
 
-// legacyRetentionGapReason marks the gap an earlier release opened when retention removed
+// legacyRetentionGapReason marks a gap recorded when retention removed
 // ledger events, including the events that defined current state. Those entities are only
 // back in the ledger after a fresh complete read.
 const legacyRetentionGapReason = "retention purged ledger events observed before the cutoff"
@@ -851,8 +851,8 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 	}
 	secret, err := s.sourceEnv(project).Secrets.Resolve(src.Spec.SecretRef)
 	if err != nil || secret == "" {
-		// The sender only learns "unavailable"; the operator log names the fix (for example a
-		// pre-upgrade env:// name that must become SF_SECRET_*). Never the value.
+		// The sender only learns "unavailable"; the operator log names the fix (for example an
+		// env:// name that must become SF_SECRET_<PROJECT>__*). Never the value.
 		if err != nil {
 			slog.Warn("webhook secret unavailable", "project", project, "source", src.Spec.SourceID, "error", err.Error())
 		}

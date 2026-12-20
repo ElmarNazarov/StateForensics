@@ -463,7 +463,7 @@ requirements:
   - internal/auth/auth_test.go::TestAuthorizationMatrix
   - internal/api/api_test.go::TestAPIAuthProblemsAndIDOR
   - internal/service/authz_test.go::TestIssueTokenCannotExceedCallerToken
-  note: Every surface calls one service layer and each is tested on its own; no test runs one token against CLI, REST, MCP and SDK (open gap of SF-T-32). Downgraded from verified on 2026-12-20.
+  note: Every surface calls one service layer and each is tested on its own; no test runs one token against CLI, REST, MCP and SDK (open gap of SF-T-32).
 - id: SF-FR-35
   feature: 010-surfaces
   status: verified
@@ -505,7 +505,7 @@ requirements:
   tests:
   - internal/service/authz_test.go::TestSchedulesRunOnlyApprovedRulesUnderCurrentAuthority
   - internal/api/routes_test.go::TestOpenAPICoversEveryRoute
-  note: Schedules re-check rule approval and current authority on each run (tested); alert_webhook is rejected and the S10 alert is not built; plugins have a registry and approval only, with no execution and no test. Downgraded from verified on 2026-12-20.
+  note: Schedules re-check rule approval and current authority on each run (tested); alert_webhook is rejected and the S10 alert is not built; plugins have a registry and approval only, with no execution and no test.
 - id: SF-FR-38
   feature: 012-operations-release
   status: implemented
@@ -529,7 +529,7 @@ requirements:
   - internal/service/ingest_state_test.go::TestBatchRevisionIsMonotonicPastListPage
   - internal/service/retention_test.go::TestRetentionHorizonIsFirstKeptEventNotNewest
   - internal/service/retention_test.go::TestEventBudgetErrorNamesSourcesAndRemedy
-  note: Store, restore, retention and lease ownership are tested on the file store; no test re-queues a job through the reaper, and the PostgreSQL contract runs only with SF_TEST_PG_DSN (not run for the changes). Inherits SF-T-33. Downgraded from verified on 2026-12-20.
+  note: Store, restore, retention and lease ownership are tested on the file store; no test re-queues a job through the reaper, and the PostgreSQL contract runs only with SF_TEST_PG_DSN; purge by sequence and the canonical audit hash have not been run against PostgreSQL. Inherits SF-T-33.
 - id: SF-FR-39
   feature: 012-operations-release
   status: implemented
@@ -572,7 +572,7 @@ requirements:
   status: verified
   evidence:
   - benchmarks/results/
-  note: Measured on the synthetic suite only (0 false CONFIRMED, 0 false LAB_VERIFIED). See benchmarks/results/sfbench-all-20261219T112024Z.json.
+  note: Measured on the synthetic suite only (0 false CONFIRMED, 0 false LAB_VERIFIED); committed artifact benchmarks/results/sfbench-all-20261219T112024Z.json.
   tests:
   - benchmarks/sfbench/score_test.go::TestScoreCaseNeverAssumesMatchedAndCountsUnexpectedFindings
   - benchmarks/sfbench/score_test.go::TestSummarizeCountsUnexpectedVerdictsAsFalsePositives
@@ -584,14 +584,14 @@ requirements:
   status: implemented
   evidence:
   - benchmarks/results/
-  note: Exact-key coverage is measured on the synthetic suite; fuzzy-match precision is not measured (no fuzzy cases). Downgraded from verified on 2026-12-20.
+  note: Exact-key coverage is measured on the synthetic suite; fuzzy-match precision is not measured (no fuzzy cases).
 - id: SF-NFR-08
   feature: 007-evidence-investigation
   status: verified
   evidence:
   - benchmarks/results/
   - benchmarks/holdout.lock
-  note: Holdout is generated from the same templates with other seeds. See benchmarks/results/sfbench-all-20261219T112024Z.json.
+  note: Holdout is generated from the same templates with other seeds.
   tests:
   - benchmarks/sfbench/score_test.go::TestScoreCaseNeverAssumesMatchedAndCountsUnexpectedFindings
   - benchmarks/sfbench/score_test.go::TestSummarizeCountsUnexpectedVerdictsAsFalsePositives
@@ -615,7 +615,7 @@ requirements:
   status: implemented
   tests:
   - examples/erp-demo/run.sh
-  note: Replay is certified on the demo cases (examples/erp-demo/run.sh); the >=95% fresh-replay rate on certified cases is not measured. Downgraded from verified on 2026-12-20.
+  note: Replay is certified on the demo cases (examples/erp-demo/run.sh); the >=95% fresh-replay rate on certified cases is not measured.
 - id: SF-NFR-12
   feature: 009-bundles-replay
   status: verified
@@ -637,7 +637,7 @@ requirements:
   - internal/sources/protected_test.go::TestFileSourceRefusesProtectedPaths
   evidence:
   - benchmarks/results/
-  note: Egress allowlist tests exist for every network adapter and the lab runner; the SQL READ ONLY transaction is not exercised against a live database and the lab network isolation (Compose internal network, Helm NetworkPolicy) is not tested at runtime. Downgraded from verified on 2026-12-20.
+  note: Egress allowlist tests exist for every network adapter and the lab runner; the SQL READ ONLY transaction is not exercised against a live database and the lab network isolation (Compose internal network, Helm NetworkPolicy) is not tested at runtime.
 - id: SF-NFR-14
   feature: 002-auth-tenancy
   status: implemented
@@ -649,7 +649,7 @@ requirements:
   - internal/runtime/runtime_test.go::TestCommandAIUsesTheProjectProviderOnly
   - internal/auth/auth_test.go::TestAuthorizationMatrix
   - ai/tests/test_ai.py::test_identifiers_are_tokenized_for_phone_card_iban_and_stay_consistent
-  note: Isolation, secret scoping and the AI env allowlist are tested; the canary leak test is not automated. Downgraded from verified on 2026-12-20.
+  note: Isolation, secret scoping and the AI env allowlist are tested; the canary leak test is not automated.
 - id: SF-NFR-15
   feature: 002-auth-tenancy
   status: verified
@@ -690,7 +690,7 @@ requirements:
   status: implemented
   tests:
   - apps/web/lib/web.test.ts
-  note: EN/RU dictionary and status glyphs are unit-tested; keyboard use was checked by hand only, with no automated e2e. Downgraded from verified on 2026-12-20.
+  note: EN/RU dictionary and status glyphs are unit-tested; keyboard use was checked by hand only, with no automated e2e.
 - id: SF-NFR-21
   feature: 001-governance
   status: implemented
@@ -722,7 +722,7 @@ requirements:
   status: implemented
   evidence:
   - specs/
-  note: Feature folders were written alongside implementation in one delivery, not gated before coding.
+  note: Every feature has a feature folder, but readiness before coding was not gated.
 - id: SD-04
   feature: 001-governance
   status: verified
@@ -740,7 +740,7 @@ requirements:
   status: implemented
   evidence:
   - .github/pull_request_template.md
-  note: Branch protection is a hosting setting; repository is local only.
+  note: Branch protection is a hosting setting and is not configured from this repository.
 - id: SD-07
   feature: 001-governance
   status: verified
@@ -762,14 +762,15 @@ requirements:
   feature: 001-governance
   status: implemented
   evidence:
-  - docs/adr/0003-audit-driven-hardening.md
-  note: Fixes are linked to requirement IDs in commits; no RFC process has been needed yet.
+  - docs/adr/0003-cutoffs-retention-and-secret-scoping.md
+  - .github/pull_request_template.md
+  note: Fixes are traced to requirement IDs through traceability.yaml and ADR-0003, and the PR template asks for the IDs; no RFC process has been needed yet.
 - id: SD-11
   feature: 001-governance
   status: verified
   evidence:
   - AGENTS.md
-  note: No remote, no push, no release was created.
+  note: AGENTS.md limits AI agents to the permitted scope; they send no secrets and create no remote PRs, pushes or releases without explicit authority.
 - id: SD-12
   feature: 001-governance
   status: implemented
@@ -997,7 +998,7 @@ requirements:
   tests:
   - crates/graph/tests/graph.rs::mechanism_vs_unknown_vs_experiment
   - internal/service/experiments_test.go::TestExperimentsUseRealCheckNamesAndTestedHypothesis
-  note: 'The engine classifies an experiment-backed hypothesis in a model test, but no cause-injection lab trial exists: lab rehearsals are recorded as recovery evidence (reproduced=false), so EXPERIMENT_SUPPORTED is unreachable in the product. Downgraded from verified on 2026-12-20.'
+  note: 'The engine classifies an experiment-backed hypothesis in a model test, but no cause-injection lab trial exists: lab rehearsals are recorded as recovery evidence (reproduced=false), so EXPERIMENT_SUPPORTED is unreachable in the product.'
 - id: SF-T-22
   feature: 006-reconciliation
   status: verified
@@ -1101,7 +1102,7 @@ requirements:
   - internal/mcpserver/transport_test.go::TestStreamableHTTPRequiresAValidTokenAndActsAsThatPrincipal
   - internal/service/authz_test.go::TestSchedulesRunOnlyApprovedRulesUnderCurrentAuthority
   - internal/service/validate_test.go::TestValidateBeforeApprovalReadsNoData
-  note: Surfaces are tested one by one; there is no cross-surface parity test with a read-only token, no schedule-revocation test, and no plugin approval test. Downgraded from verified on 2026-12-20.
+  note: Surfaces are tested one by one; there is no cross-surface parity test with a read-only token, no schedule-revocation test, and no plugin approval test.
 - id: SF-T-33
   feature: 012-operations-release
   status: implemented
@@ -1123,7 +1124,7 @@ requirements:
   - internal/service/ingest_state_test.go::TestBatchRevisionIsMonotonicPastListPage
   - internal/service/retention_test.go::TestRetentionHorizonIsFirstKeptEventNotNewest
   - internal/service/retention_test.go::TestEventBudgetErrorNamesSourcesAndRemedy
-  note: No reaper re-queue test and no cross-project lab attack test; TestPGStoreContract skips without SF_TEST_PG_DSN. Downgraded from verified on 2026-12-20.
+  note: No reaper re-queue test and no cross-project lab attack test; TestPGStoreContract skips without SF_TEST_PG_DSN.
 - id: SF-T-34
   feature: 012-operations-release
   status: implemented

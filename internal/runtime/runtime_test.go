@@ -32,7 +32,7 @@ func TestCommandAIForwardsOnlyAllowlistedEnvAndParsesTypedOutput(t *testing.T) {
 	}
 }
 
-// the project's provider is used, never the process-wide one, and a
+// The project's provider is used, never the process-wide one, and a
 // local project never receives external provider credentials.
 func TestCommandAIUsesTheProjectProviderOnly(t *testing.T) {
 	if _, err := os.Stat("/bin/sh"); err != nil {
@@ -63,7 +63,7 @@ func TestCommandAIUsesTheProjectProviderOnly(t *testing.T) {
 	}
 }
 
-// local personal mode (admin token, self-approval) never opens a team database.
+// Local personal mode (admin token, self-approval) never opens a team database.
 func TestLocalModeRefusesTeamDatabase(t *testing.T) {
 	t.Setenv("SF_DATABASE_URL", "postgres://sf@db.invalid:5432/sf")
 	rt, err := Open(context.Background(), Options{DataDir: t.TempDir(), Local: true})

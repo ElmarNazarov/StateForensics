@@ -78,7 +78,7 @@ func TestExportRefusesFindingOnRestrictedField(t *testing.T) {
 	}
 }
 
-// a restricted field that is part of the
+// A restricted field that is part of the
 // entity key ends up inside identifiers (logical ids, graph node ids, replay.json, the
 // manifest scope) where the quoted JSON value never appears. The leak check matches the
 // bare value as a substring and covers the manifest, so the export is refused.

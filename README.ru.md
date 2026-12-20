@@ -55,7 +55,7 @@ docker compose -f deploy/compose/docker-compose.yml exec api cat /data/bootstrap
 Для Kubernetes есть Helm-чарт [deploy/helm](deploy/helm/stateforensics). Без S3 он
 создаёт том ReadWriteMany для `/data`. С S3 и общим ключом подписи из
 `stateforensics keygen` каждый под сохраняет свой `/data`, пока не задано
-`persistence.enabled=true`. Шаги обновления со старых сборок описаны в
+`persistence.enabled=true`. Подробности — в
 [руководстве по эксплуатации](docs/guides/operations.md).
 
 MCP-сервер `stateforensics-mcp` даёт 11 инструментов и 2 шаблона ресурсов, работает через
@@ -74,9 +74,8 @@ loopback обязателен TLS. Инструментов для одобре�
 
 Синтетический бенчмарк, 104 случая. Ложных подтверждений на неполных и неоднозначных
 данных 0, у наивного сравнения по ключу их 20. Причина найдена в 20 случаях из 20,
-восстановление в лаборатории удалось в 8 из 8. Сохранённый в репозитории результат получен
-до исправлений по итогам аудита 2026-12-20. Повторные прогоны после каждого раунда
-исправлений дали те же цифры, но в репозиторий не сохранены. Пропускная способность и
-задержки пока **не измерялись**. Подробности: [известные ограничения](docs/guides/known-limits.md),
-[модель угроз](docs/security/threat-model.md),
-[ADR-0003 о решениях по итогам аудита](docs/adr/0003-audit-driven-hardening.md).
+восстановление в лаборатории удалось в 8 из 8. Результаты лежат в
+[benchmarks/results](benchmarks/results). Пропускная способность и задержки пока
+**не измерялись**. Подробности: [известные ограничения](docs/guides/known-limits.md),
+[модель угроз](docs/security/threat-model.md) и
+[ADR-0003 о моменте среза, хранении и секретах](docs/adr/0003-cutoffs-retention-and-secret-scoping.md).
