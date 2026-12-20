@@ -3,7 +3,7 @@
 # Statuses: planned, specified, ready, implemented, verified, accepted, blocked.
 # `verified` = the listed tests/evidence pass locally on 2026-12-20. Nothing is `accepted`:
 # that requires independent acceptance (SD-08).
-master_sha256: dbc7490d0079adbd3446b14f4fb169ec4e911936f64f3647521cde133817056f
+master_sha256: d14602be51e7dee21cac84c0f9db3482136fa34e376ae2742cc57c882a8d48cb
 verified_on: '2026-12-20'
 requirements:
 - id: SF-FR-01
