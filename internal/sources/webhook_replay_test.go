@@ -9,8 +9,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/domain"
 )
 
-// A captured signed webhook cannot be replayed by changing the unsigned nonce header
-//.
+// A captured signed webhook cannot be replayed by changing the unsigned nonce header.
 func TestWebhookReplayWithFreshNonceRejected(t *testing.T) {
 	spec := domain.SourceSpec{SourceID: "wh", Adapter: "webhook-v1", EventID: domain.EventIDSpec{Field: "event_id"}}
 	secret := []byte("s3cret")

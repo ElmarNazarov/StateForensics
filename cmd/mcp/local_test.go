@@ -12,7 +12,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-// the in-process MCP server opens the local data directory only for the length
+// The in-process MCP server opens the local data directory only for the length
 // of each request, so the CLI (for example an approval) can use the same directory between
 // MCP calls. A request that finds the directory held waits briefly, then fails clearly.
 func TestLocalMCPCoexistsWithCLI(t *testing.T) {

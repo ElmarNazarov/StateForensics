@@ -3,7 +3,7 @@
 # → one CONFIRMED_MISMATCH (exit 3). ЗК-000104 is not posted, so 1C is not authoritative for it.
 # Egress is restricted to the mock's loopback address. The connector authenticates with a
 # project-scoped secretRef env://SF_SECRET_<PROJECT>__ONEC_TOKEN (a synthetic token the mock
-# also expects); the pre-upgrade form env://ONEC_TOKEN is refused with an error naming this
+# also expects); an unscoped form such as env://ONEC_TOKEN is refused with an error naming this
 # project's variable, env://SF_SECRET_<PROJECT>__ONEC_TOKEN.
 set -u
 SF=${SF:-stateforensics}

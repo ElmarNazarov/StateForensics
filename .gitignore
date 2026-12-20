@@ -24,4 +24,3 @@ coverage/
 *.pem
 *.key
 !examples/**/*.pub
-.bench-tmp/

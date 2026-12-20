@@ -2,8 +2,8 @@
 
 This page states what has **not** been built, measured or tested. The status of every
 requirement is in [traceability-report.md](../specifications/traceability-report.md).
-Items marked *mitigated* were narrowed by the audit fixes of 2026-12-20 but not closed;
-items marked *open* were not changed.
+Items marked *mitigated* are partly addressed but not closed; items marked *open* are not
+addressed yet.
 
 ## Not measured yet
 
@@ -26,9 +26,9 @@ digest). The holdout comes from the same generator templates with other seeds. S
 generalisation across data, not across unseen fault types. Real customer systems have not
 been used, and must not be used, as fixtures.
 
-The committed artifact (`benchmarks/results/sfbench-all-20261219T112024Z.*`) reports
-20 findings outside the truth set (`AMBIGUOUS_IDENTITY` on `unresolved:*` records).
-These are not verdicts. A verdict outside the truth set would count as a false positive.
+The committed artifact (`benchmarks/results/sfbench-all-20261219T112024Z.*`) also reports
+20 findings outside the truth set (`AMBIGUOUS_IDENTITY` on `unresolved:*` records). They are
+not verdicts, so they do not count as false positives; a verdict outside the truth set would.
 
 ## Reconciliation semantics
 
@@ -37,7 +37,7 @@ These are not verdicts. A verdict outside the truth set would count as a false p
   from the snapshot on. Still open: events without an `event_time` (most snapshot reads)
   count as known at the cutoff, and source completeness, watermarks and open gaps are the
   current state, not the state at the cutoff. A historical re-run can therefore use data
-  read after its cutoff. See [ADR-0003](../adr/0003-audit-driven-hardening.md).
+  read after its cutoff. See [ADR-0003](../adr/0003-cutoffs-retention-and-secret-scoping.md).
 - **Snapshot comparability** (*open*): a SQL or file snapshot counts as complete as of its
   last successful read; the comparable time is not limited to `min(cutoff, snapshot time)`.
 - **Unresolved identity is scoped per (entity type, source)** (*mitigated*, conservative):
@@ -60,19 +60,15 @@ These are not verdicts. A verdict outside the truth set would count as a false p
   holds about 3M events within 30 days; reconciliation fails with `RESOURCE_LIMIT` above
   5,000,000 events (the error names the sources by event count). Unchanged rows are not
   deduplicated, and the event budget is not configurable.
-- **Legacy retention gaps on plain streams** (*open*): a gap opened by retention in an
-  earlier build can be resolved on a Debezium source after a re-snapshot read after the
-  gap, but never on a plain Kafka or RabbitMQ source, which cannot re-read its history.
 - **`history_purged_until`** (*mitigated*, conservative) is per source, not per entity:
-  a cutoff before it makes the whole source `gap`. A value written by an earlier build
-  (the newest kept event) is never lowered.
+  a cutoff before it makes the whole source `gap`.
 - **SQL `READ ONLY` transaction** is not exercised against a live database (SF-T-04); the
   SQL tests use a test hook with fixed rows.
 - **Kafka, RabbitMQ and Debezium** are tested with fixtures only. A production Kafka profile
   (SF-FR-39) is not built.
 - **Streaming retries** have no backoff: a failing stream is re-polled every interval.
 - **`vault://` secretRefs** pass validation but cannot be resolved in this build.
-- **Secret migration** is manual: nothing renames env variables or moves files. `doctor`
+- **Unsupported secret references** are not rewritten automatically. `doctor`
   lists refs outside the project's `SF_SECRET_<PROJECT>__*` prefix (with the variable to
   set) and missing `file://` secrets, but not env variables that are unset.
 - **Env secrets per project** can be named only after the project exists, and the server
@@ -80,9 +76,6 @@ These are not verdicts. A verdict outside the truth set would count as a false p
   `connector`. `file://` secrets avoid the restart.
 - **Source approval is not four-eyes**: whoever has `source.approve` may approve a source
   they registered.
-- **Numeric keys** (*mitigated*): events, streams and webhooks that delivered non-canonical
-  numeric keys (`007`, `+7`) before the numeric-key change keep their old keys until they
-  are re-ingested.
 
 ## Investigation and recovery
 
@@ -128,9 +121,8 @@ These are not verdicts. A verdict outside the truth set would count as a false p
 - **Audit retention is not enforced** (*open*): `audit_days` is recorded, but audit events
   are kept indefinitely, because all projects share one hash chain.
 - **Audit chain** (*mitigated*): restore recomputes and checks the chain, but the chain is
-  unkeyed (anyone who can write a backup can recompute it), a cut tail shows only in the
-  `ops.restore` event, and PostgreSQL rows written by older builds may fail verification
-  (fail closed).
+  unkeyed (anyone who can write a backup can recompute it), and a cut tail shows only in
+  the `ops.restore` event.
 - **Local file store** is single-process: the CLI cannot run while another process (other
   than the per-request local MCP server) holds the data directory.
 - **Retention pruning** is per source key; with a crosswalk that maps several keys of one
@@ -138,9 +130,8 @@ These are not verdicts. A verdict outside the truth set would count as a false p
 - **Not tested in this repository**: the lease reaper re-queueing a job (only lease
   ownership is tested), schedule revocation, cross-project lab access, that tokens are
   stored hashed, and the PostgreSQL store, which is tested only by `just go-test-pg`
-  (`TestPGStoreContract` skips without `SF_TEST_PG_DSN`). The PostgreSQL changes
-  (purge by sequence, canonical audit hash) were not run against PostgreSQL by the fix
-  rounds.
+  (`TestPGStoreContract` skips without `SF_TEST_PG_DSN`). Purge by sequence and the
+  canonical audit hash have not been run against PostgreSQL.
 - **Deployment**: the Helm chart passes lint and template checks; it has not been installed
   on a cluster here. Compose has not been run end to end as a clean install by an
   independent party.
@@ -157,5 +148,4 @@ These are not verdicts. A verdict outside the truth set would count as a false p
 
 ## Release
 
-No release has been signed or published. Publication and the Apache-2.0 licence need the
-owner's approval (SD-11, SF-FR-40).
+No signed release has been produced yet (SF-FR-40).

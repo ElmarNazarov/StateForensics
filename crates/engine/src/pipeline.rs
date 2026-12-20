@@ -257,7 +257,7 @@ fn as_of_cutoff(events: Vec<CanonicalEvent>, r: &PipelineReq) -> Result<Vec<(Can
 }
 
 /// Crosswalk entries whose logical id has no `<entity type>:` prefix of a configured entity
-/// type (the form accepted before crosswalks were scoped by entity type) are normalised to
+/// type (the crosswalk schema does not require the prefix) are normalised to
 /// `<T>:<logical id>` when exactly one entity type T binds the entry's source with the
 /// crosswalk. With several candidates the entry's scope is ambiguous and it is left as is,
 /// so it attaches no record (the record stays unresolved, never attached to a guessed type).

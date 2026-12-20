@@ -1,4 +1,4 @@
-# ADR-0003: Decisions taken while fixing the 2026-12-20 audit
+# ADR-0003: Cutoff semantics, retention, secret scoping and schedule alerts
 
 - Status: accepted for the current build; the cutoff model and audit retention are to be
   revisited (see "Open")
@@ -6,10 +6,10 @@
 
 ## Context
 
-An internal audit of the first complete build, followed by two fix rounds and a
-re-verification, changed behaviour in several places where the specification allowed more
-than one reading or where a full fix needed a product decision. This record states the
-choices that were made, so that the guides, tests and traceability can point to one place.
+In several places the specification allows more than one reading, or a complete solution
+needs a product decision: cutoff semantics, retention, secret scoping and schedule alerts.
+This record states the choices made, so that the guides, tests and traceability can point
+to one place.
 The technical specification itself is unchanged.
 
 ## Decisions
@@ -60,8 +60,9 @@ at sequence 1, archives the replaced chain in the CAS and records an `ops.restor
 - File sources read only the import root: `$SF_DATA_DIR/imports` for servers, `/imports`
   in the image, `.` for the local CLI. Servers refuse an import root that is, contains or
   sits inside reserved parts of the data directory.
-- Old references are refused with a message naming the new form; `doctor` lists stored
-  sources that need migration. There is no automatic migration.
+- Other `env://` and `file://` references are refused with a message naming the supported form;
+  `doctor` lists stored sources whose reference cannot resolve. Nothing is rewritten
+  automatically.
 
 Alternatives rejected: a per-project allowlist of env names held in project settings (more
 moving parts, still shared variables), and keeping the import root as the secret root (a
@@ -73,8 +74,7 @@ No alert delivery exists, and a safe one would need the egress allowlist, redire
 signing and a sanitized payload, while the project rules forbid adding paths that send
 real messages without that review. Creating a schedule with `alert_webhook` returns
 `UNSUPPORTED`; results are read from findings and the audit trail. The field remains in
-the stored schedule so that legacy schedules keep their signatures. Scenario S10's
-sanitized result alert remains unimplemented.
+the stored schedule format. Scenario S10's sanitized result alert remains unimplemented.
 
 ### 5. Related choices
 
@@ -92,8 +92,8 @@ sanitized result alert remains unimplemented.
 
 ## Consequences
 
-Upgrades need operator action (secret names, file secrets, import files, Helm storage); see
-[operations](../guides/operations.md#upgrading-from-a-build-before-the-audit-hardening).
+Deployments need operator configuration (per-project secret names, file secrets, the import
+directory, shared storage for Helm); see [operations](../guides/operations.md).
 Historical re-runs can still use data read after their cutoff, audit storage grows without
 bound, and schedules cannot alert. These are listed in
 [known limits](../guides/known-limits.md) and in `docs/specifications/traceability.yaml`.

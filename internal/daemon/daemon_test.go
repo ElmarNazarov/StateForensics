@@ -68,7 +68,7 @@ func TestBootstrapAdminIssuesOnlyOnce(t *testing.T) {
 	}
 }
 
-// a streaming adapter whose last read failed or found a
+// A streaming adapter whose last read failed or found a
 // gap is still polled, so a transient error or a quarantined record does not end ingestion.
 // Snapshot sources in those states, and unapproved or revoked sources, are not polled.
 func TestConnectorKeepsPollingFailedStreamingSources(t *testing.T) {

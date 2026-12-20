@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// a short restricted value is matched as a token, but not against
+// A short restricted value is matched as a token, but not against
 // ledger positions and generated identifiers (offsets, partitions, generated event ids such as
 // snap:<read>:<n>, partition/offset deliveries in the graph) or timestamps. It is still found
 // in data positions: a field value or an identifier derived from data (a logical id).
@@ -41,9 +41,9 @@ func TestLeakIgnoresStructuralTokens(t *testing.T) {
 	}
 }
 
-// bundle replay passes the case inputs recorded in
+// Bundle replay passes the case inputs recorded in
 // replay.json (unknown_at_cutoff, unresolved, orphaned) to reconcile, so it reaches the
-// pipeline's category; a bundle without them replays as before.
+// pipeline's category; a bundle without them still replays, without those inputs.
 func TestReplayPassesCaseInputsToReconcile(t *testing.T) {
 	for _, tc := range []struct {
 		replay string

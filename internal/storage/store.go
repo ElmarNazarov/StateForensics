@@ -126,8 +126,8 @@ func AuditHash(prev string, e domain.AuditEvent) string {
 	return legacyAuditHash(prev, e)
 }
 
-// legacyAuditHash is the pre-canonical hash over the detail bytes as written. Chains written
-// before canonical hashing used it; it still verifies them where the bytes were preserved.
+// legacyAuditHash hashes the detail bytes as written, without canonical re-encoding.
+// Verification still accepts it for chains hashed that way whose stored bytes were preserved.
 func legacyAuditHash(prev string, e domain.AuditEvent) string {
 	e.Hash = ""
 	e.PrevHash = prev

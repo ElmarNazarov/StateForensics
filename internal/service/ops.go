@@ -321,12 +321,11 @@ func (s *Service) Doctor(ctx context.Context) []DoctorCheck {
 	return out
 }
 
-// sourceSecretsCheck lists stored sources whose secretRef no longer resolves after the
-// secretRef hardening: env:// names outside the project's SF_SECRET_<PROJECT>__* prefix
-// (including the unscoped SF_SECRET_* form), file:// paths outside the project's
-// secrets directory, and file:// secrets missing from it (they used to live in the import
-// root). Sources are validated only on create, so sources approved before an upgrade keep
-// their old refs. It names each source and the form to migrate to; it never reads a value.
+// sourceSecretsCheck lists stored sources whose secretRef cannot resolve: env:// names
+// outside the project's SF_SECRET_<PROJECT>__* prefix (including unscoped SF_SECRET_*
+// names), file:// paths outside the project's secrets directory, and file:// secrets missing
+// from it. Sources are validated only on create, so a stored source can hold a ref that is
+// no longer accepted. It names each source and the form to use; it never reads a value.
 func (s *Service) sourceSecretsCheck(ctx context.Context) (string, bool, string) {
 	var all []domain.Source
 	if err := listAll(ctx, s.Store, storage.KSource, "*", nil, &all); err != nil {
