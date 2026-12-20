@@ -353,7 +353,7 @@ func crossProjectPaging(t *testing.T, s Store) {
 	}
 }
 
-// a tear that removes only the final newline leaves a complete record;
+// A tear that removes only the final newline leaves a complete record;
 // the loader keeps it and restores the newline so the next append starts on a clean line.
 func TestFileStoreRepairsMissingFinalNewline(t *testing.T) {
 	dir := t.TempDir()
@@ -392,7 +392,7 @@ func TestFileStoreRepairsMissingFinalNewline(t *testing.T) {
 	}
 }
 
-// restore recomputes every audit hash over a canonical encoding, so a
+// Restore recomputes every audit hash over a canonical encoding, so a
 // backup whose entries were edited, spliced out (prev_hash rewired) or cut from the head is
 // refused, while a detail re-serialised by the database (jsonb spacing and key order) still
 // verifies.

@@ -311,7 +311,7 @@ fn ev(source: &str, id: &str) -> sf_diff::EvidenceRef {
     sf_diff::EvidenceRef { source: source.into(), event_id: id.into(), partition: "p0".into(), offset: None, digest: format!("sha256:{id}") }
 }
 
-/// a record of the counterpart source whose identity is unresolved could be the
+/// A record of the counterpart source whose identity is unresolved could be the
 /// "missing" record, so absence is not confirmed.
 #[test]
 fn unresolved_counterpart_blocks_confirmed_missing() {
@@ -359,7 +359,7 @@ fn header_input(total: &str, rules: RuleSpec, kids: Vec<EntityView>) -> Reconcil
     }
 }
 
-/// aggregates read only children of the declared entity type.
+/// Aggregates read only children of the declared entity type.
 #[test]
 fn children_aggregate_filters_by_entity_type() {
     let kids = || {
@@ -380,7 +380,7 @@ fn children_aggregate_filters_by_entity_type() {
     assert_eq!(out.findings[0].category, Category::AmbiguousIdentity, "{}", out.findings[0].reason);
 }
 
-/// a recent child change keeps the aggregate rule inside its lag window, and the
+/// A recent child change keeps the aggregate rule inside its lag window, and the
 /// children's evidence is part of the finding.
 #[test]
 fn child_change_keeps_window_open_and_adds_evidence() {
@@ -395,7 +395,7 @@ fn child_change_keeps_window_open_and_adds_evidence() {
     assert!(ids.contains(&"L1") && ids.contains(&"L2"), "{ids:?}");
 }
 
-/// a source read by the statement is checked for completeness even when the rule
+/// A source read by the statement is checked for completeness even when the rule
 /// does not list it in `requires`.
 #[test]
 fn referenced_source_outside_requires_is_checked_for_completeness() {
@@ -408,7 +408,7 @@ fn referenced_source_outside_requires_is_checked_for_completeness() {
     assert_eq!(sf_diff::reconcile::referenced_sources(&input.rules.invariants[0], &input.rules), BTreeSet::from(["erp".to_string(), "warehouse".to_string()]));
 }
 
-/// when the precondition stops holding, the earlier finding is superseded by a
+/// When the precondition stops holding, the earlier finding is superseded by a
 /// non-mismatch revision instead of staying live.
 #[test]
 fn finding_superseded_when_invariant_stops_applying() {
@@ -438,7 +438,7 @@ fn finding_superseded_when_invariant_stops_applying() {
     assert!(reconcile(&fresh).unwrap().findings.is_empty());
 }
 
-/// a precondition that reads a record missing from an incomplete source is a
+/// A precondition that reads a record missing from an incomplete source is a
 /// SOURCE_GAP, not "not applicable".
 #[test]
 fn precondition_missing_record_in_gapped_source_is_source_gap() {
@@ -453,7 +453,7 @@ fn precondition_missing_record_in_gapped_source_is_source_gap() {
     assert!(reconcile(&input).unwrap().findings.is_empty());
 }
 
-/// authority validity compares instants, not strings.
+/// Authority validity compares instants, not strings.
 #[test]
 fn authority_validity_compares_instants() {
     let mut input = s1_input("2026-05-31T23:00:00Z", "10");
@@ -473,7 +473,7 @@ fn authority_validity_compares_instants() {
     assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::UnknownRule);
 }
 
-/// a statement that holds only because a record is absent from an incomplete
+/// A statement that holds only because a record is absent from an incomplete
 /// source is not MATCHED.
 #[test]
 fn holding_statement_based_on_absence_in_gapped_source_is_not_matched() {
@@ -502,7 +502,7 @@ fn holding_statement_based_on_absence_in_gapped_source_is_not_matched() {
     assert_eq!(reconcile(&h).unwrap().findings[0].category, Category::SourceGap);
 }
 
-/// several versions of one invariant id produce one finding chain (the latest
+/// Several versions of one invariant id produce one finding chain (the latest
 /// approved version), so revisions do not flip between versions on every run.
 #[test]
 fn one_finding_chain_per_rule_id_across_versions() {
@@ -526,7 +526,7 @@ fn one_finding_chain_per_rule_id_across_versions() {
     assert_eq!(out3.findings[0].rule_version, 1);
 }
 
-/// an approved authority that is not valid at the cutoff is not read,
+/// An approved authority that is not valid at the cutoff is not read,
 /// so its source does not gate completeness; it still does at cutoffs inside its validity.
 #[test]
 fn expired_authority_source_does_not_gate_coverage() {
@@ -552,7 +552,7 @@ fn expired_authority_source_does_not_gate_coverage() {
     assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
 }
 
-/// an earlier finding of an entity that is not evaluated in this run (no records
+/// An earlier finding of an entity that is not evaluated in this run (no records
 /// at the cutoff, re-keyed, filtered) gets a closing or stale revision instead of staying live.
 #[test]
 fn finding_of_entity_absent_from_run_gets_stale_revision() {
@@ -610,7 +610,7 @@ fn matched_finding_of_absent_entity_is_left_alone() {
     assert!(out.findings.is_empty() && out.superseded.is_empty(), "{:?}", out.findings);
 }
 
-/// a child observed only after the cutoff makes the parent's
+/// A child observed only after the cutoff makes the parent's
 /// aggregate over that source unknown at the cutoff (not an under-count).
 #[test]
 fn child_observed_only_after_cutoff_makes_aggregate_a_gap() {

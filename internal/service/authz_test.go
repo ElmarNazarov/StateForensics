@@ -32,7 +32,7 @@ func newLiteSvc(t *testing.T) (*service.Service, *time.Time) {
 
 func asTok(p auth.Principal) context.Context { return auth.With(context.Background(), &p) }
 
-// a token can only mint tokens within its own scopes, projects and lifetime.
+// A token can only mint tokens within its own scopes, projects and lifetime.
 func TestIssueTokenCannotExceedCallerToken(t *testing.T) {
 	svc, _ := newLiteSvc(t)
 	exp := time.Now().Add(2 * time.Hour)
@@ -67,7 +67,7 @@ func TestIssueTokenCannotExceedCallerToken(t *testing.T) {
 	}
 }
 
-// an admin cannot demote or remove an owner; the last owner cannot be removed.
+// An admin cannot demote or remove an owner; the last owner cannot be removed.
 func TestOwnerProtectedFromAdminsAndLastOwnerKept(t *testing.T) {
 	svc, _ := newLiteSvc(t)
 	alice, bob := as("alice"), as("bob")
@@ -125,7 +125,7 @@ func queuedReconciles(t *testing.T, svc *service.Service, project string) int {
 	return n
 }
 
-// schedules only run approved rule sets,
+// Schedules only run approved rule sets,
 // only while the creator and approver still hold their rights, and reject alert webhooks.
 func TestSchedulesRunOnlyApprovedRulesUnderCurrentAuthority(t *testing.T) {
 	svc, now := newLiteSvc(t)
@@ -210,7 +210,7 @@ func (r *recordingAI) Propose(_ context.Context, req service.AIRequest) ([]json.
 	return nil, nil
 }
 
-// a project cannot select a provider the operator did not configure.
+// A project cannot select a provider the operator did not configure.
 func TestSetAIRejectsProviderTheRuntimeDoesNotOffer(t *testing.T) {
 	svc, _ := newLiteSvc(t)
 	alice := as("alice")
@@ -229,7 +229,7 @@ func TestSetAIRejectsProviderTheRuntimeDoesNotOffer(t *testing.T) {
 	}
 }
 
-// a service principal whose token carries no scopes is authorised
+// A service principal whose token carries no scopes is authorised
 // for nothing (Authorize scopes every service action), so it cannot mint scopes either.
 func TestScopelessServiceTokenCannotMintScopes(t *testing.T) {
 	svc, _ := newLiteSvc(t)
@@ -249,7 +249,7 @@ func TestScopelessServiceTokenCannotMintScopes(t *testing.T) {
 	}
 }
 
-// the last-owner check and the membership change are one atomic step,
+// The last-owner check and the membership change are one atomic step,
 // serialised by a per-project membership lease, so two owners demoting each other at the
 // same time cannot leave the project without an owner.
 func TestOwnerChangesAreSerialised(t *testing.T) {

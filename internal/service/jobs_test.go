@@ -89,7 +89,7 @@ func TestInlineJobObservesCallerCancellation(t *testing.T) {
 	}
 }
 
-// lease ownership is per execution, not per worker id. Another
+// Lease ownership is per execution, not per worker id. Another
 // execution in the same process (same owner id) can neither re-enter the running job's
 // lease nor pass its final-write ownership check.
 func TestJobLeaseIsPerExecution(t *testing.T) {

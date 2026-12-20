@@ -41,7 +41,7 @@ func latestQty(t *testing.T, svc *service.Service, project, source string) map[s
 	return out
 }
 
-// a second SQL snapshot is a new set of
+// A second SQL snapshot is a new set of
 // observations. Changed and unchanged rows must never collide with the rows of the earlier
 // snapshot in the ledger (no ledger_conflict, no gap); the changed value becomes the latest
 // state, also when the snapshot id did not change and when a value returns to an old one.

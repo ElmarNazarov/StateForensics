@@ -60,7 +60,7 @@ variables, not read by the binaries.
 `/healthz` reports liveness and `/readyz` checks the store. `/metrics` (Prometheus)
 exposes `sf_http_requests_total`, `sf_http_request_seconds` and the Go runtime collectors.
 `GET /v1/ops/doctor` and `stateforensics doctor` (admin) check the engine, metadata store,
-CAS, lab, `source-secrets` (sources whose `secretRef` uses a pre-upgrade form or points at
+CAS, lab, `source-secrets` (sources whose `secretRef` uses an unsupported form or points at
 a missing `file://` secret; see [sources](sources.md#credentials-secretref)) and memory, and
 confirm that live execution is disabled. A failing check makes the CLI exit 5.
 `GET /v1/ops/connector-health` lists source states, completeness and last errors.
@@ -123,9 +123,7 @@ Before replacing anything, restore archives the current audit chain in the CAS (
 replaced head and the archive digest.
 
 Limits: the chain is unkeyed, so someone who can write the backup can recompute it end to
-end; a cut tail is visible only through the `ops.restore` event; and PostgreSQL audit rows
-written by older builds with non-canonical details may fail verification, which refuses the
-restore (fail closed).
+end, and a cut tail is visible only through the `ops.restore` event.
 
 The CAS holds immutable, content-addressed artifacts. Back it up with your object-store
 or volume tooling. Restoring metadata whose artifacts are missing is reported by `doctor`
@@ -163,8 +161,7 @@ pruned, of the earliest event time (observed time for events without one) that e
 them still has. From that time on the ledger still holds the state of every entity; a
 reconciliation or investigation whose cutoff is earlier treats that source as a gap
 (`SOURCE_GAP`). Later cutoffs are unaffected, so with repeated SQL snapshot reads only
-cutoffs before the oldest kept read become gaps. A value recorded by an earlier build
-(which used the newest kept event) is kept, because the value only moves forward. Pruning works per source key, so when a
+cutoffs before the oldest kept read become gaps. Pruning works per source key, so when a
 crosswalk maps several keys of one source to one logical entity, the history kept for that
 entity may not be contiguous.
 
@@ -176,12 +173,7 @@ under legal hold is refused.
 `deploy/compose/docker-compose.yml` runs PostgreSQL, the API with the web UI, a worker, a
 connector and the lab fixture, all bound to 127.0.0.1. Put files for file sources in
 `deploy/compose/imports/` (or set `SF_IMPORTS_DIR`); they are mounted read-only at
-`/imports` and must be readable by uid 10001. Files that an older build read from `/data`
-can be copied out:
-
-```sh
-docker compose -f deploy/compose/docker-compose.yml cp api:/data/orders.csv deploy/compose/imports/
-```
+`/imports` and must be readable by uid 10001.
 
 Add `SF_SECRET_<PROJECT>__<NAME>` variables to the `environment` block; put `file://`
 secrets in `/data/secrets/<project-id>/`. Env secrets are per project: each new project
@@ -231,24 +223,3 @@ service account token. The lab Deployment gets a NetworkPolicy that allows ingre
 from the API and worker, and no egress at all. The chart passes `helm lint` and
 `helm template` checks (`scripts/dev/deploy-check.sh`); it has not been installed on a real
 cluster in this repository.
-
-## Upgrading from a build before the audit hardening
-
-These changes need operator action:
-
-1. Rename env secrets to `SF_SECRET_<PROJECT>__<NAME>` and update each stored source's
-   `secretRef`; move `file://` secrets into `$SF_DATA_DIR/secrets/<project-id>/`.
-2. Put import files in the import directory (`$SF_DATA_DIR/imports`, `/imports` in
-   containers), not in the data directory.
-3. Helm now needs shared storage: without S3 it creates a ReadWriteMany claim; an S3
-   install keeps its per-pod `/data` (no new claim) and needs a signing-key Secret.
-4. Run `stateforensics doctor` and fix every source listed by `source-secrets`.
-5. Re-ingest event, stream and webhook sources that held non-canonical numeric keys
-   (`007`, `+7`) before the numeric-key change; snapshot sources recover on their next
-   complete read.
-6. Crosswalk entries without an `<entityType>:` prefix are normalised or ignored (see
-   [rules](rules.md#identity)); affected findings get closing or stale revisions.
-7. HTTP and OData sources without `eventId.field` get new generated event ids (they now
-   include a content digest), and SQL snapshots use a new partition per read; bundles made
-   by an older engine from events after their cutoff may no longer replay to the same
-   digest.

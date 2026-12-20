@@ -72,15 +72,14 @@ fixture. The lab sits on an internal Docker network with no route out. Files for
 sources go in `deploy/compose/imports/` (mounted read-only at `/imports`). Source
 credentials are environment variables named `SF_SECRET_<PROJECT>__<NAME>`, scoped to one
 project, or files in `/data/secrets/<project-id>/`. Each project needs its own variables,
-and the containers must be restarted to see a new one; file secrets need no restart. An
-older `secretRef` is refused with an error that names the project's variable; see
-[sources](docs/guides/sources.md).
+and the containers must be restarted to see a new one; file secrets need no restart. A
+`secretRef` in another `env://` or `file://` form is refused with an error that names the
+form to use; see [sources](docs/guides/sources.md).
 
 For Kubernetes, use the Helm chart in [deploy/helm](deploy/helm/stateforensics). Without S3
 it creates a ReadWriteMany volume for `/data`; with S3 (and a signing key from
 `stateforensics keygen`) it keeps per-pod `/data` unless `persistence.enabled=true`. It renders a NetworkPolicy that denies the lab all egress. See
-[operations](docs/guides/operations.md), which also lists the upgrade steps for operators
-of earlier builds.
+[operations](docs/guides/operations.md).
 
 ## Surfaces
 
@@ -97,9 +96,8 @@ of earlier builds.
 
 Benchmark: the labelled synthetic suite `benchmarks/sfbench`, results committed on 2026-12-19. It has
 80 public cases and 24 holdout cases, and the holdout is locked by digest. Artifacts are
-in [benchmarks/results](benchmarks/results). The committed artifact was produced before
-the audit fixes of the same day; the re-runs after each fix round reported the same
-numbers but were not committed (see [known limits](docs/guides/known-limits.md#what-the-benchmark-does-and-does-not-show)).
+in [benchmarks/results](benchmarks/results); see [known limits](docs/guides/known-limits.md#what-the-benchmark-does-and-does-not-show)
+for what they do and do not show.
 
 | Metric | StateForensics | Naive key join |
 |---|---|---|
@@ -129,14 +127,12 @@ requirement.
 - [Known limits](docs/guides/known-limits.md) and [security model](docs/security/threat-model.md)
 - Decisions: [ADR-0001 toolchain](docs/adr/0001-toolchain-and-build-environment.md),
   [ADR-0002 scope](docs/adr/0002-scope-and-deviations.md),
-  [ADR-0003 audit-driven hardening](docs/adr/0003-audit-driven-hardening.md) (cutoffs,
-  retention, secret scoping)
+  [ADR-0003 cutoffs, retention and secret scoping](docs/adr/0003-cutoffs-retention-and-secret-scoping.md)
 - Specification: [technical specification](docs/specifications/technical-specification.md)
-  (original, unchanged), [requirements](docs/specifications/requirements.yaml),
-  [feature folders](specs/)
+  (kept byte-for-byte; see the [revision record](docs/specifications/MASTER_REVISION.md)),
+  [requirements](docs/specifications/requirements.yaml), [feature folders](specs/)
 
 ## License
 
-Apache-2.0, as proposed in the specification. The owner approves it before any
-publication. See [LICENSE](LICENSE), [SECURITY.md](SECURITY.md) and
+Apache-2.0. See [LICENSE](LICENSE), [SECURITY.md](SECURITY.md) and
 [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -8,8 +8,7 @@ import (
 )
 
 // The import root must never be, or contain, the data directory (bootstrap token, signing
-// key, secrets, CAS, metadata), and must not sit inside one of its reserved subdirectories
-//.
+// key, secrets, CAS, metadata), and must not sit inside one of its reserved subdirectories.
 func TestCheckImportRootRefusesDataDirOverlap(t *testing.T) {
 	base := t.TempDir()
 	data := filepath.Join(base, "data")

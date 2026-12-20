@@ -295,9 +295,9 @@ mod tests {
         assert_ne!(a.digest, b.digest);
     }
 
-    /// a numerically typed key column keeps a non-canonical source spelling in the
-    /// source key (no leading-zero merge of distinct rows). a canonical spelling keeps
-    /// the established key (value display with unit), so earlier ledgers do not split.
+    /// A numerically typed key column keeps a non-canonical source spelling in the
+    /// source key (no leading-zero merge of distinct rows). A canonical spelling keeps
+    /// the value display with its unit as the source key.
     #[test]
     fn numeric_key_keeps_source_text() {
         let mut sc = schema();
@@ -310,7 +310,7 @@ mod tests {
         };
         let (a, b) = (key_of("007"), key_of(" 7 "));
         assert_eq!(a.source_key.as_deref(), Some("007"));
-        assert_eq!(b.source_key.as_deref(), Some("7 pcs"), "same source key as before");
+        assert_eq!(b.source_key.as_deref(), Some("7 pcs"), "a canonical spelling keeps the value display with its unit");
         assert_ne!(a.source_key_ref, b.source_key_ref);
         assert_eq!(key_of("+7").source_key.as_deref(), Some("+7"));
         assert_eq!(key_of("10482").source_key.as_deref(), Some("10482 pcs"));

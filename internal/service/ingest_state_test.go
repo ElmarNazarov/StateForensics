@@ -12,7 +12,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-// the batch revision that snapshot absence relies on must keep increasing past the
+// The batch revision that snapshot absence relies on must keep increasing past the
 // store's 1000-row list page.
 func TestBatchRevisionIsMonotonicPastListPage(t *testing.T) {
 	svc := newSvc(t)
@@ -37,7 +37,7 @@ func TestBatchRevisionIsMonotonicPastListPage(t *testing.T) {
 	}
 }
 
-// a streaming source stays STREAMING (so the connector
+// A streaming source stays STREAMING (so the connector
 // keeps polling it) when a record is quarantined or a read fails; the gap or the unknown
 // completeness carries the problem, and the next good read recovers.
 func TestStreamingSourceStaysPolledAfterQuarantineAndReadError(t *testing.T) {
