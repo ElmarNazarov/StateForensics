@@ -6,8 +6,9 @@ network from the lab is treated as **critical**.
 
 ## Reporting
 
-Until a public repository and contact exist, report privately to the project owner. Do not
-open a public issue for a vulnerability. Please include affected versions, reproduction
+Report vulnerabilities privately through GitHub
+[private vulnerability reporting](https://github.com/ElmarNazarov/StateForensics/security/advisories/new).
+Do not open a public issue for a vulnerability. Please include affected versions, reproduction
 steps with synthetic data only, and impact.
 
 ## Scope
