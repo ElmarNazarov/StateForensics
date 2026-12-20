@@ -44,16 +44,14 @@ become `NEEDS_REVIEW` (see [recovery lab](recovery-lab.md)).
 - A logical id is `<entity type>:<part>|<part>...`. Inside a part, `\` and `|` are escaped
   with a backslash, so composite keys never collide.
 - A numeric (integer or decimal) key part is the number, without its unit. The source key
-  keeps the source text: a canonical spelling keeps the display used before (for example
+  keeps the source text: a canonical spelling keeps the value display with its unit (for example
   `10482 pcs`); a non-canonical spelling such as `007` or `+7` keeps its raw text, so `007`
   and `7` are distinct records that collide in the matcher and become ambiguous.
 - An approved crosswalk entry applies only to the entity type named by its logical id
   prefix `<entity type>:`. An entry without the prefix is normalised to `<T>:<id>` when
   exactly one entity type T uses the crosswalk for that source; otherwise it is ignored and
-  the record stays unresolved. Rule sets created before this scoping see their logical ids
-  change from the bare form to the prefixed form; earlier findings then get a closing or
-  stale revision (below). `ReviseCrosswalk` and the crosswalk schema do not yet check the
-  prefix.
+  the record stays unresolved. `ReviseCrosswalk` and the crosswalk schema do not yet check
+  the prefix.
 - A child's parent reference is resolved with the parent type's per-source normalisation
   or crosswalk; a numeric parent key matches crosswalk entries by number. When it cannot be
   resolved (no single approved crosswalk entry, or the parent normalises or crosswalks its
@@ -87,7 +85,7 @@ A reconciliation evaluates the state at its cutoff.
   not reconstructed as of the cutoff. One exception: a cutoff earlier than the source's
   `history_purged_until` (retention) makes the source `gap`.
 
-These are the semantics recorded in [ADR-0003](../adr/0003-audit-driven-hardening.md). A
+These are the semantics recorded in [ADR-0003](../adr/0003-cutoffs-retention-and-secret-scoping.md). A
 full knowledge-time model (what was known at the cutoff, as opposed to what happened before
 it) is not built.
 

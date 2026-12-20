@@ -70,7 +70,7 @@ fn pipeline_s1_end_to_end() {
     assert_eq!(early["ok"]["reconcile"]["findings"][0]["category"], "PENDING_WINDOW");
 }
 
-/// the state at the cutoff excludes events whose event time lies after the cutoff
+/// The state at the cutoff excludes events whose event time lies after the cutoff
 /// (beyond the source's clock uncertainty); a later correction does not hide the mismatch.
 #[test]
 fn pipeline_cutoff_excludes_later_events() {
@@ -163,7 +163,7 @@ fn s1_rules() -> Value {
     })
 }
 
-/// the warehouse record for 10482|1 has no line number, so its identity is
+/// The warehouse record for 10482|1 has no line number, so its identity is
 /// unresolved; the ERP line must not be reported as a confirmed "missing record".
 #[test]
 fn pipeline_unresolved_counterpart_is_not_confirmed_missing() {
@@ -198,7 +198,7 @@ fn validate_rules_accepts_s1() {
     assert_eq!(validate(s1_rules()), Vec::<String>::new());
 }
 
-/// every source an invariant reads must be listed in `requires`.
+/// Every source an invariant reads must be listed in `requires`.
 #[test]
 fn validate_rules_rejects_unrequired_referenced_source() {
     let mut r = s1_rules();
@@ -207,7 +207,7 @@ fn validate_rules_rejects_unrequired_referenced_source() {
     assert!(errs.iter().any(|e| e.contains("warehouse") && e.contains("requires")), "{errs:?}");
 }
 
-/// authority validity bounds must be parseable instants.
+/// Authority validity bounds must be parseable instants.
 #[test]
 fn validate_rules_rejects_unparsable_validity() {
     let mut r = s1_rules();
@@ -219,7 +219,7 @@ fn validate_rules_rejects_unparsable_validity() {
     assert_eq!(validate(r), Vec::<String>::new());
 }
 
-/// one approved version per invariant id.
+/// One approved version per invariant id.
 #[test]
 fn validate_rules_rejects_two_approved_versions_of_one_id() {
     let mut r = s1_rules();
@@ -232,7 +232,7 @@ fn validate_rules_rejects_two_approved_versions_of_one_id() {
     assert_eq!(validate(r), Vec::<String>::new());
 }
 
-/// the investigation focus keeps upstream events that retained events name by
+/// The investigation focus keeps upstream events that retained events name by
 /// causation or parent span, even when they belong to another entity and share no
 /// correlation id; otherwise the graph would call an observed cause "not observed".
 #[test]
@@ -268,7 +268,7 @@ fn norm_events(et: &str, key: &[&str], fields: Value, records: Vec<Value>) -> Ve
     o["ok"]["events"].as_array().unwrap().clone()
 }
 
-/// a child whose parent ref cannot be resolved is not
+/// A child whose parent ref cannot be resolved is not
 /// attached anywhere, so a parent's aggregate over that child source is undecidable
 /// (AMBIGUOUS_IDENTITY), never an under-counted sum confirmed as a mismatch.
 #[test]
@@ -301,8 +301,8 @@ fn unresolved_parent_ref_makes_parent_aggregate_ambiguous() {
     assert_eq!(f["category"], "AMBIGUOUS_IDENTITY", "{f}");
 }
 
-/// a crosswalk entry whose logicalId lacks the '<entityType>:' prefix (form accepted
-/// before entity-type scoping) still applies, normalised to the one entity type whose binding
+/// A crosswalk entry whose logicalId lacks the '<entityType>:' prefix (the crosswalk schema
+/// does not require it) still applies, normalised to the one entity type whose binding
 /// for that source uses the crosswalk; with several such entity types it applies to none.
 #[test]
 fn legacy_unprefixed_crosswalk_logical_id_is_normalised() {
@@ -368,7 +368,7 @@ fn s1_eq_rules() -> Value {
     })
 }
 
-/// a record whose only observations in a source lie after the
+/// A record whose only observations in a source lie after the
 /// cutoff is not absent at the cutoff, it is unknown: never "expected record missing in
 /// complete source".
 #[test]
@@ -382,7 +382,7 @@ fn record_observed_only_after_cutoff_is_unknown_not_missing() {
     assert!(f["reason"].as_str().unwrap().contains("after the cutoff"), "{f}");
 }
 
-/// membership of the latest complete snapshot applies only at cutoffs at or after
+/// Membership of the latest complete snapshot applies only at cutoffs at or after
 /// that snapshot. A key missing from a later snapshot may still have existed at an earlier
 /// cutoff, so its state there is unknown, not absent.
 #[test]
@@ -400,7 +400,7 @@ fn snapshot_absence_applies_only_from_the_snapshot_on() {
     assert_eq!(out["ok"]["entity_count"], 1);
 }
 
-/// with `include_views`, the pipeline returns the case inputs besides the
+/// With `include_views`, the pipeline returns the case inputs besides the
 /// views (unknown_at_cutoff, unresolved, orphaned). A later `reconcile` of the focused views
 /// with them reaches the pipeline's category; without them a record observed only after the
 /// cutoff looks absent and the result could be a false "expected record missing".

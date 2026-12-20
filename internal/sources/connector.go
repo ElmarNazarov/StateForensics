@@ -218,12 +218,12 @@ const GenericProjectSecretEnvPrefix = SecretEnvPrefix + "<PROJECT>__"
 func SecretRefProblem(ref string) string { return SecretRefProblemFor("", ref) }
 
 // SecretRefProblemFor returns why ref is not a usable secretRef in project, naming the form
-// that works now, or "" when its form is valid. It covers references written before the
-// hardening: env:// names outside SF_SECRET_*, env:// names outside the project's own
-// SF_SECRET_<PROJECT>__ prefix (the unscoped form, or another project's variable), and
-// file:// paths outside the project's secrets directory (they used to resolve against the
-// import root). With project "" the scope is not checked and the advice uses the generic
-// SF_SECRET_<PROJECT>__ placeholder. It never reads a secret value.
+// that works now, or "" when its form is valid. It covers env:// names outside SF_SECRET_*,
+// env:// names outside the project's own SF_SECRET_<PROJECT>__ prefix (an unscoped
+// SF_SECRET_* name, or another project's variable), and file:// paths outside the project's
+// secrets directory (absolute paths, drive or backslash paths, or paths containing ..). With
+// project "" the scope is not checked and the advice uses the generic SF_SECRET_<PROJECT>__
+// placeholder. It never reads a secret value.
 func SecretRefProblemFor(project, ref string) string {
 	pre := GenericProjectSecretEnvPrefix
 	if project != "" {
@@ -261,7 +261,7 @@ func SecretRefProblemFor(project, ref string) string {
 	}
 }
 
-// suggestSecretEnvSuffix maps a legacy env name to the <NAME> part of SF_SECRET_<PROJECT>__<NAME>:
+// suggestSecretEnvSuffix maps an unsupported env name to the <NAME> part of SF_SECRET_<PROJECT>__<NAME>:
 // it drops SF_SECRET_ and any project prefix (everything up to the first "__"), upper-cases it
 // and maps other characters to '_'.
 func suggestSecretEnvSuffix(name string) string {

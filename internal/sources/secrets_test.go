@@ -5,8 +5,7 @@ import (
 	"testing"
 )
 
-// env:// resolves only SF_SECRET_* variables; platform configuration is never a source secret
-//.
+// env:// resolves only SF_SECRET_* variables; platform configuration is never a source secret.
 func TestEnvSecretsOnlyAllowlistedPrefix(t *testing.T) {
 	t.Setenv("SF_DATABASE_URL", "postgres://platform:pw@db/meta")
 	t.Setenv("SF_SECRET_TEST_OK", "ok-value")
@@ -20,7 +19,7 @@ func TestEnvSecretsOnlyAllowlistedPrefix(t *testing.T) {
 	}
 }
 
-// inside the service, env:// is scoped per project. A project can only
+// Inside the service, env:// is scoped per project. A project can only
 // name SF_SECRET_<PROJECT>__* variables, never another project's or a shared one.
 func TestEnvSecretsScopedToProject(t *testing.T) {
 	t.Setenv("SF_SECRET_PRJ_A__DSN", "postgres://a")
@@ -43,10 +42,9 @@ func TestEnvSecretsScopedToProject(t *testing.T) {
 	}
 }
 
-// After the secretRef hardening, refs stored or documented before the upgrade must fail with
-// an error that names the form that works now, not a bare "not allowed". Env secrets
-// are scoped per project, so the advice names this project's SF_SECRET_<PROJECT>__ variable
-//: following it must make the reference resolve.
+// secretRefs in an unsupported form must fail with an error that names the form that works
+// now, not a bare "not allowed". Env secrets are scoped per project, so the advice names this
+// project's SF_SECRET_<PROJECT>__ variable: following it must make the reference resolve.
 func TestLegacySecretRefsNameTheNewForm(t *testing.T) {
 	t.Setenv("ERP_DSN", "postgres://ro@db/erp")
 	t.Setenv("SF_SECRET_ERP_DSN", "postgres://ro@db/erp")

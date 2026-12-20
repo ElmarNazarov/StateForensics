@@ -26,9 +26,6 @@ x-app: &app
     # Import directory: put CSV/JSONL/XLSX files for file sources in deploy/compose/imports/
     # on the host (or point SF_IMPORTS_DIR at another directory); files must be readable by
     # uid 10001. It is mounted read-only, so the containers cannot change your files.
-    # Upgrading from a release that read files from /data: copy them out of the old volume,
-    # for example
-    #   docker compose -f deploy/compose/docker-compose.yml cp api:/data/orders.csv deploy/compose/imports/
     # File secrets (secretRef file://<name>) belong in /data/secrets/<project-id>/, and env
     # secrets must be named SF_SECRET_<PROJECT>__<NAME> for the project that uses them
     # (project id upper-cased, other characters as _; prj_01abc + DSN -> SF_SECRET_PRJ_01ABC__DSN;

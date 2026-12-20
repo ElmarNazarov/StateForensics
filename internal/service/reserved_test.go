@@ -13,7 +13,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-// in local mode the import root may contain the data dir; the CLI's
+// In local mode the import root may contain the data dir; the CLI's
 // own admin token file (cli.json) must still never be readable as a source.
 func TestCLITokenFileIsProtected(t *testing.T) {
 	root := t.TempDir()

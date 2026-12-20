@@ -173,7 +173,7 @@ func TestSharedCASObjectSurvivesOtherProjects(t *testing.T) {
 	}
 }
 
-// A retention gap opened by an earlier release (which purged current-state events) can be
+// A gap with the retention reason (recorded when retention purged current-state events) can be
 // resolved only after a fresh complete read of the source taken after the gap was opened;
 // resolving it earlier would let absence of the purged entities be confirmed.
 func TestLegacyRetentionGapNeedsFreshCompleteRead(t *testing.T) {
@@ -272,8 +272,8 @@ func TestRetentionHorizonWithRepeatedSQLSnapshots(t *testing.T) {
 	}
 }
 
-// a streaming source has no complete snapshot
-// membership, so its legacy retention gap is resolvable after a Debezium re-snapshot read
+// A streaming source has no complete snapshot
+// membership, so such a retention gap is resolvable after a Debezium re-snapshot read
 // entirely after the gap: from the first snapshot record to the "last" one, without offset
 // gaps or quarantined records. Ordinary stream reads, or a snapshot that began before the
 // gap, do not bring purged entities back and are refused.

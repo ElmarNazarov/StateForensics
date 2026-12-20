@@ -13,7 +13,7 @@ import (
 // Source completeness and reconciliation cutoff (SF-FR-18/§8.3): absence is only inferred
 // from a source that is complete for the scope that was actually read.
 
-// a quarantined record must not turn into "expected record missing in complete
+// A quarantined record must not turn into "expected record missing in complete
 // source"; the source is not complete for the scope it rejected.
 func TestQuarantineLowersCompleteness(t *testing.T) {
 	wms := `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"10","ts":"2026-12-19T10:00:05Z"}
@@ -37,7 +37,7 @@ func TestQuarantineLowersCompleteness(t *testing.T) {
 	}
 }
 
-// an ingest that stops before the connector reports Done is partial.
+// An ingest that stops before the connector reports Done is partial.
 func TestPartlyReadSourceIsNotComplete(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("order_no,line,qty,status,updated_at\n")
@@ -58,7 +58,7 @@ func TestPartlyReadSourceIsNotComplete(t *testing.T) {
 	}
 }
 
-// a failed re-read must not keep the previous "complete" state.
+// A failed re-read must not keep the previous "complete" state.
 func TestFailedIngestClearsCompleteness(t *testing.T) {
 	w := setup(t, s1ERP, "")
 	w.ingest(t, w.erp)
@@ -76,7 +76,7 @@ func TestFailedIngestClearsCompleteness(t *testing.T) {
 	}
 }
 
-// events after the cutoff are not part of the state at the cutoff.
+// Events after the cutoff are not part of the state at the cutoff.
 func TestCutoffExcludesLaterEvents(t *testing.T) {
 	wms := `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"8","ts":"2026-12-19T10:00:05Z"}
 {"event_id":"W-2","external_order_id":"10483","line_no":"1","reserved_qty":"5","ts":"2026-12-19T10:00:05Z"}
@@ -91,8 +91,8 @@ func TestCutoffExcludesLaterEvents(t *testing.T) {
 	}
 }
 
-// a row deleted from a re-exported complete snapshot is absent, not stale-present,
-// at cutoffs from that snapshot on. at an earlier cutoff the row may still have
+// A row deleted from a re-exported complete snapshot is absent, not stale-present,
+// at cutoffs from that snapshot on. At an earlier cutoff the row may still have
 // existed (it was deleted at an unknown time before the re-export), so its state there is
 // unknown (SOURCE_GAP), never absent and never a confirmed mismatch.
 func TestSnapshotAbsenceIsModelled(t *testing.T) {
@@ -127,7 +127,7 @@ func TestSnapshotAbsenceIsModelled(t *testing.T) {
 	}
 }
 
-// a finding that is not a CONFIRMED_MISMATCH can never hold an
+// A finding that is not a CONFIRMED_MISMATCH can never hold an
 // export approval (approvals live on recovery plans, which only confirmed mismatches get).
 // Its export is refused as UNSUPPORTED with a message naming that limitation, not as an
 // APPROVAL_REQUIRED that asks for an approval nobody can create.

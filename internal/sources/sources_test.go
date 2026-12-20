@@ -311,7 +311,7 @@ func TestWebhookSignatureReplayAndStale(t *testing.T) {
 	}
 }
 
-// a new read of an OData/REST source re-reads collections an earlier read
+// A new read of an OData/REST source re-reads collections an earlier read
 // finished; an unchanged item keeps its event id, a changed one gets a new id.
 func TestHTTPReReadsFinishedCollection(t *testing.T) {
 	amount := "10.00"
@@ -344,7 +344,7 @@ func TestHTTPReReadsFinishedCollection(t *testing.T) {
 	}
 }
 
-// every SQL ingest takes a new snapshot and reads it from the first row, never
+// Every SQL ingest takes a new snapshot and reads it from the first row, never
 // from the row index an earlier snapshot stopped at.
 func TestSQLNewSnapshotIgnoresStaleCursor(t *testing.T) {
 	orig := takeSnapshot
@@ -369,8 +369,7 @@ func TestSQLNewSnapshotIgnoresStaleCursor(t *testing.T) {
 	}
 }
 
-// Records carry the source's declared classification instead of a hard-coded "synthetic"
-//.
+// Records carry the source's declared classification instead of a hard-coded "synthetic".
 func TestBuildRecordCarriesDeclaredClassification(t *testing.T) {
 	v := "x"
 	fields := map[string]*string{"email": &v, "qty": &v}

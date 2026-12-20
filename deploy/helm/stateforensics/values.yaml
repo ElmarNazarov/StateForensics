@@ -19,8 +19,8 @@ existingSecret: stateforensics
 # API pods and workers all run jobs and read each other's content-addressed artifacts, so
 # they need shared storage: S3-compatible storage (s3.enabled), or a ReadWriteMany volume at
 # /data in every pod. persistence.enabled left unset (null) creates that claim only when
-# s3.enabled is false; with S3 it keeps the per-pod /data of earlier releases, so an upgrade
-# never moves an S3 install to a new claim. Set it to true to opt in (for example to share
+# s3.enabled is false; with S3 each pod keeps its own /data, so an upgrade never moves an
+# S3 install to a new claim. Set it to true to opt in (for example to share
 # file:// secrets between pods) or false to opt out. The claim needs a ReadWriteMany storage
 # class (NFS, CephFS, EFS, Azure Files, Filestore), otherwise it stays Pending; use
 # persistence.existingClaim to bring your own. Rendering fails when neither S3 nor a shared

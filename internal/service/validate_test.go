@@ -6,7 +6,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/service"
 )
 
-// credentials must not be carried in a location query string.
+// Credentials must not be carried in a location query string.
 func TestValidateSpecRejectsCredentialQuery(t *testing.T) {
 	base := erpSpec()
 	for _, loc := range []string{"https://api.example.test/x?api_key=S3CRET", "https://h.test/o?access_token=t", "https://h.test/o?$top=5&X-Amz-Signature=abc", "https://h.test/o?password=p", "https://h.test/o?sig=abc"} {
@@ -25,7 +25,7 @@ func TestValidateSpecRejectsCredentialQuery(t *testing.T) {
 	}
 }
 
-// before source-owner approval, validation must not read records.
+// Before source-owner approval, validation must not read records.
 func TestValidateBeforeApprovalReadsNoData(t *testing.T) {
 	dir := t.TempDir()
 	put(t, dir, "erp_order_lines.csv", s1ERP+"10484,1,7,DRAFT,2026-12-19T10:00:00Z\n")

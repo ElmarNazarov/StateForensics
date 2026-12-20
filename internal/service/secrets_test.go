@@ -28,7 +28,7 @@ func TestValidateSpecRejectsPlatformEnvSecret(t *testing.T) {
 	}
 }
 
-// a source spec in a project may only name that project's env secrets.
+// A source spec in a project may only name that project's env secrets.
 func TestValidateSpecScopesEnvSecretToProject(t *testing.T) {
 	spec := webhookSpec("env://SF_SECRET_TEAM_A_DSN")
 	spec.Project = "prj_b"
@@ -41,7 +41,7 @@ func TestValidateSpecScopesEnvSecretToProject(t *testing.T) {
 	}
 }
 
-// Validation names the new, project-scoped form for a pre-upgrade secretRef.
+// Validation names the project-scoped form for a secretRef in an unsupported form.
 func TestValidateSpecNamesNewSecretRefForm(t *testing.T) {
 	for ref, want := range map[string]string{
 		"env://ONEC_TOKEN":           "env://SF_SECRET_PRJ_01ABC__ONEC_TOKEN",
@@ -56,7 +56,7 @@ func TestValidateSpecNamesNewSecretRefForm(t *testing.T) {
 	}
 }
 
-// Following the CreateSource advice for a legacy env:// ref must be accepted, not refused a
+// Following the CreateSource advice for an unsupported env:// ref must be accepted, not refused a
 // second time by the project scope.
 func TestCreateSourceLegacyEnvAdviceIsAccepted(t *testing.T) {
 	svc := newSvc(t)
@@ -73,8 +73,8 @@ func TestCreateSourceLegacyEnvAdviceIsAccepted(t *testing.T) {
 	m(svc.CreateSource(ctx, p.ID, webhookSpec(scoped)))
 }
 
-// Sources approved before the upgrade keep their stored secretRef; doctor lists the ones that
-// no longer resolve, with the form to migrate to.
+// A stored source keeps its secretRef even when that form is no longer accepted; doctor lists
+// the ones that do not resolve, with the form to use.
 func TestDoctorListsSourcesWithLegacySecretRefs(t *testing.T) {
 	svc := newSvc(t)
 	ctx := as("alice")
@@ -101,8 +101,8 @@ func TestDoctorListsSourcesWithLegacySecretRefs(t *testing.T) {
 	if c.OK || !strings.Contains(c.Detail, "shop") || !strings.Contains(c.Detail, scoped) {
 		t.Fatalf("legacy ref must fail doctor and name the new form %s: %+v", scoped, c)
 	}
-	// A unscoped SF_SECRET_* name no longer resolves inside a project: doctor must
-	// list it too.
+	// An unscoped SF_SECRET_* name does not resolve inside a project: doctor must list it
+	// too.
 	if err := svc.Store.Update(ctx, storage.KSource, p.ID, src.ID, &s, func() error { s.Spec.SecretRef = "env://SF_SECRET_SHOP_WH"; return nil }); err != nil {
 		t.Fatal(err)
 	}
