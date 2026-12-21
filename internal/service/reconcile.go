@@ -139,9 +139,34 @@ func (s *Service) completenessFor(ctx context.Context, project string, names []s
 		if src.Spec.Completeness != "" && c["status"] == "complete" && src.Spec.Completeness != "declared-complete" {
 			c["status"] = "unknown"
 		}
+		// A complete snapshot shows the source as of the time it was taken, not as of the
+		// cutoff: it is comparable only up to min(cutoff, snapshot time). A snapshot taken
+		// before the cutoff bounds the comparable cutoff like a watermark; one taken at or
+		// after the cutoff covers it.
+		if c["status"] == "complete" {
+			if at := s.snapshotTime(ctx, project, src.ID); at != "" && laterTime(cutoff, at) {
+				c["status"], c["watermark"] = "watermark", at
+				c["note"] = "complete snapshot taken at " + at + "; comparable up to min(cutoff, snapshot time)"
+			}
+		}
 		out[n] = c
 	}
 	return out, missing, nil
+}
+
+// snapshotTime is when the source's latest complete snapshot was taken (RFC 3339): the start
+// of the ingest run that read it in full, which precedes the read itself. Empty when the
+// source has no recorded complete snapshot.
+func (s *Service) snapshotTime(ctx context.Context, project, sourceID string) string {
+	var sm snapshotMembers
+	if s.Store.Get(ctx, storage.KSnapshotMembers, project, sourceID, &sm) != nil || sm.BatchID == "" {
+		return ""
+	}
+	var b domain.IngestBatch
+	if s.Store.Get(ctx, storage.KBatch, project, sm.BatchID, &b) != nil || b.CreatedAt.IsZero() {
+		return ""
+	}
+	return b.CreatedAt.UTC().Format(time.RFC3339Nano)
 }
 
 func sourcesOf(doc RuleDoc) ([]string, error) {

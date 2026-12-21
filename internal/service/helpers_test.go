@@ -32,6 +32,8 @@ type world struct {
 	dir      string
 	// lastCounts is by_category of the last reconcile (MATCHED findings are not stored).
 	lastCounts map[string]int
+	// lastRec is the id of the last reconciliation.
+	lastRec string
 }
 
 // setup creates a project with the S1 ERP/WMS sources (declared-complete files) and an
@@ -95,6 +97,7 @@ func (w *world) reconcile(t *testing.T, cutoff string) map[string]string {
 		out[f.LogicalID] = f.Category
 	}
 	w.lastCounts = res.ByCategory
+	w.lastRec = res.ID
 	return out
 }
 
