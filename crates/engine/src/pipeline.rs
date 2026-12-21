@@ -295,6 +295,7 @@ fn match_cfg(name: &str, spec: &EntityTypeSpec) -> EntityTypeCfg {
 
 pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     let events = as_of_cutoff(load_events(r)?, r)?;
+    let event_count = events.iter().filter(|(_, ph)| *ph == Phase::AtCutoff).count();
     let mut ets: BTreeMap<String, EntityTypeSpec> = BTreeMap::new();
     for (name, v) in &r.rules.entity_types {
         let spec: EntityTypeSpec = serde_json::from_value(v.clone()).map_err(|e| format!("entityTypes.{name}: {e}"))?;
@@ -413,6 +414,8 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         parents.extend(m.parents.clone());
         matching.push(EntityTypeMatch { entity_type: et_name.clone(), stats: m.stats, conflicts: m.conflicts, review_queue: m.review_queue, unresolved, digest: m.digest });
     }
+    // The input events are no longer needed: the mapped copies carry everything projected.
+    drop(events);
     let projected = project_events(&mapped_events);
     let et_of: BTreeMap<&str, &str> = mapped_events.iter().filter_map(|e| e.logical_entity_id.as_deref().map(|l| (l, e.entity_type.as_str()))).collect();
     let views: Vec<EntityView> = projected
@@ -425,12 +428,18 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
             sources,
         })
         .collect();
+    // Without views, events or a focus in the output, the mapped events and the views are
+    // only reconcile input: move them instead of keeping copies alive (peak memory, SF-NFR-01).
+    let keep_events = r.include_events || !r.focus.is_empty();
+    let mapped_events = if keep_events { mapped_events } else { Vec::new() };
+    let entity_count = views.len();
+    let (entities, views) = if r.include_views || !r.focus.is_empty() { (views.clone(), views) } else { (views, Vec::new()) };
     let mut case_inputs = r.include_views.then(|| CaseInputs { unresolved: unresolved_sources.clone(), orphaned: orphaned.clone(), unknown_at_cutoff: unknown_at_cutoff.clone() });
     let rec = reconcile_with(
         &ReconcileInput {
             rules: r.rules.clone(),
             cutoff: r.cutoff.clone(),
-            entities: views.clone(),
+            entities,
             completeness: r.completeness.clone(),
             previous: r.previous.clone(),
             include_matched: r.include_matched,
@@ -441,7 +450,6 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         &ReconcileOptions { finding_scope: r.finding_scope.clone() },
     )?;
     let digest = sha256_ref(&(matching.iter().map(|m| &m.digest).collect::<Vec<_>>(), &rec.digest));
-    let entity_count = views.len();
     let (views, mapped_events) = if r.focus.is_empty() { (views, mapped_events) } else { focus_filter(&r.focus, views, mapped_events, &parents) };
     if let Some(ci) = case_inputs.as_mut()
         && !r.focus.is_empty()
@@ -449,17 +457,8 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         let kept: BTreeSet<&str> = r.focus.iter().map(String::as_str).chain(views.iter().map(|v| v.logical_id.as_str())).collect();
         ci.unknown_at_cutoff.retain(|lid, u| kept.contains(lid.as_str()) || u.parent.as_deref().is_some_and(|p| kept.contains(p)));
     }
-    let mut out = PipelineOut {
-        matching,
-        parents,
-        entity_count,
-        event_count: events.iter().filter(|(_, ph)| *ph == Phase::AtCutoff).count(),
-        views: r.include_views.then_some(views),
-        events: r.include_events.then_some(mapped_events),
-        case_inputs,
-        digest,
-        reconcile: rec,
-    };
+    let mut out =
+        PipelineOut { matching, parents, entity_count, event_count, views: r.include_views.then_some(views), events: r.include_events.then_some(mapped_events), case_inputs, digest, reconcile: rec };
     if let Some(p) = &r.output_path {
         let f = std::fs::File::create(p).map_err(|e| format!("output_path: {e}"))?;
         let mut w = BufWriter::new(f);

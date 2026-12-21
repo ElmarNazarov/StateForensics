@@ -2,6 +2,7 @@ package service
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -361,7 +362,9 @@ func budgetError(limit int, per map[string]int) error {
 	for k := range per {
 		names = append(names, k)
 	}
-	sort.Slice(names, func(i, j int) bool { return per[names[i]] > per[names[j]] || per[names[i]] == per[names[j]] && names[i] < names[j] })
+	sort.Slice(names, func(i, j int) bool {
+		return per[names[i]] > per[names[j]] || per[names[i]] == per[names[j]] && names[i] < names[j]
+	})
 	parts := make([]string, 0, len(names))
 	for _, k := range names {
 		parts = append(parts, fmt.Sprintf("%s=%d", k, per[k]))
@@ -510,12 +513,17 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	superseded := map[string]string{}
 	stored := 0
 	counts := map[string]int{}
-	for _, line := range strings.Split(strings.TrimSpace(string(findingsRaw)), "\n") {
-		if line == "" {
+	// Line by line over the artifact bytes: no second copy of a findings file that holds
+	// every evaluated entity (MATCHED included) of a large run (SF-NFR-01).
+	sc := bufio.NewScanner(bytes.NewReader(findingsRaw))
+	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
+	for sc.Scan() {
+		lineBytes := bytes.TrimSpace(sc.Bytes())
+		if len(lineBytes) == 0 {
 			continue
 		}
 		var f finding
-		if err := json.Unmarshal([]byte(line), &f); err != nil {
+		if err := json.Unmarshal(lineBytes, &f); err != nil {
 			return fail(err)
 		}
 		counts[f.Category]++
@@ -526,7 +534,7 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 			continue
 		}
 		srcs := findingSources(ruleSources[f.RuleID], f.Evidence)
-		body := json.RawMessage(line)
+		body := json.RawMessage(append([]byte(nil), lineBytes...))
 		// What this run reported: written once, never rewritten (SF-FR-18).
 		occ := domain.FindingOccurrence{ID: rec.ID + ":" + f.FindingID, ProjectID: project, ReconciliationID: rec.ID, FindingID: f.FindingID, Scope: scope, Category: f.Category,
 			Status: f.Status, LogicalID: f.LogicalID, EntityType: f.EntityType, RuleID: f.RuleID, RuleVersion: f.RuleVersion, Revision: f.Revision, Signature: f.Signature,
@@ -560,6 +568,9 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 			}
 		}
 		stored++
+	}
+	if err := sc.Err(); err != nil {
+		return fail(err)
 	}
 	for old, by := range superseded {
 		var fr domain.FindingRecord
