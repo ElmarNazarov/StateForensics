@@ -75,15 +75,30 @@ class Client:
     def _p(self, project: str, *parts: str) -> str:
         return "/v1/projects/" + _q(project) + "".join("/" + _q(p) if not p.startswith("?") else p for p in parts)
 
-    def paginate(self, path: str, page_key: str = "cursor") -> Iterator[dict[str, Any]]:
+    def page(self, path: str, limit: int = 0, cursor: str = "") -> dict[str, Any]:
+        """One page of a list resource: {"items": [...], "next": "<opaque cursor>"} ("next" absent on the last page)."""
+        q = urllib.parse.urlencode({k: v for k, v in {"limit": limit or "", "cursor": cursor}.items() if v})
+        if not q:
+            return self.request("GET", path)
+        return self.request("GET", path + ("&" if "?" in path else "?") + q)
+
+    def paginate(self, path: str, page_key: str = "cursor", limit: int = 0) -> Iterator[dict[str, Any]]:
+        """Every item of a list resource, following the opaque cursors."""
         nxt = ""
         while True:
-            sep = "&" if "?" in path else "?"
-            page = self.request("GET", path + (f"{sep}{page_key}={_q(nxt)}" if nxt else ""))
+            if page_key == "cursor":
+                page = self.page(path, limit=limit, cursor=nxt)
+            else:
+                sep = "&" if "?" in path else "?"
+                page = self.request("GET", path + (f"{sep}{page_key}={_q(nxt)}" if nxt else ""))
             yield from page.get("items", [])
-            nxt = page.get("next") or ""
-            if not nxt:
+            prev, nxt = nxt, page.get("next") or ""
+            if not nxt or nxt == prev:
                 return
+
+    def revoke_token(self, token_id: str) -> dict[str, Any]:
+        """Revoke a token by id (admins: any token; others: their own)."""
+        return self.request("POST", f"/v1/tokens/{_q(token_id)}/revoke")
 
     # -- jobs ----------------------------------------------------------------------
     def job(self, job_id: str) -> Job:
@@ -108,7 +123,17 @@ class Client:
         return self.request("POST", "/v1/projects", {"name": name})
 
     def projects(self) -> list[dict[str, Any]]:
-        return self.request("GET", "/v1/projects")["items"]
+        """Every project the caller is a member of (all pages)."""
+        return list(self.paginate("/v1/projects"))
+
+    def projects_page(self, limit: int = 0, cursor: str = "") -> dict[str, Any]:
+        return self.page("/v1/projects", limit=limit, cursor=cursor)
+
+    def sources(self, project: str) -> Iterator[dict[str, Any]]:
+        return self.paginate(self._p(project, "sources"))
+
+    def sources_page(self, project: str, limit: int = 0, cursor: str = "") -> dict[str, Any]:
+        return self.page(self._p(project, "sources"), limit=limit, cursor=cursor)
 
     def create_source(self, project: str, spec: dict[str, Any]) -> dict[str, Any]:
         return self.request("POST", self._p(project, "sources"), spec)
@@ -160,7 +185,7 @@ class Client:
         return Job.from_json(self.request("POST", self._p(project, "recovery-plans", plan, "lab-rehearse"), {"profile": profile} if profile else {}, h))
 
     def trials(self, project: str, plan: str) -> list[dict[str, Any]]:
-        return self.request("GET", self._p(project, "recovery-plans", plan, "trials"))["items"]
+        return list(self.paginate(self._p(project, "recovery-plans", plan, "trials")))
 
     def verify_current_state(self, project: str, plan: str) -> dict[str, Any]:
         return self.request("POST", self._p(project, "recovery-plans", plan, "verify-current-state"))
