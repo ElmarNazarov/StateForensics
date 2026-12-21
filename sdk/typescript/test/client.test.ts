@@ -118,3 +118,22 @@ test("replay, verification, finding, plan, job and project types match the API",
   const p = await c.createProject("n");
   assert.equal(p.ai_provider, "local");
 });
+
+test("tokens: list, issue narrowed and revoke", async () => {
+  const { f, calls } = fake({
+    "GET /v1/tokens": () => json({ items: [{ id: "tok_1", subject: "alice", expires_at: "2026-12-27T00:00:00Z", created_at: "2026-12-20T00:00:00Z" }] }),
+    "GET /v1/tokens?subject=*": () => json({ items: [{ id: "tok_1", subject: "alice" }, { id: "ses_2", subject: "bob", kind: "session" }] }),
+    "POST /v1/tokens": (c) => json({ token: "sf_new", id: "tok_3", expires_at: "2026-12-27T00:00:00Z", ...JSON.parse(String(c.init.body)) }, 201),
+    "POST /v1/tokens/tok_1/revoke": () => json({ id: "tok_1", subject: "alice", revoked_at: "2026-12-20T01:00:00Z", revoked_by: "alice" }),
+  });
+  const c = new Client("http://sf", "sf_t", { fetch: f });
+  assert.deepEqual((await c.tokens()).map((t) => t.id), ["tok_1"]);
+  assert.deepEqual((await c.tokens("*")).map((t) => t.kind ?? ""), ["", "session"]);
+  const issued = await c.issueToken({ scopes: ["read", "ingest"], projects: ["prj_1"], sources: ["src_erp"], ttl_hours: 24 });
+  assert.equal(issued.token, "sf_new");
+  assert.deepEqual(issued.sources, ["src_erp"]);
+  assert.deepEqual(JSON.parse(String(calls[2].init.body)), { scopes: ["read", "ingest"], projects: ["prj_1"], sources: ["src_erp"], ttl_hours: 24 });
+  const r = await c.revokeToken("tok_1");
+  assert.equal(r.revoked_by, "alice");
+  await assert.rejects(c.revokeToken("tok_other"), (e: unknown) => e instanceof APIError && e.code === "NOT_FOUND");
+});

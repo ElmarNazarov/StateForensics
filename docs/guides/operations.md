@@ -38,16 +38,24 @@ Every environment variable the Go binaries read:
 | `SF_AI_CMD` | all | (off) | AI helper command; see [integrations](integrations.md#ai-assistance) |
 | `SF_AI_PROVIDER` | all | (none) | the external provider (`openai` or `anthropic`) the operator configured; `local` needs nothing |
 | `SF_AI_MODEL`, `SF_AI_BASE_URL`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | AI helper | — | forwarded only to the helper, and only for the provider a project selected |
-| `SF_LISTEN` | api | `127.0.0.1:8080` | API listen address |
+| `SF_LISTEN` | api | `127.0.0.1:8080` | API listen address. A non-loopback address needs TLS (`SF_TLS_CERT`/`SF_TLS_KEY`) or one of the two explicit settings below; otherwise the API refuses to start |
+| `SF_TLS_CERT`, `SF_TLS_KEY` | api | (none) | PEM certificate and key: the API serves HTTPS (TLS 1.2 or later) and marks the session cookie `Secure` (`__Host-sf_session`) |
+| `SF_TLS_TERMINATED_UPSTREAM` | api | `false` | `true` when a trusted Ingress, proxy or mesh terminates TLS in front of the API: a plaintext listener on the private network is accepted and session cookies are `Secure` |
+| `SF_LISTEN_PUBLISHED_LOOPBACK_ONLY` | api | `false` | `true` only for a container that binds all interfaces but whose port is published on the host loopback (the Compose demo); logged as a warning |
+| `SF_TOKEN_DEFAULT_TTL_HOURS`, `SF_TOKEN_MAX_TTL_HOURS` | api | 168, 2160 | lifetime of an API token issued without one, and the longest lifetime that may be requested |
+| `SF_SESSION_TTL_HOURS` | api | 8 | longest browser session; a session never outlives the token or ID token it was opened with |
+| `SF_VAULT_ADDR`, `SF_VAULT_TOKEN_FILE` | all | (off) | resolve `vault://` secretRefs through Vault KV v2; the token is read from the file on every resolution (rotation needs no restart) and never logged. `http://` only to loopback unless `SF_VAULT_ALLOW_PLAINTEXT=true` |
+| `SF_VAULT_KV_MOUNT`, `SF_VAULT_PREFIX`, `SF_VAULT_NAMESPACE`, `SF_VAULT_CACERT` | all | `secret`, `stateforensics`, —, — | KV v2 mount, path prefix (secrets live at `<prefix>/<project-id>/...`), Vault Enterprise namespace, CA bundle for the Vault certificate |
 | `SF_WEB_DIR` | api | (none) | serve the exported web UI on the same origin |
 | `SF_BOOTSTRAP_ADMIN` | api | (none) | subject of a one-time admin token (see below) |
-| `SF_OIDC_ISSUER`, `SF_OIDC_CLIENT_ID`, `SF_OIDC_SUBJECT_CLAIM` | api | (off); claim `sub` | accept OIDC access tokens in addition to `sf_` tokens |
+| `SF_OIDC_ISSUER`, `SF_OIDC_CLIENT_ID`, `SF_OIDC_SUBJECT_CLAIM`, `SF_OIDC_NAMESPACE` | api | (off); claim `sub`; namespace `oidc:<issuer host>` | accept OIDC ID tokens (audience = client id; valid for at most 24 h) in addition to `sf_` tokens. Subjects become `oidc:<issuer host>:<claim value>`; with claim `email` the token must carry `email_verified: true`. Add members by that subject |
 | `SF_EMBEDDED_WORKER` | api | `1` | run a worker inside the API process |
 | `SF_WORKER_CONCURRENCY` | api, worker | 2 (api), 4 (worker) | parallel jobs |
 | `SF_HEALTH_LISTEN` | worker | (off) | worker `/healthz` endpoint |
 | `SF_STREAM_INTERVAL_SECONDS` | connector | `30` | streaming poll interval |
 | `SF_LAB_LISTEN` | labsvc | `127.0.0.1:8099` | lab fixture listen address |
 | `SF_MCP_HTTP`, `SF_MCP_TLS_CERT`, `SF_MCP_TLS_KEY` | mcp | (stdio) | same as `-http`, `-tls-cert`, `-tls-key` |
+| `SF_MCP_PUBLIC_URL` | mcp | (derived per request) | same as `-public-url`: public URL of the HTTP endpoint, published as its OAuth resource identifier (RFC 9728) |
 | `SF_MCP_SUBJECT` | mcp | `svc:mcp-agent` | subject of the token the local stdio MCP server issues itself |
 | `SF_SERVER`, `SF_TOKEN` | cli, mcp | (local) | use a running API server instead of the local data directory |
 | `SF_PROJECT` | cli | — | default `--project` |
@@ -74,15 +82,46 @@ exposes `sf_http_requests_total`, `sf_http_request_seconds` and the Go runtime c
 CAS, lab, `source-secrets` (sources whose `secretRef` uses an unsupported form or points at
 a missing `file://` secret; see [sources](sources.md#credentials-secretref)) and memory, and
 confirm that live execution is disabled. A failing check makes the CLI exit 5.
-`GET /v1/ops/connector-health` lists source states, completeness and last errors.
+`GET /v1/ops/connector-health?project=<id>` lists source states, completeness and last errors
+of a project for its operators (`ops.read`); `GET /v1/ops/worker-pools?project=<id>` the
+queue depth of its jobs. Without `project` both give the deployment-wide view, for global
+administrators only (CLI or API; browsers never hold an administrator token).
+
+## Tokens, sessions and access
+
+- **Issue, list, revoke.** `stateforensics token create|list|revoke` (or `POST /v1/tokens`,
+  `GET /v1/tokens`, `POST /v1/tokens/{id}/revoke`, and the SDKs). Revoking a token takes
+  effect on the next request and also revokes every token and browser session minted with
+  it. A global administrator can list (`token list --subject '*'`) and revoke any token.
+  Tokens default to 7 days; `--projects` and `--sources` restrict a token (a source-restricted
+  connector token can only read the project and ingest those sources).
+- **Web console.** Sign in with a *personal* token (`stateforensics token create --subject
+  <you>` run by an administrator, then `project add-member`): the console exchanges it once
+  for an 8-hour `HttpOnly; SameSite=Strict` session cookie and does not keep it. Global
+  administrator and service tokens are refused. With OIDC, an ID token can be exchanged the
+  same way (`POST /v1/sessions`).
+- **No implicit administrator access.** A global administrator sees no project it is not a
+  member of. In an emergency, `stateforensics project break-glass -p <id> --role auditor|owner
+  --reason "..." [--ttl-hours 1..24]` creates an expiring membership that the project's owners
+  see in its audit trail (`member.add.breakglass`).
+- **Project policy.** `GET /v1/projects/{id}/policy` (`stateforensics project policy`) shows
+  the versioned, hashed policy: self-approval, exports, role overrides within each role's
+  bounds. Owners change it with `PUT` and the version they read; plan approvals made under an
+  older policy must be given again.
+- **Owner decisions.** Enabling a cloud AI provider, deleting a project, changing the policy
+  and granting or removing owner, admin or reviewer need an owner.
 
 ## Bootstrap admin
 
 With `SF_BOOTSTRAP_ADMIN=<subject>` the API issues one admin token (90 days) per
 installation, records that it did so in the metadata store, and writes the token to
 `$SF_DATA_DIR/bootstrap-admin.token` (mode 0600, never logged) on the pod that issued it.
-If that file is lost (for example a pod without a persistent `/data` restarted), revoke the
-token and issue a new admin token; the API will not issue a second bootstrap token.
+It is for the CLI and API only: the web console refuses administrator tokens. Use it to issue
+personal tokens (`stateforensics --server ... --token <bootstrap> token create --subject
+alice`), then revoke it (`token revoke <id>`, the id is logged at issue time) and keep
+administrator tokens in a secret manager. If the file is lost (for example a pod without a
+persistent `/data` restarted), revoke the token and issue a new admin token with another
+administrator token; the API will not issue a second bootstrap token.
 
 ## Bundle signing key
 
@@ -184,7 +223,10 @@ under legal hold is refused.
 ## Docker Compose
 
 `deploy/compose/docker-compose.yml` runs PostgreSQL, the API with the web UI, a worker, a
-connector and the lab fixture, all bound to 127.0.0.1. Put files for file sources in
+connector and the lab fixture, all bound to 127.0.0.1. The API listens in plaintext inside
+its container with `SF_LISTEN_PUBLISHED_LOOPBACK_ONLY=true` because its port is published on
+the host loopback only; to expose it further, add `SF_TLS_CERT`/`SF_TLS_KEY` or put a TLS
+proxy in front and set `SF_TLS_TERMINATED_UPSTREAM=true` instead. Put files for file sources in
 `deploy/compose/imports/` (or set `SF_IMPORTS_DIR`); they are mounted read-only at
 `/imports` and must be readable by uid 10001.
 
@@ -230,6 +272,14 @@ the Secret. For projects added at runtime prefer `file://` secrets on the shared
 volume. Without a shared claim (S3 with `persistence.enabled` unset or `false`), `/data` is
 per pod, so `file://` secrets and the bootstrap token file are not shared. Files for file
 sources come from `imports.existingClaim`, mounted read-only at `/imports`.
+
+TLS: by default `api.tls.terminatedUpstream=true` assumes an Ingress or mesh terminates TLS
+in front of the ClusterIP service. To serve TLS from the API pods, create a
+`kubernetes.io/tls` Secret and set `api.tls.existingSecret=<name>` (probes switch to HTTPS).
+Rendering fails when neither is set, and for a `NodePort`/`LoadBalancer` service without
+`api.tls.existingSecret`. For source credentials prefer `vault://` references
+(`SF_VAULT_ADDR`, `SF_VAULT_TOKEN_FILE` pointing at a file written by a Vault agent) over
+`SF_SECRET_*` keys in the `existingSecret`.
 
 Pods run as non-root with a read-only root filesystem, all capabilities dropped, and no
 service account token. The lab Deployment gets a NetworkPolicy that allows ingress only

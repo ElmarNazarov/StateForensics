@@ -74,6 +74,13 @@ type Membership struct {
 	Role      Role      `json:"role"`
 	Scopes    []string  `json:"scopes,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
+	// GrantedBy is the subject that added or last changed this membership.
+	GrantedBy string `json:"granted_by,omitempty"`
+	// ExpiresAt ends a temporary membership (break-glass); expired memberships grant nothing.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// BreakGlass marks an explicit, audited, expiring emergency grant to a global admin.
+	BreakGlass bool   `json:"break_glass,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 // Source lifecycle (§7).
@@ -494,6 +501,9 @@ type RuleSet struct {
 	// Warnings are accepted findings of rule validation worth a reviewer's attention (e.g.
 	// lifecycle-gated authorities on different records that may both apply).
 	Warnings []string `json:"warnings,omitempty"`
+	// Policy the approval was made under (version and hash of the project policy).
+	PolicyVersion int    `json:"policy_version,omitempty"`
+	PolicyHash    string `json:"policy_hash,omitempty"`
 }
 
 type CrosswalkEntry struct {
@@ -749,6 +759,10 @@ type Approval struct {
 	Comment     string    `json:"comment,omitempty"`
 	ExpiresAt   time.Time `json:"expires_at"`
 	CreatedAt   time.Time `json:"created_at"`
+	// PolicyVersion and PolicyHash identify the project policy in force when the decision
+	// was made; an approval made under another policy is stale.
+	PolicyVersion int    `json:"policy_version"`
+	PolicyHash    string `json:"policy_hash,omitempty"`
 }
 
 type Schedule struct {
@@ -767,6 +781,9 @@ type Schedule struct {
 	CreatedBy       string     `json:"created_by"`
 	CreatedAt       time.Time  `json:"created_at"`
 	AlertWebhook    string     `json:"alert_webhook,omitempty"`
+	// Policy the approval was made under (version and hash of the project policy).
+	PolicyVersion int    `json:"policy_version,omitempty"`
+	PolicyHash    string `json:"policy_hash,omitempty"`
 }
 
 // Job states are separate from verdicts (§17.1).
@@ -840,6 +857,40 @@ type APIToken struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	Revoked   bool      `json:"revoked"`
 	CreatedAt time.Time `json:"created_at"`
+	// Kind is "" for a bearer API token and "session" for a browser session (cookie only).
+	Kind string `json:"kind,omitempty"`
+	// ParentID is the caller's token a self-minted (narrowed) token or session was minted
+	// with; revoking a token revokes its children.
+	ParentID string `json:"parent_id,omitempty"`
+	// IssuedWith is the administrator token that issued this token for another subject (not a
+	// revocation parent: rotating the administrator's token keeps provisioned tokens; the
+	// access-revocation runbook revokes them by this field when that token leaked).
+	IssuedWith string `json:"issued_with,omitempty"`
+	// Sources restricts the token to these source ids (connector-scoped service principal).
+	Sources []string `json:"sources,omitempty"`
+	// Origin records how the minting principal authenticated (token | oidc | session).
+	Origin    string     `json:"origin,omitempty"`
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	RevokedBy string     `json:"revoked_by,omitempty"`
+}
+
+// ProjectPolicy is the versioned, hashed policy of one project (spec §7 policies/version/hash).
+// Only an owner changes it; approvals record the version and hash in force.
+type ProjectPolicy struct {
+	ProjectID string `json:"project_id"`
+	// Version is 0 for the implicit default policy and increments on every change.
+	Version int    `json:"version"`
+	Hash    string `json:"hash"`
+	// AllowSelfApproval lets an author approve their own rules, plans and schedules, and only
+	// where the deployment permits it (local personal mode or SF_ALLOW_SELF_APPROVAL).
+	AllowSelfApproval bool `json:"allow_self_approval"`
+	// ExportAllowed permits signed case-bundle exports (still behind an export approval).
+	ExportAllowed bool `json:"export_allowed"`
+	// RoleOverrides replaces a role's actions with a subset of the role's bounds.
+	RoleOverrides map[Role][]string `json:"role_overrides,omitempty"`
+	PreviousHash  string            `json:"previous_hash,omitempty"`
+	UpdatedBy     string            `json:"updated_by,omitempty"`
+	UpdatedAt     time.Time         `json:"updated_at,omitzero"`
 }
 
 type PluginManifest struct {

@@ -59,6 +59,9 @@ services:
       <<: *env
       SF_BOOTSTRAP_ADMIN: admin
       SF_LISTEN: 0.0.0.0:8080
+      # Plaintext inside the container is accepted only because the port below is published
+      # on the host loopback; for any other exposure serve TLS (SF_TLS_CERT/SF_TLS_KEY).
+      SF_LISTEN_PUBLISHED_LOOPBACK_ONLY: "true"
     ports:
       - "127.0.0.1:8080:8080"
     networks: [core, lab]
