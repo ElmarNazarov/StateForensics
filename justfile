@@ -87,6 +87,11 @@ go-lint:
 go-build:
     {{go_run}} sh -c 'mkdir -p bin/linux bin/windows && CGO_ENABLED=0 go build -buildvcs=false -o bin/linux/stateforensics ./cmd/cli && for c in api worker connector mcp labsvc; do CGO_ENABLED=0 go build -buildvcs=false -o bin/linux/stateforensics-$c ./cmd/$c || exit 1; done && GOOS=windows CGO_ENABLED=0 go build -buildvcs=false -o bin/windows/stateforensics.exe ./cmd/cli'
 
+# Run an example scenario (default: S1, examples/erp-demo) with the built Linux CLI and engine
+# in a container, so it works on hosts that cannot run native binaries.
+example name="erp-demo": engine go-build
+    docker run --rm -v '{{root}}:/src' -v {{target_vol}}:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src {{go_image}} sh -c 'SF=/src/bin/linux/stateforensics sh examples/{{name}}/run.sh'
+
 # --- Python AI ----------------------------------------------------------------
 py-test:
     {{py_run}} sh -c "pip install -q 'pydantic>=2.7,<3' pytest && (cd ai && python -m pytest -q -p no:cacheprovider) && (cd sdk/python && python -m pytest -q -p no:cacheprovider)"
