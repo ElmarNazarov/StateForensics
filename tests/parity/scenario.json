@@ -1,0 +1,170 @@
+{
+  "_comment": "Cross-surface parity scenario (SF-T-32, SF-FR-34/35). Every case runs on every surface against one API; tokens and ids come from var/parity/seed.json. expect is 'ok' or a stable error code.",
+  "surfaces": [
+    "rest",
+    "go-sdk",
+    "cli",
+    "mcp-stdio/go-client",
+    "mcp-http/go-client",
+    "ts-sdk",
+    "mcp-stdio/ts-client",
+    "mcp-http/ts-client",
+    "py-sdk",
+    "mcp-stdio/py-client",
+    "mcp-http/py-client"
+  ],
+  "mcp_tools": [
+    "cancel_job",
+    "export_forensic_case",
+    "get_evidence_timeline",
+    "get_finding",
+    "get_reconciliation_status",
+    "get_recovery_evidence",
+    "list_sources",
+    "propose_recovery_plan",
+    "rehearse_recovery_plan",
+    "start_reconciliation",
+    "verify_current_state"
+  ],
+  "mcp_resource_templates": [
+    "stateforensics://projects/{project}/findings/{finding}",
+    "stateforensics://projects/{project}/summary"
+  ],
+  "mcp_page_size": 1,
+  "cases": [
+    {
+      "id": "list-sources-paged",
+      "token": "agent",
+      "op": "list_sources",
+      "args": {
+        "limit": 1
+      },
+      "follow": true,
+      "expect": "ok"
+    },
+    {
+      "id": "list-sources-reader",
+      "token": "reader",
+      "op": "list_sources",
+      "args": {},
+      "expect": "ok"
+    },
+    {
+      "id": "list-sources-forged-cursor",
+      "token": "agent",
+      "op": "list_sources",
+      "args": {
+        "cursor": "c1_forged"
+      },
+      "expect": "INVALID_INPUT"
+    },
+    {
+      "id": "list-sources-token-scoped-to-other-project",
+      "token": "scoped",
+      "op": "list_sources",
+      "args": {},
+      "expect": "NOT_FOUND"
+    },
+    {
+      "id": "list-sources-revoked-token",
+      "token": "revoked",
+      "op": "list_sources",
+      "args": {},
+      "expect": "UNAUTHENTICATED"
+    },
+    {
+      "id": "list-sources-unknown-token",
+      "token": "bogus",
+      "op": "list_sources",
+      "args": {},
+      "expect": "UNAUTHENTICATED"
+    },
+    {
+      "id": "list-projects-paged",
+      "token": "agent",
+      "op": "list_projects",
+      "args": {
+        "limit": 1
+      },
+      "follow": true,
+      "expect": "ok"
+    },
+    {
+      "id": "start-reconciliation-read-only-token",
+      "token": "reader",
+      "op": "start_reconciliation",
+      "args": {
+        "ruleset": "approved",
+        "idempotency_key": "parity-reader"
+      },
+      "expect": "POLICY_DENIED"
+    },
+    {
+      "id": "start-reconciliation-unapproved-rules",
+      "token": "agent",
+      "op": "start_reconciliation",
+      "args": {
+        "ruleset": "draft",
+        "idempotency_key": "parity-draft"
+      },
+      "expect": "APPROVAL_REQUIRED"
+    },
+    {
+      "id": "start-reconciliation-same-job-everywhere",
+      "token": "agent",
+      "op": "start_reconciliation",
+      "args": {
+        "ruleset": "approved",
+        "idempotency_key": "parity-1"
+      },
+      "expect": "ok"
+    },
+    {
+      "id": "start-reconciliation-revoked-token",
+      "token": "revoked",
+      "op": "start_reconciliation",
+      "args": {
+        "ruleset": "approved",
+        "idempotency_key": "parity-revoked"
+      },
+      "expect": "UNAUTHENTICATED"
+    },
+    {
+      "id": "start-reconciliation-token-scoped-to-other-project",
+      "token": "scoped",
+      "op": "start_reconciliation",
+      "args": {
+        "ruleset": "approved",
+        "idempotency_key": "parity-scoped"
+      },
+      "expect": "NOT_FOUND"
+    },
+    {
+      "id": "get-finding-unknown",
+      "token": "agent",
+      "op": "get_finding",
+      "args": {
+        "id": "fnd_missing"
+      },
+      "expect": "NOT_FOUND"
+    },
+    {
+      "id": "reconciliation-status-unknown",
+      "token": "reader",
+      "op": "reconciliation_status",
+      "args": {
+        "id": "rec_missing"
+      },
+      "expect": "NOT_FOUND"
+    },
+    {
+      "id": "cancel-job-unknown",
+      "token": "agent",
+      "op": "cancel_job",
+      "args": {
+        "id": "job_missing"
+      },
+      "expect": "NOT_FOUND"
+    }
+  ]
+}

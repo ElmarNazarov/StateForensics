@@ -37,6 +37,14 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(200, {"items": [{"id": "f1"}], "next": "c2"})
         if self.path == "/v1/projects/p%2F1/findings?category=CONFIRMED_MISMATCH&cursor=c2":
             return self._send(200, {"items": [{"id": "f2"}]})
+        if self.path == "/v1/projects/p/sources?limit=1":
+            return self._send(200, {"items": [{"id": "src_1"}], "next": "c1_a+b/"})
+        if self.path == "/v1/projects/p/sources?limit=1&cursor=c1_a%2Bb%2F":
+            return self._send(200, {"items": [{"id": "src_2"}]})
+        if self.path == "/v1/projects":
+            return self._send(200, {"items": [{"id": "prj_1"}], "next": "c1_x"})
+        if self.path == "/v1/projects?cursor=c1_x":
+            return self._send(200, {"items": [{"id": "prj_2"}]})
         self._send(404, {"type": "x", "title": "Not Found", "status": 404, "code": "NOT_FOUND", "detail": "not found", "request_id": "req_1"},
                    "application/problem+json")
 
@@ -53,7 +61,7 @@ class Fake(BaseHTTPRequestHandler):
         if self.path == "/v1/tokens":
             return self._send(201, {"token": "sf_new", "id": "tok_3", "expires_at": "2026-12-27T00:00:00Z", "scopes": body.get("scopes"), "sources": body.get("sources")})
         if self.path == "/v1/tokens/tok_1/revoke":
-            return self._send(200, {"id": "tok_1", "revoked_at": "2026-12-20T00:00:00Z", "revoked_by": "alice"})
+            return self._send(200, {"id": "tok_1", "subject": "s", "revoked": True, "revoked_at": "2026-12-20T00:00:00Z", "revoked_by": "alice"})
         if self.path.endswith("/approvals"):
             return self._send(403, {"code": "POLICY_DENIED", "detail": "author cannot approve", "status": 403, "request_id": "req_2"}, "application/problem+json")
         self._send(404, {"code": "NOT_FOUND", "detail": "nope"})
@@ -76,6 +84,15 @@ def test_reconcile_wait_and_paginate(client):
     post = [c for c in Fake.calls if c[0] == "POST"][-1]
     assert post[2] == "k1" and post[3] == {"ruleset_id": "rs_1", "cutoff": ""}
     assert all(c[2] == "Bearer sf_test" for c in Fake.calls if c[0] == "GET")
+
+
+def test_pages_carry_limit_and_opaque_cursor(client):
+    p1 = client.sources_page("p", limit=1)
+    assert [x["id"] for x in p1["items"]] == ["src_1"]
+    p2 = client.sources_page("p", limit=1, cursor=p1["next"])
+    assert [x["id"] for x in p2["items"]] == ["src_2"] and "next" not in p2
+    assert [x["id"] for x in client.projects()] == ["prj_1", "prj_2"]
+    assert client.revoke_token("tok_1")["revoked"] is True
 
 
 def test_problem_json_becomes_api_error(client):

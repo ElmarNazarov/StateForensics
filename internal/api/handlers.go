@@ -46,8 +46,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 201, v, err)
 }
 func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListProjects(r.Context())
-	s.respond(w, r, 200, page[domain.Project]{Items: v}, err)
+	paged(s, w, r, func(x domain.Project) string { return x.ID }, func() ([]domain.Project, error) { return s.Svc.ListProjects(r.Context()) })
 }
 func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.GetProject(r.Context(), pp(r, "project"))
@@ -72,8 +71,7 @@ func (s *Server) setAI(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 200, v, err)
 }
 func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListMembers(r.Context(), pp(r, "project"))
-	s.respond(w, r, 200, page[domain.Membership]{Items: v}, err)
+	paged(s, w, r, func(x domain.Membership) string { return x.Subject }, func() ([]domain.Membership, error) { return s.Svc.ListMembers(r.Context(), pp(r, "project")) })
 }
 
 type memberReq struct {
@@ -93,18 +91,45 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 	err := s.Svc.RemoveMember(r.Context(), pp(r, "project"), pp(r, "subject"))
 	s.respond(w, r, 200, map[string]bool{"removed": err == nil}, err)
 }
+
+const auditPageLimit = 500
+
+// audit pages the hash chain in sequence order. ?after=<seq> is still accepted for callers
+// that page by sequence number; "next" is an opaque cursor like every other list.
 func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
-	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	v, err := s.Svc.Audit(r.Context(), pp(r, "project"), after, 500)
-	next := ""
-	if len(v) == 500 {
-		next = strconv.FormatInt(v[len(v)-1].Seq, 10)
+	p, err := pageParams(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
 	}
-	s.respond(w, r, 200, page[domain.AuditEvent]{Items: v, Next: next}, err)
+	// The audit chain keeps its historical page size; the store caps a read at 1000 rows.
+	p.limit = min(p.limit, auditPageLimit)
+	var after int64
+	if p.after != "" {
+		after, _ = strconv.ParseInt(p.after, 10, 64)
+	} else if v := r.URL.Query().Get("after"); v != "" {
+		if after, err = strconv.ParseInt(v, 10, 64); err != nil || after < 0 {
+			s.fail(w, r, service.Invalid("after must be a non-negative sequence number"))
+			return
+		}
+	}
+	v, err := s.Svc.Audit(r.Context(), pp(r, "project"), after, p.limit+1)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := page[domain.AuditEvent]{Items: v}
+	if out.Items == nil {
+		out.Items = []domain.AuditEvent{}
+	}
+	if len(v) > p.limit {
+		out.Items = v[:p.limit]
+		out.Next = p.next(strconv.FormatInt(out.Items[p.limit-1].Seq, 10))
+	}
+	writeJSON(w, 200, out)
 }
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListJobs(r.Context(), pp(r, "project"))
-	s.respond(w, r, 200, page[domain.Job]{Items: v}, err)
+	paged(s, w, r, func(x domain.Job) string { return x.ID }, func() ([]domain.Job, error) { return s.Svc.ListJobs(r.Context(), pp(r, "project")) })
 }
 
 // ---------------------------------------------------------------- sources
@@ -118,8 +143,7 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 201, v, err)
 }
 func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListSources(r.Context(), pp(r, "project"))
-	s.respond(w, r, 200, page[domain.Source]{Items: v}, err)
+	paged(s, w, r, func(x domain.Source) string { return x.ID }, func() ([]domain.Source, error) { return s.Svc.ListSources(r.Context(), pp(r, "project")) })
 }
 func (s *Server) getSource(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.GetSource(r.Context(), pp(r, "project"), pp(r, "source"))
@@ -169,16 +193,17 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 200, v, err)
 }
 func (s *Server) checkpoints(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListCheckpoints(r.Context(), pp(r, "project"), pp(r, "source"))
-	s.respond(w, r, 200, page[domain.Checkpoint]{Items: v}, err)
+	paged(s, w, r, func(x domain.Checkpoint) string { return x.ID }, func() ([]domain.Checkpoint, error) {
+		return s.Svc.ListCheckpoints(r.Context(), pp(r, "project"), pp(r, "source"))
+	})
 }
 func (s *Server) gaps(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListGaps(r.Context(), pp(r, "project"), pp(r, "source"))
-	s.respond(w, r, 200, page[domain.Gap]{Items: v}, err)
+	paged(s, w, r, func(x domain.Gap) string { return x.ID }, func() ([]domain.Gap, error) { return s.Svc.ListGaps(r.Context(), pp(r, "project"), pp(r, "source")) })
 }
 func (s *Server) quarantine(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListQuarantine(r.Context(), pp(r, "project"), pp(r, "source"))
-	s.respond(w, r, 200, page[domain.QuarantineRecord]{Items: v}, err)
+	paged(s, w, r, func(x domain.QuarantineRecord) string { return x.ID }, func() ([]domain.QuarantineRecord, error) {
+		return s.Svc.ListQuarantine(r.Context(), pp(r, "project"), pp(r, "source"))
+	})
 }
 func (s *Server) quarantineRaw(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.GetQuarantineRaw(r.Context(), pp(r, "project"), pp(r, "source"), pp(r, "record"))
@@ -197,12 +222,14 @@ func (s *Server) sourceProfile(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 200, v, err)
 }
 func (s *Server) schemaVersions(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListSchemaVersions(r.Context(), pp(r, "project"), pp(r, "source"))
-	s.respond(w, r, 200, page[domain.SchemaVersion]{Items: v}, err)
+	paged(s, w, r, func(x domain.SchemaVersion) string { return x.ID }, func() ([]domain.SchemaVersion, error) {
+		return s.Svc.ListSchemaVersions(r.Context(), pp(r, "project"), pp(r, "source"))
+	})
 }
 func (s *Server) listRevisions(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListSourceRevisions(r.Context(), pp(r, "project"), pp(r, "source"))
-	s.respond(w, r, 200, page[domain.SourceRevision]{Items: v}, err)
+	paged(s, w, r, func(x domain.SourceRevision) string { return x.ID }, func() ([]domain.SourceRevision, error) {
+		return s.Svc.ListSourceRevisions(r.Context(), pp(r, "project"), pp(r, "source"))
+	})
 }
 func (s *Server) proposeRevision(w http.ResponseWriter, r *http.Request) {
 	in, ok := body[service.ProposeRevision](s, w, r)
@@ -229,8 +256,9 @@ func (s *Server) setLimits(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 200, v, err)
 }
 func (s *Server) batches(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListBatches(r.Context(), pp(r, "project"), pp(r, "source"))
-	s.respond(w, r, 200, page[domain.IngestBatch]{Items: v}, err)
+	paged(s, w, r, func(x domain.IngestBatch) string { return x.ID }, func() ([]domain.IngestBatch, error) {
+		return s.Svc.ListBatches(r.Context(), pp(r, "project"), pp(r, "source"))
+	})
 }
 
 type noteReq struct {
@@ -294,8 +322,7 @@ func (s *Server) createRuleSet(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 201, v, err)
 }
 func (s *Server) listRuleSets(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListRuleSets(r.Context(), pp(r, "project"))
-	s.respond(w, r, 200, page[domain.RuleSet]{Items: v}, err)
+	paged(s, w, r, func(x domain.RuleSet) string { return x.ID }, func() ([]domain.RuleSet, error) { return s.Svc.ListRuleSets(r.Context(), pp(r, "project")) })
 }
 func (s *Server) getRuleSet(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.GetRuleSet(r.Context(), pp(r, "project"), pp(r, "ruleset"))
@@ -325,8 +352,9 @@ func (s *Server) addCrosswalk(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 201, v, err)
 }
 func (s *Server) listCandidates(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListCandidates(r.Context(), pp(r, "project"), r.URL.Query().Get("decision"))
-	s.respond(w, r, 200, page[domain.MatchCandidate]{Items: v}, err)
+	paged(s, w, r, func(x domain.MatchCandidate) string { return x.ID }, func() ([]domain.MatchCandidate, error) {
+		return s.Svc.ListCandidates(r.Context(), pp(r, "project"), r.URL.Query().Get("decision"))
+	})
 }
 
 type decisionReq struct {
@@ -353,30 +381,46 @@ func (s *Server) startReconciliation(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 202, v, err)
 }
 func (s *Server) listReconciliations(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListReconciliations(r.Context(), pp(r, "project"))
-	s.respond(w, r, 200, page[domain.Reconciliation]{Items: v}, err)
+	paged(s, w, r, func(x domain.Reconciliation) string { return x.ID }, func() ([]domain.Reconciliation, error) {
+		return s.Svc.ListReconciliations(r.Context(), pp(r, "project"))
+	})
 }
 func (s *Server) getReconciliation(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.GetReconciliation(r.Context(), pp(r, "project"), pp(r, "rec"))
 	s.respond(w, r, 200, v, err)
 }
-func findingFilter(r *http.Request) service.FindingFilter {
+func findingFilter(r *http.Request, p pageReq) service.FindingFilter {
 	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
 	return service.FindingFilter{ReconciliationID: q.Get("reconciliation_id"), Category: q.Get("category"), RuleID: q.Get("rule_id"),
 		Status: q.Get("status"), Source: q.Get("source"), Cutoff: q.Get("cutoff"),
-		IncludeSuperseded: q.Get("include_superseded") == "true", After: q.Get("cursor"), Limit: limit}
+		IncludeSuperseded: q.Get("include_superseded") == "true", After: p.after, Limit: p.limit}
 }
-func (s *Server) recFindings(w http.ResponseWriter, r *http.Request) {
-	f := findingFilter(r)
-	f.ReconciliationID = pp(r, "rec")
-	v, next, err := s.Svc.ListFindings(r.Context(), pp(r, "project"), f)
-	s.respond(w, r, 200, page[domain.FindingRecord]{Items: v, Next: next}, err)
+
+// findings pages through the service's own keyset listing (filters are applied while
+// scanning, so a page is filled from matching rows only).
+func (s *Server) findings(w http.ResponseWriter, r *http.Request, rec string) {
+	p, err := pageParams(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	f := findingFilter(r, p)
+	if rec != "" {
+		f.ReconciliationID = rec
+	}
+	v, last, err := s.Svc.ListFindings(r.Context(), pp(r, "project"), f)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := page[domain.FindingRecord]{Items: v}
+	if last != "" {
+		out.Next = p.next(last)
+	}
+	writeJSON(w, 200, out)
 }
-func (s *Server) listFindings(w http.ResponseWriter, r *http.Request) {
-	v, next, err := s.Svc.ListFindings(r.Context(), pp(r, "project"), findingFilter(r))
-	s.respond(w, r, 200, page[domain.FindingRecord]{Items: v, Next: next}, err)
-}
+func (s *Server) recFindings(w http.ResponseWriter, r *http.Request)  { s.findings(w, r, pp(r, "rec")) }
+func (s *Server) listFindings(w http.ResponseWriter, r *http.Request) { s.findings(w, r, "") }
 func (s *Server) coverage(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.Coverage(r.Context(), pp(r, "project"), pp(r, "rec"))
 	s.respond(w, r, 200, v, err)
@@ -454,8 +498,7 @@ func (s *Server) exportFinding(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 201, v, err)
 }
 func (s *Server) listPlans(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListPlans(r.Context(), pp(r, "project"))
-	s.respond(w, r, 200, page[domain.RecoveryPlan]{Items: v}, err)
+	paged(s, w, r, func(x domain.RecoveryPlan) string { return x.ID }, func() ([]domain.RecoveryPlan, error) { return s.Svc.ListPlans(r.Context(), pp(r, "project")) })
 }
 func (s *Server) getPlan(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.GetPlan(r.Context(), pp(r, "project"), pp(r, "plan"))
@@ -479,20 +522,19 @@ func (s *Server) rehearse(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 202, v, err)
 }
 func (s *Server) trials(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListTrials(r.Context(), pp(r, "project"), pp(r, "plan"))
-	s.respond(w, r, 200, page[domain.LabTrial]{Items: v}, err)
+	paged(s, w, r, func(x domain.LabTrial) string { return x.ID }, func() ([]domain.LabTrial, error) {
+		return s.Svc.ListTrials(r.Context(), pp(r, "project"), pp(r, "plan"))
+	})
 }
 func (s *Server) effects(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListTrials(r.Context(), pp(r, "project"), pp(r, "plan"))
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	out := []map[string]any{}
-	for _, t := range v {
-		out = append(out, map[string]any{"trial_id": t.ID, "mode": t.Mode, "profile": t.Profile, "verdict": t.Verdict, "effects": t.Effects})
-	}
-	writeJSON(w, 200, page[map[string]any]{Items: out})
+	paged(s, w, r, func(x map[string]any) string { return x["trial_id"].(string) }, func() ([]map[string]any, error) {
+		v, err := s.Svc.ListTrials(r.Context(), pp(r, "project"), pp(r, "plan"))
+		out := []map[string]any{}
+		for _, t := range v {
+			out = append(out, map[string]any{"trial_id": t.ID, "mode": t.Mode, "profile": t.Profile, "verdict": t.Verdict, "effects": t.Effects})
+		}
+		return out, err
+	})
 }
 func (s *Server) planManifest(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.PlanManifest(r.Context(), pp(r, "project"), pp(r, "plan"))
@@ -515,8 +557,9 @@ func (s *Server) startExperiment(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 202, v, err)
 }
 func (s *Server) listExperiments(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListExperiments(r.Context(), pp(r, "project"), pp(r, "finding"))
-	s.respond(w, r, 200, page[domain.Experiment]{Items: v}, err)
+	paged(s, w, r, func(x domain.Experiment) string { return x.ID }, func() ([]domain.Experiment, error) {
+		return s.Svc.ListExperiments(r.Context(), pp(r, "project"), pp(r, "finding"))
+	})
 }
 func (s *Server) exportPlan(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.ExportBundle(r.Context(), pp(r, "project"), service.ExportRequest{PlanID: pp(r, "plan")})
@@ -575,8 +618,7 @@ func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 201, v, err)
 }
 func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListSchedules(r.Context(), pp(r, "project"))
-	s.respond(w, r, 200, page[domain.Schedule]{Items: v}, err)
+	paged(s, w, r, func(x domain.Schedule) string { return x.ID }, func() ([]domain.Schedule, error) { return s.Svc.ListSchedules(r.Context(), pp(r, "project")) })
 }
 func (s *Server) approveSchedule(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.ApproveSchedule(r.Context(), pp(r, "project"), pp(r, "schedule"))
@@ -670,8 +712,7 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listPlugins(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListPlugins(r.Context())
-	s.respond(w, r, 200, page[domain.PluginManifest]{Items: v}, err)
+	paged(s, w, r, func(x domain.PluginManifest) string { return x.Name + "@" + x.Version }, func() ([]domain.PluginManifest, error) { return s.Svc.ListPlugins(r.Context()) })
 }
 func (s *Server) registerPlugin(w http.ResponseWriter, r *http.Request) {
 	in, ok := body[domain.PluginManifest](s, w, r)
@@ -713,8 +754,9 @@ func (s *Server) doctor(w http.ResponseWriter, r *http.Request) {
 // connectorHealth and workerPools: a project operator (ops.read) passes ?project=<id>; the
 // deployment-wide view (no project) needs a global administrator. The service authorizes.
 func (s *Server) connectorHealth(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ConnectorHealth(r.Context(), r.URL.Query().Get("project"))
-	s.respond(w, r, 200, page[map[string]any]{Items: v}, err)
+	paged(s, w, r, func(x map[string]any) string { return fmt.Sprint(x["project"]) + "/" + fmt.Sprint(x["id"]) }, func() ([]map[string]any, error) {
+		return s.Svc.ConnectorHealth(r.Context(), r.URL.Query().Get("project"))
+	})
 }
 func (s *Server) workerPools(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.WorkerPools(r.Context(), r.URL.Query().Get("project"))

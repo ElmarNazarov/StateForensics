@@ -54,7 +54,7 @@ ROUTES = [
     ("get", "/v1/projects/{project}/members", "projects", "List members and roles", None, 200, "Page", ""),
     ("post", "/v1/projects/{project}/members", "projects", "Add a member with a role", "Member", 201, "Member", ""),
     ("delete", "/v1/projects/{project}/members/{subject}", "projects", "Remove a member", None, 200, "Object", ""),
-    ("get", "/v1/projects/{project}/audit", "projects", "Hash-chained audit trail (paged by ?after=seq)", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/audit", "projects", "Hash-chained audit trail in sequence order (at most 500 per page; ?after=seq is still accepted)", None, 200, "Page", ""),
     ("get", "/v1/projects/{project}/jobs", "jobs", "Jobs of the project", None, 200, "Page", ""),
     ("post", "/v1/projects/{project}/sources", "sources", "Register a source from SourceSpec v1 (read-only scopes only)", "SourceSpec", 201, "Source", ""),
     ("get", "/v1/projects/{project}/sources", "sources", "List sources", None, 200, "Page", ""),
@@ -138,7 +138,8 @@ SCHEMAS = {
         "detail": {"type": "string"}, "request_id": {"type": "string"},
         "correlation_ref": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "W3C trace id of the request (also in X-Correlation-Ref, logs and the jobs it submitted)"},
         "fields": {"type": "object", "additionalProperties": {"type": "string"}}}},
-    "Page": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": OBJ}, "next": {"type": "string"}}},
+    "Page": {"type": "object", "required": ["items"], "description": "One page of a list resource, ordered by the resource's stable id. Pass next back unchanged as ?cursor= for the following page; it is absent on the last page.",
+             "properties": {"items": {"type": "array", "items": OBJ}, "next": {"type": "string", "description": "Opaque cursor bound to this list and its filters; absent on the last page"}}},
     "Principal": {"type": "object", "properties": {"subject": {"type": "string"}, "kind": {"type": "string"}, "admin": {"type": "boolean"}, "scopes": {"type": "array", "items": {"type": "string"}},
         "projects": {"type": "array", "items": {"type": "string"}}, "sources": {"type": "array", "items": {"type": "string"}}, "token_id": {"type": "string"},
         "expires_at": {"type": "string", "format": "date-time"}, "via": {"type": "string", "enum": ["token", "oidc", "session"]}}},
@@ -152,9 +153,10 @@ SCHEMAS = {
     "APIToken": {"type": "object", "required": ["id", "subject", "expires_at"], "properties": {"id": {"type": "string"}, "subject": {"type": "string"},
         "scopes": {"type": ["array", "null"], "items": {"type": "string"}}, "projects": {"type": ["array", "null"], "items": {"type": "string"}},
         "sources": {"type": ["array", "null"], "items": {"type": "string"}}, "kind": {"type": "string", "enum": ["", "session"]}, "parent_id": {"type": "string"},
-        "issued_with": {"type": "string"}, "origin": {"type": "string"}, "expires_at": {"type": "string", "format": "date-time"},
+        "issued_with": {"type": "string"}, "origin": {"type": "string"}, "revoked": {"type": "boolean"}, "expires_at": {"type": "string", "format": "date-time"},
         "created_at": {"type": "string", "format": "date-time"}, "revoked_at": {"type": "string", "format": "date-time"}, "revoked_by": {"type": "string"}}},
-    "TokenPage": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/APIToken"}}}},
+    "TokenPage": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/APIToken"}},
+        "next": {"type": "string", "description": "Opaque cursor bound to this list and its filters; absent on the last page"}}},
     "SessionRequest": {"type": "object", "properties": {"projects": {"type": "array", "items": {"type": "string"}, "description": "narrow the session to some of the caller's projects"}}},
     "Session": {"type": "object", "required": ["id", "subject", "expires_at", "csrf_token"], "properties": {"id": {"type": "string"}, "subject": {"type": "string"},
         "projects": {"type": "array", "items": {"type": "string"}}, "origin": {"type": "string"}, "expires_at": {"type": "string", "format": "date-time"},
@@ -246,6 +248,15 @@ SCHEMAS = {
 }
 
 
+# Cursor pagination of every list resource (internal/api/pagination.go).
+PAGE_PARAMS = [
+    {"name": "limit", "in": "query", "required": False, "schema": {"type": "integer", "minimum": 1, "default": 1000},
+     "description": "Page size; values above 1000 are capped"},
+    {"name": "cursor", "in": "query", "required": False, "schema": {"type": "string", "maxLength": 2048},
+     "description": "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"},
+]
+
+
 def ref(name: str) -> dict:
     return {"$ref": f"#/components/schemas/{name}"}
 
@@ -262,6 +273,11 @@ def build() -> dict:
         if "J" in flags:
             params.append({"name": "Idempotency-Key", "in": "header", "required": False, "schema": {"type": "string", "maxLength": 200},
                            "description": "Same key + same input returns the same job; same key + different input is 409 CONFLICT"})
+        if method == "get" and resp in ("Page", "TokenPage"):
+            params += PAGE_PARAMS
+            if path.endswith("/audit"):
+                params.append({"name": "after", "in": "query", "required": False, "schema": {"type": "integer", "minimum": 0},
+                               "description": "Legacy: return events after this sequence number (ignored when cursor is given)"})
         if "S" in flags:
             params.append({"name": "Last-Event-ID", "in": "header", "required": False, "schema": {"type": "string"}})
         if "C" in flags:
