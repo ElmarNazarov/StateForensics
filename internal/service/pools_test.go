@@ -145,7 +145,8 @@ func TestPoolRunningQuota(t *testing.T) {
 	l1, _ := s.Jobs.Submit(alice(), "prj-a", "t-lab", map[string]int{"n": 1}, "")
 	l2, _ := s.Jobs.Submit(alice(), "prj-b", "t-lab", map[string]int{"n": 2}, "")
 	c1, _ := s.Jobs.Submit(alice(), "prj-b", "t-core", map[string]int{"n": 3}, "")
-	go s.Jobs.execute(context.Background(), l1.ID, "lab-1")
+	done := make(chan struct{})
+	go func() { defer close(done); s.Jobs.execute(context.Background(), l1.ID, "lab-1") }()
 	<-started
 	if s.Jobs.execute(context.Background(), l2.ID, "lab-2") {
 		t.Fatal("second lab job ran past the lab pool quota")
@@ -154,6 +155,7 @@ func TestPoolRunningQuota(t *testing.T) {
 		t.Fatal("the core pool must not be limited by the lab quota")
 	}
 	close(release)
+	<-done // the first job finishes writing before the test directory is removed
 }
 
 // A crashed worker's quota slot is a lease: it frees itself after the lease TTL.
