@@ -35,7 +35,7 @@ func TestExportTokenizesIdentifiersAndReplaysFromParquet(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"events.parquet", "views.parquet", "events.jsonl", "views.jsonl", "finding.json", "graph.json"} {
+	for _, want := range []string{"events.parquet", "views.parquet", "events.jsonl", "views.jsonl", "finding.json", "graph.json", "divergence.json"} {
 		if _, ok := files[want]; !ok {
 			t.Errorf("bundle lacks %s", want)
 		}
@@ -110,6 +110,14 @@ func TestFindingExportOfSourceGapFindingNeedsFindingApproval(t *testing.T) {
 	if !rep.Valid || !rep.Trusted || !rep.FindingReproduced || rep.ReproducedCategory != "SOURCE_GAP" {
 		t.Fatalf("replay of a SOURCE_GAP bundle: %+v", rep)
 	}
+	// A policy change makes the approval stale, as for plan approvals: a new one is needed.
+	no, yes := false, true
+	m(w.svc.SetPolicy(w.alice, w.project, service.PolicyUpdate{ExpectedVersion: 0, AllowSelfApproval: &no, ExportAllowed: &yes}))
+	if _, err := w.svc.ExportBundle(w.alice, w.project, service.ExportRequest{FindingID: f.ID}); code(err) != service.CodeApprovalRequired {
+		t.Fatalf("export on an approval made under an earlier policy: %v", err)
+	}
+	m(w.svc.ApproveFindingExport(bob, w.project, f.ID, service.ApprovalRequest{Decision: "approve"}))
+	m(w.svc.ExportBundle(w.alice, w.project, service.ExportRequest{FindingID: f.ID}))
 	if err := w.svc.AddMember(w.alice, w.project, "carol", domain.RoleReviewer); err != nil {
 		t.Fatal(err)
 	}

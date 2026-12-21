@@ -37,7 +37,8 @@ curl -X POST .../v1/projects/<p>/findings/<finding-id>/approvals -d '{"decision"
 
 It expires like plan approvals and is bound to the finding's revision and signature, so a
 new revision needs a new approval. The reviewer who approved cannot export on that approval
-alone (unless the deployment runs in local self-approval mode). A `lab_rehearsal` approval
+alone (unless both the project policy and the deployment allow self-approval), and an
+approval made under an earlier project policy is stale. A `lab_rehearsal` approval
 is never export authority. The web UI offers `Approve export` and `Export bundle` for the
 exportable categories; the MCP tool `export_forensic_case` states the same rules.
 
