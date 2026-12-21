@@ -2,11 +2,12 @@
 
 `export` writes a **Forensic Case Bundle**. It is a zip with a manifest, the sanitized
 canonical evidence (`events.jsonl`, `views.jsonl`), the finding, the evidence graph,
-timeline, hypotheses and impact, the replay inputs (`replay.json`: rules, cutoff,
-completeness, and the pipeline's other reconcile inputs `unknown_at_cutoff`, `unresolved`
-and `orphaned`) and coverage. A plan export adds the plan, its lab trials, its verifications
-and `LIMITATIONS.md`. It is signed with the deployment's Ed25519 key, and every member is
-listed by SHA-256 digest. Bundles are kept for 30 days.
+timeline, hypotheses, the divergence point (`divergence.json`) and impact, the replay inputs
+(`replay.json`: rules, cutoff, completeness, the pipeline's other reconcile inputs
+`unknown_at_cutoff`, `unresolved` and `orphaned`, and the graph's identity provenance,
+crosswalk revision and truncation marker) and coverage. A plan export adds the plan, its lab
+trials, its verifications and `LIMITATIONS.md`. It is signed with the deployment's Ed25519
+key, and every member is listed by SHA-256 digest. Bundles are kept for 30 days.
 
 ## Who may export what
 
@@ -60,8 +61,12 @@ Replay runs fully offline: no server, no network, no model. It reports:
 - `signer` and `trusted`: whether the signer is a key you trust;
 - `finding_reproduced` and `reproduced_category`: the engine re-derives the same finding
   from the bundled evidence and rules, with the same `unknown_at_cutoff`, `unresolved` and
-  `orphaned` inputs as the original run;
-- `graph_digest_match`: the evidence graph is byte-identical.
+  `orphaned` inputs as the original run (bundles from earlier builds lack them and replay
+  without them);
+- `graph_digest_match`: the evidence graph is byte-identical. The graph's per-source
+  coverage is not part of the digest. A bundle exported before edges carried a direction
+  and event nodes carried positions and entity versions replays with
+  `graph_digest_match: false` on a current engine, even with unchanged inputs.
 
 Who decides trust differs by surface:
 

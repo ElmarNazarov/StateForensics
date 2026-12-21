@@ -65,14 +65,27 @@ stateforensics explain <finding-id>
 
 You get three things:
 
-- the evidence graph, whose edges keep identity, explicit causation, partition order and
-  mere "happened before" apart;
-- a timeline that is a partial order, not a wall-clock sort;
+- the evidence graph, whose edges keep identity, explicit causation (including a
+  correlation ref that names the producing event, and an outbox row written in the same
+  transaction), partition order and mere "happened before" apart. A shared correlation or
+  trace id groups events but never counts as causation. Every edge states its direction,
+  ordering edges state whether the clocks agree, and identity edges state crosswalk validity;
+- a timeline that is a partial order, not a wall-clock sort, with conflict flags on entries
+  whose ordering is in doubt and per-source coverage (how far each source is known to be
+  complete);
 - ranked hypotheses, each with an evidence class (`OBSERVED_FACT`, `EXPERIMENT_SUPPORTED`,
-  `MECHANISM_SUPPORTED`, `CORRELATED` or `UNKNOWN`), supporting references, missing
-  evidence and what to check next. A lab rehearsal is listed as recovery evidence and does
-  not raise a hypothesis to `EXPERIMENT_SUPPORTED`; no hypothesis reaches that class in
-  this build.
+  `MECHANISM_SUPPORTED`, `CORRELATED` or `UNKNOWN`), supporting and conflicting references,
+  missing evidence and what to check next. A lab rehearsal is listed as recovery evidence and
+  does not raise a hypothesis to `EXPERIMENT_SUPPORTED`; no hypothesis reaches that class in
+  this build;
+- impact: the findings of the same rule, and the entities linked to this one through the
+  graph (same failed upstream event, transaction or gap) with their finding status. No total
+  is stated while any of them is undetermined.
+
+The API (`GET /v1/projects/{project}/findings/{finding}/hypotheses`) also returns the
+divergence point: the earliest missing event, gap, failure or duplicate effect inside the
+comparable window, and whether it is strongly ordered before the other candidates. The CLI
+summary does not print it yet.
 
 When the evidence does not support a cause, it says so.
 

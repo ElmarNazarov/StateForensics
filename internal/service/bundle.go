@@ -232,6 +232,13 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	for k, v := range c.CaseInputs {
 		replay[k] = v
 	}
+	// Evidence-graph inputs besides events/gaps/parents, so replay rebuilds the same graph.
+	gin := c.graphInput()
+	for _, k := range []string{"identity", "crosswalk_revision", "input_truncated"} {
+		if v, ok := gin[k]; ok {
+			replay[k] = v
+		}
+	}
 	files := []map[string]string{
 		{"path": "finding.json", "content": string(c.Finding.Finding), "classification": "sanitized"},
 		{"path": "events.jsonl", "content": jsonl(events), "classification": "sanitized"},
@@ -240,6 +247,7 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 		{"path": "timeline.json", "content": string(inv.Timeline), "classification": "sanitized"},
 		{"path": "hypotheses.json", "content": string(inv.Hypotheses), "classification": "sanitized"},
 		{"path": "impact.json", "content": string(inv.Impact), "classification": "sanitized"},
+		{"path": "divergence.json", "content": nullJSON(inv.Divergence), "classification": "sanitized"},
 		{"path": "replay.json", "content": mustJSON(replay), "classification": "sanitized"},
 		{"path": "coverage.json", "content": mustJSON(map[string]any{"completeness": c.Completeness, "summary": c.Rec.Summary, "reconciliation": c.Rec.ID, "rule_hash": c.Rec.RuleHash, "crosswalk_revision": c.Rec.CrosswalkRevision}), "classification": "sanitized"},
 	}
@@ -644,6 +652,14 @@ func containsToken(s, v string) bool {
 	}
 }
 
+// nullJSON is the JSON text of an optional raw value ("null" when absent).
+func nullJSON(v json.RawMessage) string {
+	if len(v) == 0 {
+		return "null"
+	}
+	return string(v)
+}
+
 func mustJSON(v any) string {
 	b, _ := json.MarshalIndent(v, "", "  ")
 	return string(b)
@@ -729,6 +745,10 @@ func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string,
 		UnknownAtCutoff json.RawMessage `json:"unknown_at_cutoff"`
 		Unresolved      json.RawMessage `json:"unresolved"`
 		Orphaned        json.RawMessage `json:"orphaned"`
+		// Evidence-graph inputs (bundles from earlier builds have none).
+		Identity          json.RawMessage `json:"identity"`
+		CrosswalkRevision json.RawMessage `json:"crosswalk_revision"`
+		InputTruncated    bool            `json:"input_truncated"`
 	}
 	if err := json.Unmarshal([]byte(v.Files["replay.json"]), &rp); err != nil {
 		return res, Invalid("replay.json missing or invalid")
@@ -755,7 +775,17 @@ func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string,
 		} `json:"graph"`
 	}
 	events := parseJSONL(v.Files["events.jsonl"])
-	if err := call(ctx, "graph", map[string]any{"events": events, "findings": []json.RawMessage{json.RawMessage(v.Files["finding.json"])}, "gaps": rp.Gaps, "parents": rp.Parents, "focus": []string{rp.LogicalID}}, &g); err != nil {
+	gin := map[string]any{"events": events, "findings": []json.RawMessage{json.RawMessage(v.Files["finding.json"])}, "gaps": rp.Gaps, "parents": rp.Parents, "focus": []string{rp.LogicalID},
+		"input_truncated": rp.InputTruncated}
+	for k, raw := range map[string]json.RawMessage{"identity": rp.Identity, "crosswalk_revision": rp.CrosswalkRevision, "completeness": rp.Completeness} {
+		if len(raw) > 0 && string(raw) != "null" {
+			gin[k] = raw
+		}
+	}
+	if rp.Cutoff != "" {
+		gin["cutoff"] = rp.Cutoff
+	}
+	if err := call(ctx, "graph", gin, &g); err != nil {
 		return res, err
 	}
 	var og struct {
