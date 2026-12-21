@@ -243,6 +243,13 @@ snapshot) also records which keys the source contained. Keys missing from it are
 that source from that snapshot's ingest time on. At an earlier cutoff such a row was
 deleted at an unknown time, and results that depend on it are `SOURCE_GAP`.
 
+A complete snapshot shows its source as of the time it was taken (the start of the run that
+read it), not as of a later cutoff. At a cutoff after that time the source is comparable only
+up to min(cutoff, snapshot time): it is passed to the engine as a watermark at the snapshot
+time, so a difference that rests on changes observed elsewhere after the snapshot is
+`PENDING_WINDOW`, not `CONFIRMED_MISMATCH`. Read the source again to compare at a later
+cutoff. At a cutoff at or before the snapshot time the source stays complete.
+
 ## SQL snapshots
 
 Every pull opens a new `READ ONLY` transaction and reads the approved tables from the start.
@@ -265,8 +272,8 @@ set's sources, superseded events included. Above the project's event budget
 (`SF_MAX_EVENTS`, default 5,000,000, which a project admin may lower with
 `PUT /v1/projects/{p}/limits`) it fails with `RESOURCE_LIMIT` and names the sources by event
 count. Read large tables less often, or lower `sanitized_days`. The checkpoint key
-is `snapshot`. Between reads, a SQL source counts as complete as of its last successful
-read; a failed read makes it `unknown`.
+is `snapshot`. Between reads, a SQL source counts as complete up to the time of its last
+successful read (see above); a failed read makes it `unknown`.
 
 ## OData (including 1C) limitations
 
