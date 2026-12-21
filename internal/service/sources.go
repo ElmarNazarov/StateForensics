@@ -167,7 +167,7 @@ func (s *Service) ListSources(ctx context.Context, project string) ([]domain.Sou
 		return nil, err
 	}
 	out := []domain.Source{}
-	_, err := s.Store.List(ctx, storage.KSource, project, storage.ListQuery{Limit: 1000}, &out)
+	err := listAll(ctx, s.Store, storage.KSource, project, nil, &out)
 	return out, err
 }
 

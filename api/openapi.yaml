@@ -162,6 +162,55 @@ paths:
             "application/problem+json":
               schema:
                 $ref: "#/components/schemas/Problem"
+  "/v1/tokens/{token}/revoke":
+    post:
+      tags:
+        - "auth"
+      summary: "Revoke a token by id (global admin: any token; others: only their own; refused on every surface from the next request)"
+      operationId: "post_v1_tokens_token_revoke"
+      parameters:
+        - name: "token"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/TokenRevoked"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
   "/v1/jobs/{job}":
     get:
       tags:
@@ -369,6 +418,22 @@ paths:
         - "plugins"
       summary: "List registered plugin manifests"
       operationId: "get_v1_plugins"
+      parameters:
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -515,6 +580,22 @@ paths:
         - "ops"
       summary: "Source state, completeness and last error across projects"
       operationId: "get_v1_ops_connector_health"
+      parameters:
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -827,6 +908,22 @@ paths:
         - "projects"
       summary: "Projects the caller is a member of"
       operationId: "get_v1_projects"
+      parameters:
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -1131,6 +1228,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -1280,7 +1392,7 @@ paths:
     get:
       tags:
         - "projects"
-      summary: "Hash-chained audit trail (paged by ?after=seq)"
+      summary: "Hash-chained audit trail in sequence order (at most 500 per page; ?after=seq is still accepted)"
       operationId: "get_v1_projects_project_audit"
       parameters:
         - name: "project"
@@ -1288,6 +1400,28 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
+        - name: "after"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 0
+          description: "Legacy: return events after this sequence number (ignored when cursor is given)"
       responses:
         "200":
           description: "OK"
@@ -1337,6 +1471,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -1440,6 +1589,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -1836,6 +2000,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -1950,6 +2129,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -2004,6 +2198,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -2457,6 +2666,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -2506,6 +2730,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -2789,6 +3028,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -3049,6 +3303,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -3219,6 +3488,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -3327,6 +3611,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -3543,6 +3842,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -4036,6 +4350,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -4271,6 +4600,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -4325,6 +4669,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -4698,6 +5057,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -4965,6 +5339,7 @@ components:
       type: "object"
       required:
         - "items"
+      description: "One page of a list resource, ordered by the resource's stable id. Pass next back unchanged as ?cursor= for the following page; it is absent on the last page."
       properties:
         items:
           type: "array"
@@ -4973,6 +5348,16 @@ components:
             additionalProperties: true
         next:
           type: "string"
+          description: "Opaque cursor bound to this list and its filters; absent on the last page"
+    TokenRevoked:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        subject:
+          type: "string"
+        revoked:
+          type: "boolean"
     Principal:
       type: "object"
       properties:
