@@ -327,6 +327,10 @@ func (s *Service) streamEventsKnown(ctx context.Context, project string, srcs []
 	if err := w.Flush(); err != nil {
 		return in, err
 	}
+	// The engine reads this file next: a failed close may mean lost buffered writes.
+	if err := f.Close(); err != nil {
+		return in, err
+	}
 	in.Digest = "sha256:" + hex.EncodeToString(h.Sum(nil))
 	return in, nil
 }
