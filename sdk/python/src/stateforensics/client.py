@@ -228,7 +228,7 @@ class Client:
                                           self._experiment_body(hypothesis, fault, profile), h))
 
     def experiments(self, project: str, finding: str) -> list[dict[str, Any]]:
-        return self.request("GET", self._p(project, "findings", finding, "experiments"))["items"]
+        return list(self.paginate(self._p(project, "findings", finding, "experiments")))
 
     # -- bundles -----------------------------------------------------------------------
     def export(self, project: str, plan: str = "", finding: str = "") -> dict[str, Any]:
