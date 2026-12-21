@@ -34,14 +34,16 @@ linters:
         - -ST1021
         - -ST1022
         - -QF1001 # De Morgan rewrites: the allowlist expressions read better as written
+        - -ST1005 # error strings may start with a product name (Vault, OData)
   exclusions:
     generated: lax
     presets:
       - std-error-handling
     rules:
-      # Test helpers close fixtures and write to httptest recorders without checking.
+      # Test helpers close fixtures and write to httptest recorders without checking, and
+      # read and close response bodies inside shared request helpers.
       - path: _test\.go
-        linters: [errcheck]
+        linters: [errcheck, bodyclose]
 
 formatters:
   enable:
