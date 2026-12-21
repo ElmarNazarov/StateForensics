@@ -34,6 +34,13 @@ Results committed on 2026-12-19 in the pinned `golang:1.27` container (linux/amd
   LAB_VERIFIED, 0 live side effects.
 * public (80): same gates, baseline produced 15 false confirmed mismatches.
 
+## Other measured artifacts
+
+* `coverage-<date>.json` (SF-NFR-19): test coverage per unit and for the critical engine set,
+  from `just coverage-record`. Floors in `scripts/coverage/floors.json` stop regressions in CI.
+* `clean-install-<date>.json` (SF-NFR-22): a clean install from a fresh clone following the
+  README, with each step's exit code, the defects it found and its limitations.
+
 ## Honest limitations
 
 * The public split was used during development; the first run on it found two real
