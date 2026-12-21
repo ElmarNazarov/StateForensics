@@ -510,3 +510,50 @@ func TestJobResultsNeedEvidenceRead(t *testing.T) {
 		t.Fatalf("foreign job: %v", err)
 	}
 }
+
+// SF-T-01: listing a project's jobs applies the same read rules as GetJob: results of
+// non-ingest jobs need evidence.read, and a source-restricted principal sees only the ingest
+// jobs of its own sources (never another source's ingest or any reconciliation).
+func TestListJobsAppliesJobReadRules(t *testing.T) {
+	svc, _ := newLiteSvc(t)
+	alice, ops := as("alice"), as("ops")
+	a := m(svc.CreateProject(alice, service.CreateProject{Name: "A"}))
+	_ = svc.AddMember(alice, a.ID, "ops", domain.RoleOperator)
+	_ = svc.AddMember(alice, a.ID, "svc:erp-connector", domain.RoleService)
+	erp := m(svc.CreateSource(alice, a.ID, erpSpec()))
+	wms := m(svc.CreateSource(alice, a.ID, wmsSpec()))
+	ctx := context.Background()
+	jobs := []domain.Job{
+		{ID: "job_rec", ProjectID: a.ID, Kind: "reconcile", State: domain.JobSucceeded, Result: json.RawMessage(`{"by_category":{"CONFIRMED_MISMATCH":1}}`)},
+		{ID: "job_erp", ProjectID: a.ID, Kind: "ingest", State: domain.JobSucceeded, Input: json.RawMessage(`{"source_id":"` + erp.ID + `"}`), Result: json.RawMessage(`{"events":2}`)},
+		{ID: "job_wms", ProjectID: a.ID, Kind: "ingest", State: domain.JobSucceeded, Input: json.RawMessage(`{"source_id":"` + wms.ID + `"}`), Result: json.RawMessage(`{"events":3}`)},
+	}
+	for _, j := range jobs {
+		if err := svc.Store.Put(ctx, storage.KJob, storage.GlobalProject, j.ID, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	byID := func(ls []domain.Job) map[string]domain.Job {
+		out := map[string]domain.Job{}
+		for _, j := range ls {
+			out[j.ID] = j
+		}
+		return out
+	}
+	own := byID(m(svc.ListJobs(alice, a.ID)))
+	if len(own) != 3 || len(own["job_rec"].Result) == 0 {
+		t.Fatalf("owner list: %+v", own)
+	}
+	op := byID(m(svc.ListJobs(ops, a.ID)))
+	if len(op) != 3 || len(op["job_rec"].Result) != 0 || len(op["job_erp"].Result) == 0 {
+		t.Fatalf("operator list must withhold the reconciliation result only: %+v", op)
+	}
+	conn := asTok(auth.Principal{Subject: "svc:erp-connector", Kind: "service", Scopes: []string{"read", "ingest"}, Projects: []string{a.ID}, Sources: []string{erp.ID}, Via: auth.ViaToken})
+	cl := byID(m(svc.ListJobs(conn, a.ID)))
+	if len(cl) != 1 || len(cl["job_erp"].Result) == 0 {
+		t.Fatalf("source-restricted principal must list only its own ingest jobs: %+v", cl)
+	}
+	if _, err := svc.ListJobs(as("mallory"), a.ID); code(err) != service.CodeNotFound {
+		t.Fatalf("foreign project jobs: %v", err)
+	}
+}
