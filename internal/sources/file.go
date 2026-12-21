@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
+	"golang.org/x/text/encoding/charmap"
 
 	"github.com/stateforensics/stateforensics/internal/domain"
 )
@@ -24,6 +25,7 @@ type row struct {
 	fields map[string]*string
 	reject string
 	raw    []byte
+	item   string // table/sheet the row came from (entity type routing)
 }
 
 type fileConnector struct {
@@ -34,6 +36,36 @@ type fileConnector struct {
 	digest string
 	cols   []string
 	warn   []string
+	enc    string
+}
+
+// errRowLimit is the uniform row-limit refusal of every file format and SQL snapshots.
+func errRowLimit(n int) error { return fmt.Errorf("row limit %d exceeded", n) }
+
+// push appends a parsed or rejected row, refusing the file once it has more rows than
+// limits.maxRows (every format counts rows the same way, rejected rows included).
+func (c *fileConnector) push(r row) error {
+	if m := c.spec.Limits.MaxRows; m > 0 && len(c.rows) >= m {
+		return errRowLimit(m)
+	}
+	c.rows = append(c.rows, r)
+	return nil
+}
+
+// decodeText converts a file in its declared encoding to UTF-8 (SF-FR-03). UTF-8 input is
+// returned unchanged, so invalid sequences stay visible to the row checks.
+func decodeText(b []byte, enc string) ([]byte, string, error) {
+	switch strings.ToLower(enc) {
+	case "", "utf-8", "utf8":
+		return b, "utf-8", nil
+	case "windows-1251", "cp1251":
+		out, err := charmap.Windows1251.NewDecoder().Bytes(b)
+		return out, "windows-1251", err
+	case "latin1", "iso-8859-1":
+		out, err := charmap.ISO8859_1.NewDecoder().Bytes(b)
+		return out, "latin1", err
+	}
+	return nil, "", fmt.Errorf("unsupported encoding %q (utf-8, windows-1251, latin1)", enc)
 }
 
 func newFileConnector(spec domain.SourceSpec, env Env, format string) (*fileConnector, error) {
@@ -55,7 +87,11 @@ func newFileConnector(spec domain.SourceSpec, env Env, format string) (*fileConn
 	c := &fileConnector{spec: spec, env: env, format: format, digest: digest(b)}
 	switch format {
 	case "csv":
-		err = c.parseCSV(b)
+		var text []byte
+		if text, c.enc, err = decodeText(b, spec.Format.Encoding); err != nil {
+			return nil, err
+		}
+		err = c.parseCSV(text)
 	case "json":
 		err = c.parseJSON(b)
 	case "xlsx":
@@ -70,7 +106,7 @@ func (c *fileConnector) partition() string { return "file:" + c.digest[7:19] }
 
 func (c *fileConnector) Discover(context.Context) (Discovery, error) {
 	return Discovery{
-		Capabilities: SupportedAdapters[c.spec.Adapter], Fields: c.cols, EntityTypes: []string{entityTypeOf(c.spec)},
+		Capabilities: SupportedAdapters[c.spec.Adapter], Fields: c.cols, EntityTypes: EntityTypes(c.spec),
 		Partitions: []string{c.partition()}, Sample: len(c.rows), PIIPreview: piiPreview(c.spec, c.cols), Warnings: c.warn,
 		ReadScopes: []string{"file:" + c.spec.Location},
 	}, nil
@@ -97,15 +133,18 @@ func (c *fileConnector) ReadPage(_ context.Context, cursor map[string]string, li
 	}
 	pg := Page{Next: map[string]string{c.partition(): strconv.Itoa(end)}, Done: end >= len(c.rows), Completeness: completeness, Method: "file-import", Fresh: start == 0,
 		Boundary: map[string]string{"input_digest": c.digest, "rows": strconv.Itoa(len(c.rows))}}
+	if c.enc != "" {
+		pg.Boundary["encoding"] = c.enc
+	}
 	now := c.env.Now()
 	for i := start; i < end; i++ {
 		r := c.rows[i]
 		off := strconv.Itoa(i + 1)
 		if r.reject != "" {
-			pg.Rejects = append(pg.Rejects, Reject{Index: i, Reason: r.reject, RawDigest: digest(r.raw), Partition: c.partition(), Offset: off})
+			pg.Rejects = append(pg.Rejects, Reject{Index: i, Reason: r.reject, RawDigest: digest(r.raw), Partition: c.partition(), Offset: off, Raw: r.raw})
 			continue
 		}
-		rec := buildRecord(c.spec, c.partition(), off, r.fields, now)
+		rec := buildRecordFor(c.spec, r.item, c.partition(), off, r.fields, now)
 		if rec.EventID == nil {
 			rec.EventID = sp(c.partition() + ":row:" + off)
 		}
@@ -150,11 +189,15 @@ func (c *fileConnector) parseCSV(b []byte) error {
 			if !errors.As(err, &pe) {
 				return err
 			}
-			c.rows = append(c.rows, row{reject: "malformed_csv_row", raw: []byte(err.Error())})
+			if err := c.push(row{reject: "malformed_csv_row", raw: []byte(err.Error())}); err != nil {
+				return err
+			}
 			continue
 		}
 		if len(rec) != len(header) {
-			c.rows = append(c.rows, row{reject: "column_count_mismatch", raw: raw})
+			if err := c.push(row{reject: "column_count_mismatch", raw: raw}); err != nil {
+				return err
+			}
 			continue
 		}
 		bad := false
@@ -168,13 +211,14 @@ func (c *fileConnector) parseCSV(b []byte) error {
 			f[header[i]] = &s
 		}
 		if bad {
-			c.rows = append(c.rows, row{reject: "invalid_utf8", raw: raw})
+			if err := c.push(row{reject: "invalid_utf8", raw: raw}); err != nil {
+				return err
+			}
 			continue
 		}
-		if c.spec.Limits.MaxRows > 0 && len(c.rows) >= c.spec.Limits.MaxRows {
-			return fmt.Errorf("row limit %d exceeded", c.spec.Limits.MaxRows)
+		if err := c.push(row{fields: f, raw: raw}); err != nil {
+			return err
 		}
-		c.rows = append(c.rows, row{fields: f, raw: raw})
 	}
 	return nil
 }
@@ -211,29 +255,26 @@ func flatten(prefix string, v any, out map[string]*string) {
 func (c *fileConnector) parseJSON(b []byte) error {
 	trim := bytes.TrimSpace(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")))
 	colset := map[string]bool{}
-	add := func(raw []byte) {
+	add := func(raw []byte) error {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
 		var v any
 		if err := dec.Decode(&v); err != nil {
-			c.rows = append(c.rows, row{reject: "malformed_json", raw: raw})
-			return
+			return c.push(row{reject: "malformed_json", raw: raw})
 		}
 		obj, ok := v.(map[string]any)
 		if !ok {
-			c.rows = append(c.rows, row{reject: "not_an_object", raw: raw})
-			return
+			return c.push(row{reject: "not_an_object", raw: raw})
 		}
 		f := map[string]*string{}
 		flatten("", obj, f)
 		if len(f) > maxColumns(c.spec) {
-			c.rows = append(c.rows, row{reject: "too_many_fields", raw: raw})
-			return
+			return c.push(row{reject: "too_many_fields", raw: raw})
 		}
 		for k := range f {
 			colset[k] = true
 		}
-		c.rows = append(c.rows, row{fields: f, raw: raw})
+		return c.push(row{fields: f, raw: raw})
 	}
 	if c.spec.Adapter == "json-v1" && len(trim) > 0 && trim[0] == '[' {
 		var arr []json.RawMessage
@@ -241,14 +282,18 @@ func (c *fileConnector) parseJSON(b []byte) error {
 			return fmt.Errorf("malformed JSON array: %w", err)
 		}
 		for _, raw := range arr {
-			add(raw)
+			if err := add(raw); err != nil {
+				return err
+			}
 		}
 	} else {
 		for _, line := range bytes.Split(trim, []byte("\n")) {
 			if len(bytes.TrimSpace(line)) == 0 {
 				continue
 			}
-			add(bytes.TrimSpace(line))
+			if err := add(bytes.TrimSpace(line)); err != nil {
+				return err
+			}
 		}
 	}
 	for k := range colset {
@@ -283,22 +328,39 @@ func (c *fileConnector) parseXLSX(b []byte) error {
 		return fmt.Errorf("xlsx: %w", err)
 	}
 	defer x.Close()
-	sheet := x.GetSheetName(0)
-	if len(c.spec.Scope.Tables) > 0 {
-		sheet = c.spec.Scope.Tables[0]
+	// Every approved sheet is read, in scope order (default: the first sheet); each row keeps
+	// its sheet so scope.entityTypeMap can route it to an entity type.
+	sheets := c.spec.Scope.Tables
+	if len(sheets) == 0 {
+		sheets = []string{x.GetSheetName(0)}
 	}
+	colset := map[string]bool{}
+	for _, sheet := range sheets {
+		if err := c.parseSheet(x, sheet, colset); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *fileConnector) parseSheet(x *excelize.File, sheet string, colset map[string]bool) error {
 	rows, err := x.GetRows(sheet, excelize.Options{RawCellValue: true})
 	if err != nil {
 		return fmt.Errorf("sheet %q: %w", sheet, err)
 	}
 	if len(rows) == 0 {
-		return errors.New("empty sheet")
+		return fmt.Errorf("empty sheet %q", sheet)
 	}
 	header := rows[0]
 	if len(header) > maxColumns(c.spec) {
 		return errors.New("too many columns")
 	}
-	c.cols = header
+	for _, h := range header {
+		if !colset[h] {
+			colset[h] = true
+			c.cols = append(c.cols, h)
+		}
+	}
 	for ri, r := range rows[1:] {
 		f := map[string]*string{}
 		reject := ""
@@ -317,10 +379,14 @@ func (c *fileConnector) parseXLSX(b []byte) error {
 		}
 		raw := []byte(fmt.Sprintf("%s!row%d:%q", sheet, ri+2, r))
 		if reject != "" {
-			c.rows = append(c.rows, row{reject: reject, raw: raw})
+			if err := c.push(row{reject: reject, raw: raw, item: sheet}); err != nil {
+				return err
+			}
 			continue
 		}
-		c.rows = append(c.rows, row{fields: f, raw: raw})
+		if err := c.push(row{fields: f, raw: raw, item: sheet}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -378,7 +444,9 @@ func (c *fileConnector) parseOTLP(b []byte) error {
 						set(a.Key, fmt.Sprint(v))
 					}
 				}
-				c.rows = append(c.rows, row{fields: f})
+				if err := c.push(row{fields: f}); err != nil {
+					return err
+				}
 			}
 		}
 	}

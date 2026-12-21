@@ -5,9 +5,9 @@ Every source is described by a **SourceSpec v1** document
 
 | Adapter | Kind | Notes |
 |---|---|---|
-| `csv-v1`, `json-v1`, `jsonl-v1` | batch | numbers kept as text, duplicate headers rejected, malformed rows quarantined |
-| `xlsx-v1` | batch | formulas quarantined, macro-enabled workbooks refused, zip-bomb limits |
-| `postgres-snapshot-v1`, `mysql-snapshot-v1` | snapshot | `READ ONLY` repeatable-read transaction, approved tables only, no free-form SQL; every pull is a new snapshot (see below) |
+| `csv-v1`, `json-v1`, `jsonl-v1` | batch | numbers kept as text, duplicate headers rejected, malformed rows quarantined; CSV may declare `format.encoding` |
+| `xlsx-v1` | batch | every sheet in `scope.tables` is read, formulas quarantined, macro-enabled workbooks refused, zip-bomb limits |
+| `postgres-snapshot-v1`, `mysql-snapshot-v1` | snapshot | `READ ONLY` consistent-snapshot transaction, approved tables only, read-only role required, no free-form SQL; every pull is a new snapshot (see below) |
 | `rest-v1`, `odata-v3`, `odata-v4` | pull | GET only, pagination, retry; every pull re-reads each finished collection in full. A v4 `@odata.deltaLink` (or REST `delta_token`) is recorded in the batch boundary but is **not** followed |
 | `debezium-postgres-v1`, `debezium-mysql-v1` | CDC | offsets and transaction metadata kept, snapshot→stream boundary explicit |
 | `kafka-v1` | stream | reads without a consumer group, so it never commits business offsets |
@@ -33,7 +33,101 @@ completeness: declared-complete       # declared-complete | snapshot-boundary | 
 ```
 
 Undeclared fields and unknown schema versions are quarantined. A new schema version is a
-new reviewed spec.
+reviewed [revision](#schema-versions-and-revisions) of the spec.
+
+### Entity types
+
+Every record gets its entity type from the spec, never by guessing:
+
+1. `scope.entityTypeMap` maps a SQL table or XLSX sheet (`scope.tables`), a Debezium or Kafka
+   topic (`scope.topics`) or an OData entity set (`scope.entitySets`) to an entity type
+   declared in `keys`;
+2. otherwise `scope.entityType`;
+3. otherwise the only type in `keys`.
+
+A spec whose `keys` declare several types must set `scope.entityType` or map every table,
+topic or entity set of its scope; validation refuses it otherwise. A record that still has no
+type is quarantined as `unknown_entity_type`.
+
+```yaml
+adapter: postgres-snapshot-v1
+scope:
+  tables: [orders, order_lines]
+  entityTypeMap: {orders: order, order_lines: order_line}
+keys: {order: [order_no], order_line: [order_no, line]}
+```
+
+### File encodings and limits
+
+`csv-v1` reads UTF-8 by default. A file in another encoding declares it, and is decoded to
+UTF-8 before parsing; the batch boundary records the encoding:
+
+```yaml
+format: {encoding: windows-1251}       # utf-8 | windows-1251 | latin1
+```
+
+Without the declaration, bytes that are not UTF-8 are quarantined as `invalid_utf8`.
+`limits.maxRows` stops every file adapter (CSV, JSON, JSONL, XLSX, OTLP) and SQL snapshots
+after that many rows, rejected rows included; `limits.maxBytes` and `limits.maxColumns`
+apply as before.
+
+## Source lifecycle
+
+Every state change goes through one transition table (`domain.SourceTransitions`) and is
+audited (`source.state`, with `from` and `to`); a requested change outside the table is
+refused with `409 CONFLICT`. Approval and revocation are flags of the source, not states;
+revoking also stops it.
+
+| State | Entered when |
+|---|---|
+| `CREATED` | the source is registered, a read ended normally, or its open gaps were resolved |
+| `VALIDATING` | a connection test runs; afterwards the source returns to its earlier state, or `FAILED` |
+| `SNAPSHOTTING` / `STREAMING` | a read runs (`STREAMING` stays while a streaming source is polled) |
+| `QUARANTINED` | a snapshot or file read quarantined records; it is left when the gaps are resolved or the records are reprocessed |
+| `GAP_DETECTED` | a read found an offset gap or an unreadable page |
+| `STOPPING` | a stop was requested while a snapshot is read; the read ends after the page in progress (completeness `partial`), then `STOPPED` |
+| `PAUSED`, `STOPPED`, `FAILED` | as named; a read or validation never overrides a pause or stop requested meanwhile |
+
+## Schema versions and revisions
+
+Approving a source records its `schemaVersion` as an immutable schema version
+(`GET /v1/projects/{p}/sources/{id}/schema-versions`). To change the spec of an approved
+source (a new schema version, mapping, scope or limits) propose a revision; a member other
+than its author approves it:
+
+```sh
+POST /v1/projects/{p}/sources/{id}/revisions               # {"spec": {...}, "reason": "..."}
+POST /v1/projects/{p}/sources/{id}/revisions/{rev}/approve
+```
+
+Approval keeps the source id, approval, checkpoints and ledger history. It applies only to
+the spec the revision was proposed against. A proposal is refused when:
+
+- it changes `sourceId` or `adapter`;
+- it changes fields, keys, the entity type mapping or `schemaVersionField` without a new
+  `schemaVersion`, or redefines an existing version;
+- the new version breaks the current spec's `schemaCompatibility`: `backward` (default; keys
+  unchanged, no field removed or retyped, new fields allowed), `full` (keys and fields
+  unchanged) or `none`.
+
+Records whose version is not approved stay quarantined (`unknown_schema_version`). With
+`schemaVersionField` each record carries its own version (for example a `schema` column), so
+records of every approved version are read side by side, each with the fields of its own
+version; without it every record carries the spec's `schemaVersion`.
+
+### Quarantine raw buffer and reprocessing
+
+When the project keeps raw data (`retention.raw_days > 0`) each quarantined input is kept
+in the restricted CAS namespace (at most 64 KiB per input) until its quarantine record
+expires after `raw_days`. `GET .../sources/{id}/quarantine/{record}/raw` returns it only to
+members with `evidence.raw.read` (the owner role; never service tokens), and every read is
+audited. After an approved revision,
+`POST .../sources/{id}/quarantine/reprocess` (`source.ingest`, optional `{"ids": [...]}`)
+normalizes the buffered records again with the current spec and appends them in a new batch
+(method `quarantine-reprocess`). Reprocessed records are marked `reprocessed`, a batch's
+quarantine gap is resolved once all of its records are reprocessed, and records that fail
+again are quarantined in the new batch. Rejected file rows (`raw_kind: row`) can be read but
+not reprocessed: fix the file and read it again.
 
 Field types are `string`, `id`, `decimal`, `integer`, `bool`, `timestamp`, `date`, and the
 collections `list` and `set`, which read a JSON array of scalars (in CSV, a cell holding a
@@ -126,8 +220,17 @@ only static checks while the source is not approved: spec shape, adapter, keys, 
 types, `secretRef` form and `location`. It opens no connection, reads no sample and
 discovers no fields, and returns the warning "static checks only". Connectivity, field
 discovery and the PII preview run only after a user with `source.approve` permission has
-approved the source's read scopes. Approval is not four-eyes: the person who registered a
-source may approve it.
+approved the source's read scopes. Approval is four-eyes: the member who registered a source
+cannot approve it (`403 POLICY_DENIED`), unless the deployment allows self-approval
+(`SF_ALLOW_SELF_APPROVAL=true`, or local CLI mode on a file store), in which case the approval
+is audited as `self_approved`. There is no per-project switch.
+
+A connection test of an approved source (`validate`) checks privileges, discovers the
+approved tables or fields and keeps the result as the source profile
+(`GET /v1/projects/{p}/sources/{id}/profile`; for SQL: column types, nullability and exact row
+counts). A SQL login that can write to an approved table (PostgreSQL INSERT, UPDATE, DELETE
+or TRUNCATE; MySQL any write or DDL grant on `*.*`, the database or the table, including
+through roles) is refused; so is a login whose privileges cannot be read.
 
 ## Completeness decides what can be confirmed
 
@@ -148,20 +251,37 @@ snapshot) also records which keys the source contained. Keys missing from it are
 that source from that snapshot's ingest time on. At an earlier cutoff such a row was
 deleted at an unknown time, and results that depend on it are `SOURCE_GAP`.
 
+A complete snapshot shows its source as of the time it was taken (the start of the run that
+read it), not as of a later cutoff. At a cutoff after that time the source is comparable only
+up to min(cutoff, snapshot time): it is passed to the engine as a watermark at the snapshot
+time, so a difference that rests on changes observed elsewhere after the snapshot is
+`PENDING_WINDOW`, not `CONFIRMED_MISMATCH`. Read the source again to compare at a later
+cutoff. At a cutoff at or before the snapshot time the source stays complete.
+
 ## SQL snapshots
 
-Every pull opens a new `READ ONLY` repeatable-read transaction and reads the approved
-tables from the start. Records of one read share the partition `snapshot:<read id>` and,
+Every pull opens a new `READ ONLY` transaction and reads the approved tables from the start.
+PostgreSQL uses a repeatable-read transaction and records `pg_snapshot`; MySQL pins one
+connection, runs `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY` and records the GTID
+set before and after when GTID mode is on. The boundary also records each table's row count
+and column types. Records of one read share the partition `snapshot:<read id>` and,
 without `eventId.field`, get the event id `snap:<read id>:<n>`. Each read is therefore a new
 set of observations: a changed row is a new observation, not a ledger conflict, and the
-newest read wins. The ledger grows by one event per row per read (including the re-reads
-done by `verify-current-state`) until retention prunes superseded rows, which happens only
-for reads older than the project's `sanitized_days`. Reconciliation streams the whole
-ledger of the rule set's sources, superseded reads included; above 5,000,000 events it
-fails with `RESOURCE_LIMIT` and names the sources by event count. Read large tables less
-often, or lower `sanitized_days`. The checkpoint key
-is `snapshot`. Between reads, a SQL source counts as complete as of its last successful
-read; a failed read makes it `unknown`.
+newest read wins.
+
+A read appends only rows that are new, changed against their newest ledger event, or back
+after being absent from the previous complete read; unchanged rows are counted in the
+batch's `unchanged`. Each read keeps a membership manifest (sanitized artifact, expiring
+after `sanitized_days`): the tokenized key and row digest of every row it saw, and the keys
+the previous complete read had and this one lacks (`deleted`, counted in the batch's
+`deleted`). Absence still comes from snapshot membership, which includes unchanged rows. No
+delete event is written to the ledger. Reconciliation streams the whole ledger of the rule
+set's sources, superseded events included. Above the project's event budget
+(`SF_MAX_EVENTS`, default 5,000,000, which a project admin may lower with
+`PUT /v1/projects/{p}/limits`) it fails with `RESOURCE_LIMIT` and names the sources by event
+count. Read large tables less often, or lower `sanitized_days`. The checkpoint key
+is `snapshot`. Between reads, a SQL source counts as complete up to the time of its last
+successful read (see above); a failed read makes it `unknown`.
 
 ## OData (including 1C) limitations
 

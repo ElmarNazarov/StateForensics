@@ -36,6 +36,12 @@ func setupS1PlanAt(t *testing.T, importRoot, cutoff string, specs ...domain.Sour
 	t.Helper()
 	svc := newSvcAt(t, importRoot)
 	alice, bob := as("alice"), as("bob")
+	// The sources are read at the cutoff when it is later than the service clock: a snapshot
+	// shows its source only up to the time it was taken (min(cutoff, snapshot time)).
+	if at, err := time.Parse(time.RFC3339, cutoff); err == nil && at.After(fixed) {
+		svc.Now = func() time.Time { return at }
+		defer func() { svc.Now = func() time.Time { return fixed } }()
+	}
 	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "S1 recovery"}))
 	if err := svc.AddMember(alice, prj.ID, "bob", domain.RoleReviewer); err != nil {
 		t.Fatal(err)
@@ -43,7 +49,7 @@ func setupS1PlanAt(t *testing.T, importRoot, cutoff string, specs ...domain.Sour
 	for _, spec := range specs {
 		s := m(svc.CreateSource(alice, prj.ID, spec))
 		m(svc.ValidateSource(alice, prj.ID, s.ID))
-		m(svc.ApproveSource(alice, prj.ID, s.ID))
+		approveSrc(t, svc, alice, prj.ID, s.ID)
 		m(svc.Ingest(alice, prj.ID, s.ID, 0))
 	}
 	raw, _ := os.ReadFile(importRoot + "/rules.json")

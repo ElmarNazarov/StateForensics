@@ -19,7 +19,7 @@ func TestBatchRevisionIsMonotonicPastListPage(t *testing.T) {
 	alice := as("alice")
 	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "rev"}))
 	src := m(svc.CreateSource(alice, prj.ID, wmsSpec()))
-	m(svc.ApproveSource(alice, prj.ID, src.ID))
+	approveSrc(t, svc, alice, prj.ID, src.ID)
 	ctx := context.Background()
 	for i := 1; i <= 1005; i++ {
 		b := domain.IngestBatch{ID: fmt.Sprintf("bat_old_%04d", i), SourceID: src.ID, Revision: i, CreatedAt: fixed}
@@ -48,7 +48,7 @@ func TestStreamingSourceStaysPolledAfterQuarantineAndReadError(t *testing.T) {
 	spec := wmsSpec()
 	spec.Completeness = ""
 	src := m(svc.CreateSource(alice, prj.ID, spec))
-	m(svc.ApproveSource(alice, prj.ID, src.ID))
+	approveSrc(t, svc, alice, prj.ID, src.ID)
 	m(svc.SetSourceState(alice, prj.ID, src.ID, domain.SrcStreaming))
 	file := filepath.Join(dir, "wms_reservations.jsonl")
 	put(t, dir, "wms_reservations.jsonl", `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"8","ts":"2026-12-19T10:00:05Z"}

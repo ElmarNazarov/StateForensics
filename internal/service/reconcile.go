@@ -145,9 +145,34 @@ func (s *Service) completenessFor(ctx context.Context, project string, names []s
 		if src.Spec.Completeness != "" && c["status"] == "complete" && src.Spec.Completeness != "declared-complete" {
 			c["status"] = "unknown"
 		}
+		// A complete snapshot shows the source as of the time it was taken, not as of the
+		// cutoff: it is comparable only up to min(cutoff, snapshot time). A snapshot taken
+		// before the cutoff bounds the comparable cutoff like a watermark; one taken at or
+		// after the cutoff covers it.
+		if c["status"] == "complete" {
+			if at := s.snapshotTime(ctx, project, src.ID); at != "" && laterTime(cutoff, at) {
+				c["status"], c["watermark"] = "watermark", at
+				c["note"] = "complete snapshot taken at " + at + "; comparable up to min(cutoff, snapshot time)"
+			}
+		}
 		out[n] = c
 	}
 	return out, missing, nil
+}
+
+// snapshotTime is when the source's latest complete snapshot was taken (RFC 3339): the start
+// of the ingest run that read it in full, which precedes the read itself. Empty when the
+// source has no recorded complete snapshot.
+func (s *Service) snapshotTime(ctx context.Context, project, sourceID string) string {
+	var sm snapshotMembers
+	if s.Store.Get(ctx, storage.KSnapshotMembers, project, sourceID, &sm) != nil || sm.BatchID == "" {
+		return ""
+	}
+	var b domain.IngestBatch
+	if s.Store.Get(ctx, storage.KBatch, project, sm.BatchID, &b) != nil || b.CreatedAt.IsZero() {
+		return ""
+	}
+	return b.CreatedAt.UTC().Format(time.RFC3339Nano)
 }
 
 func sourcesOf(doc RuleDoc) ([]string, error) {
@@ -327,6 +352,7 @@ func (s *Service) streamEvents(ctx context.Context, project string, srcs []strin
 	h := sha256.New()
 	w := bufio.NewWriterSize(io.MultiWriter(f, h), 1<<20)
 	per := map[string]int{}
+	budget := s.eventBudget(ctx, project)
 	errStop := fmt.Errorf("stop")
 	err = s.eachEvent(ctx, project, srcs, func(e domain.LedgerEvent) error {
 		if upTo > 0 && e.Seq > upTo {
@@ -337,8 +363,8 @@ func (s *Service) streamEvents(ctx context.Context, project string, srcs []strin
 		in.N++
 		in.MaxSeq = e.Seq
 		per[e.Source]++
-		if in.N > s.Cfg.MaxEvents {
-			return budgetError(s.Cfg.MaxEvents, per)
+		if in.N > budget {
+			return budgetError(budget, per)
 		}
 		return nil
 	})
@@ -367,7 +393,8 @@ func budgetError(limit int, per map[string]int) error {
 		parts = append(parts, fmt.Sprintf("%s=%d", k, per[k]))
 	}
 	return errf(CodeResourceLimit, 413, "event budget %d exceeded: the ledger of this rule set's sources holds more events, superseded history included (counted before stopping: %s). "+
-		"Each SQL snapshot read adds one event per row and retention removes superseded reads only after the project's sanitized_days: "+
+		"Each SQL snapshot read adds one event per new or changed row and retention removes superseded events only after the project's sanitized_days: "+
+		"raise the project's reconcile_event_budget (PUT /v1/projects/{project}/limits, up to the deployment maximum SF_MAX_EVENTS), "+
 		"read large SQL sources less often, or lower sanitized_days; nothing was concluded from a partial ledger", limit, strings.Join(parts, ", "))
 }
 

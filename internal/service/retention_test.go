@@ -31,7 +31,7 @@ func TestRetentionPurgeNeverCreatesConfirmedMismatch(t *testing.T) {
 	wms := m(svc.CreateSource(alice, prj.ID, wmsSpec()))
 	for _, id := range []string{erp.ID, wms.ID} {
 		m(svc.ValidateSource(alice, prj.ID, id))
-		m(svc.ApproveSource(alice, prj.ID, id))
+		approveSrc(t, svc, alice, prj.ID, id)
 	}
 	// Day 0: the warehouse export (declared-complete) is ingested; its rows never change later.
 	m(svc.Ingest(alice, prj.ID, wms.ID, 0))
@@ -241,9 +241,10 @@ func TestRetentionHorizonIsFirstKeptEventNotNewest(t *testing.T) {
 	}
 }
 
-// With per-read SQL snapshot partitions every row gets a new observation per read, so every
-// entity has superseded history. The horizon must be the first kept read, not the newest
-// read: otherwise every cutoff before the last pull would be SOURCE_GAP.
+// With per-read SQL snapshot partitions a changed row gets a new observation per read (an
+// unchanged row is not appended again: sql snapshot dedup), so a changed entity has superseded
+// history. The horizon must be the first kept read, not the newest read: otherwise every
+// cutoff before the last pull would be SOURCE_GAP.
 func TestRetentionHorizonWithRepeatedSQLSnapshots(t *testing.T) {
 	svc := newSvc(t)
 	svc.Env.AllowHosts = []string{"db.test"}
@@ -251,19 +252,23 @@ func TestRetentionHorizonWithRepeatedSQLSnapshots(t *testing.T) {
 	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "sql-retention"}))
 	t.Setenv(sources.ProjectSecretEnvPrefix(prj.ID)+"ERPDSN", "postgres://ro:synthetic@db.test:5432/erp")
 	src := m(svc.CreateSource(alice, prj.ID, sqlSpec(prj.ID)))
-	m(svc.ApproveSource(alice, prj.ID, src.ID))
+	approveSrc(t, svc, alice, prj.ID, src.ID)
 	s := func(v string) *string { return &v }
+	qty := "10"
 	defer sources.SetSQLSnapshotForTest(func() ([]map[string]*string, map[string]string) {
-		return []map[string]*string{{"order_no": s("10482"), "line": s("1"), "qty": s("10")}, {"order_no": s("10483"), "line": s("1"), "qty": s("5")}},
+		return []map[string]*string{{"order_no": s("10482"), "line": s("1"), "qty": s(qty)}, {"order_no": s("10483"), "line": s("1"), "qty": s("5")}},
 			map[string]string{"pg_snapshot": "100:100:"}
 	})()
 	for _, day := range []int{0, 10, 20} {
+		if day == 10 {
+			qty = "7" // 10482 changes in the day-10 read; 10483 never changes
+		}
 		svc.Now = func() time.Time { return fixed.Add(time.Duration(day) * 24 * time.Hour) }
 		m(svc.Ingest(alice, prj.ID, src.ID, 0))
 	}
 	svc.Now = func() time.Time { return fixed.Add(31 * 24 * time.Hour) }
-	if n := svc.PurgeExpired(as("system"))["events"]; n != 2 {
-		t.Fatalf("purge removed %d events, want the two rows of the day-0 read", n)
+	if n := svc.PurgeExpired(as("system"))["events"]; n != 1 {
+		t.Fatalf("purge removed %d events, want the superseded day-0 row of 10482", n)
 	}
 	got := m(svc.GetSource(alice, prj.ID, src.ID)).HistoryPurgedUntil
 	want := fixed.Add(10 * 24 * time.Hour)
@@ -284,7 +289,7 @@ func TestLegacyRetentionGapOnStreamNeedsResnapshotAfterGap(t *testing.T) {
 	spec := domain.SourceSpec{SourceID: "erp-cdc", Adapter: "debezium-postgres-v1", Location: "cdc.jsonl", SchemaVersion: "v1",
 		Scope: domain.SourceScope{EntityType: "order"}, Keys: map[string][]string{"order": {"id"}}, Fields: map[string]domain.FieldDef{"id": {Type: "id"}, "status": {Type: "string"}}}
 	src := m(w.svc.CreateSource(w.alice, prj.ID, spec))
-	m(w.svc.ApproveSource(w.alice, prj.ID, src.ID))
+	approveSrc(t, w.svc, w.alice, prj.ID, src.ID)
 	var lines []string
 	add := func(op, id, status, snapshot string) {
 		lines = append(lines, fmt.Sprintf(`{"topic":"erp.orders","partition":0,"offset":%d,"value":{"payload":{"op":%q,"after":{"id":%q,"status":%q},"source":{"snapshot":%q,"lsn":%d}}}}`,

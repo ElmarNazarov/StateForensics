@@ -471,7 +471,7 @@ func TestSetFieldsCompareWithoutOrder(t *testing.T) {
 	}
 	for _, id := range []string{"shop", "crm"} {
 		s := m(svc.CreateSource(alice, prj.ID, spec(id)))
-		m(svc.ApproveSource(alice, prj.ID, s.ID))
+		approveSrc(t, svc, alice, prj.ID, s.ID)
 		if r := m(svc.Ingest(alice, prj.ID, s.ID, 0)); r.Batch.Accepted != 2 || r.Batch.Quarantined != 0 {
 			t.Fatalf("ingest %s: %+v", id, r.Batch)
 		}

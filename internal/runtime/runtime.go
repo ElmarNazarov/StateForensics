@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -208,6 +209,15 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 		SigningKey: os.Getenv("SF_BUNDLE_SIGNING_KEY")}
 	if hs := os.Getenv("SF_ALLOW_HOSTS"); hs != "" {
 		cfg.AllowHosts = strings.Split(hs, ",")
+	}
+	// SF_MAX_EVENTS: the deployment's reconciliation event budget (default and per-project
+	// maximum; default 5,000,000).
+	if v := os.Getenv("SF_MAX_EVENTS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return nil, fmt.Errorf("SF_MAX_EVENTS must be a positive integer, got %q", v)
+		}
+		cfg.MaxEvents = n
 	}
 	svc := service.New(st, cs, eng, cfg)
 	svc.Jobs.Inline = o.InlineJobs

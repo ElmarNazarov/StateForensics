@@ -114,11 +114,13 @@ const (
 	AuditRead       Action = "audit.read"
 	OpsRead         Action = "ops.read"
 	OpsWrite        Action = "ops.write"
+	// RawRead reads restricted raw input kept in the quarantine buffer (owner only, audited).
+	RawRead Action = "evidence.raw.read"
 )
 
 // Role → allowed actions. Operator manages ingestion but is not an evidence reader (§3).
 var roleMatrix = map[domain.Role][]Action{
-	domain.RoleOwner:     {ProjectRead, ProjectAdmin, SourceWrite, SourceApprove, SourceIngest, EvidenceRead, RulesWrite, RulesApprove, ReconcileRun, MatchReview, Investigate, PlanCreate, PlanApprove, LabRehearse, BundleExport, VerifyCurrent, ScheduleWrite, ScheduleApprove, AuditRead, OpsRead, OpsWrite},
+	domain.RoleOwner:     {ProjectRead, ProjectAdmin, SourceWrite, SourceApprove, SourceIngest, EvidenceRead, RulesWrite, RulesApprove, ReconcileRun, MatchReview, Investigate, PlanCreate, PlanApprove, LabRehearse, BundleExport, VerifyCurrent, ScheduleWrite, ScheduleApprove, AuditRead, OpsRead, OpsWrite, RawRead},
 	domain.RoleAdmin:     {ProjectRead, ProjectAdmin, SourceWrite, SourceApprove, SourceIngest, EvidenceRead, RulesWrite, ReconcileRun, Investigate, PlanCreate, LabRehearse, BundleExport, VerifyCurrent, ScheduleWrite, AuditRead, OpsRead, OpsWrite},
 	domain.RoleReviewer:  {ProjectRead, EvidenceRead, RulesApprove, MatchReview, Investigate, PlanApprove, BundleExport, VerifyCurrent, ScheduleApprove, AuditRead},
 	domain.RoleDeveloper: {ProjectRead, SourceWrite, EvidenceRead, RulesWrite, ReconcileRun, Investigate, PlanCreate, LabRehearse, BundleExport, VerifyCurrent, ScheduleWrite},
