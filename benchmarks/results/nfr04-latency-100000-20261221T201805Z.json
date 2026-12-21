@@ -1,0 +1,88 @@
+{
+  "benchmark": "sfperf latency",
+  "environment": {
+    "goos": "linux",
+    "goarch": "amd64",
+    "cpus_visible": 20,
+    "cgroup_cpu_limit": "8.00 CPUs",
+    "cpu_model": "Intel(R) Core(TM) Ultra 7 265KF",
+    "host_memory_bytes": 16767422464,
+    "cgroup_memory_limit": "none",
+    "kernel": "6.18.33.2-microsoft-standard-WSL2",
+    "go": "go1.27.5",
+    "engine_version": "0.9.0",
+    "commit": "5bf4cb7",
+    "go_image": "golang:1.27",
+    "rust_image": "rust:1.100-trixie",
+    "metadata_store": "file (local personal mode)",
+    "loadavg_at_start": "286.35 166.39 75.40"
+  },
+  "gates": {
+    "SF-NFR-04": {
+      "measured_p95_ms": 12668.29,
+      "target": "event-to-classification p95 \u003c= 10 s for already eligible exact matches after watermark (local profile; team reference load not measured here)",
+      "verdict": "MEASURED_MISSED"
+    },
+    "investigation_p95": {
+      "measured_p95_ms": 8922.24,
+      "target": "investigation p95 \u003c= 10 s (same budget, reported alongside)",
+      "verdict": "MEASURED_MET"
+    }
+  },
+  "generated_at": "2026-12-21T20:18:05Z",
+  "method": "Two kafka-v1 sources over local JSONL fixtures (partition offsets, checkpointed reads). Per iteration: append a batch of new matching ERP/warehouse line pairs with event time = append time, ingest both sources, run one reconciliation (cutoff = now, lagSeconds 0) over the whole ledger, check every new line is MATCHED. Latency = append → reconciliation completed. The connector poll interval of a deployment adds to this and is not included. Investigation: Investigate on stored findings of the same dataset.",
+  "requirement": "SF-NFR-04",
+  "result": {
+    "background_lines_per_side": 100000,
+    "batch_pairs": 100,
+    "event_to_classification": {
+      "n": 30,
+      "min_ms": 7592.87,
+      "p50_ms": 9268.96,
+      "p90_ms": 11976.62,
+      "p95_ms": 12668.29,
+      "p99_ms": 13830.14,
+      "max_ms": 13830.14,
+      "mean_ms": 9860.3
+    },
+    "ingest_part": {
+      "n": 30,
+      "min_ms": 182.54,
+      "p50_ms": 285.71,
+      "p90_ms": 408.07,
+      "p95_ms": 516.64,
+      "p99_ms": 767.21,
+      "max_ms": 767.21,
+      "mean_ms": 320.03
+    },
+    "investigated_findings": 30,
+    "investigation": {
+      "n": 30,
+      "min_ms": 5898.35,
+      "p50_ms": 7258.6,
+      "p90_ms": 8453.22,
+      "p95_ms": 8922.24,
+      "p99_ms": 8989.52,
+      "max_ms": 8989.52,
+      "mean_ms": 7413.36
+    },
+    "iterations": 30,
+    "lines_per_side_at_end": 103000,
+    "new_lines_not_matched": 0,
+    "peak_rss_bytes": {
+      "benchmark_process": 1115664384,
+      "largest_engine_call": 1961254912
+    },
+    "reconcile_part": {
+      "n": 30,
+      "min_ms": 7076.23,
+      "p50_ms": 8908.33,
+      "p90_ms": 11611.63,
+      "p95_ms": 12402.11,
+      "p99_ms": 13556.95,
+      "max_ms": 13556.95,
+      "mean_ms": 9540.27
+    }
+  },
+  "status": "MEASURED"
+}
