@@ -40,11 +40,23 @@ func setupS1PlanAt(t *testing.T, importRoot, cutoff string, specs ...domain.Sour
 	if err := svc.AddMember(alice, prj.ID, "bob", domain.RoleReviewer); err != nil {
 		t.Fatal(err)
 	}
+	var ids []string
 	for _, spec := range specs {
 		s := m(svc.CreateSource(alice, prj.ID, spec))
 		m(svc.ValidateSource(alice, prj.ID, s.ID))
 		m(svc.ApproveSource(alice, prj.ID, s.ID))
 		m(svc.Ingest(alice, prj.ID, s.ID, 0))
+		ids = append(ids, s.ID)
+	}
+	// A complete read covers cutoffs only up to its start (ADR-0004): for a cutoff after the
+	// first reads, the sources are read again after the cutoff before reconciling.
+	if ct, err := time.Parse(time.RFC3339, cutoff); err == nil && !ct.Before(svc.Now()) {
+		start := svc.Now
+		svc.Now = func() time.Time { return ct.Add(time.Minute) }
+		defer func() { svc.Now = start }()
+		for _, id := range ids {
+			m(svc.Ingest(alice, prj.ID, id, 0))
+		}
 	}
 	raw, _ := os.ReadFile(importRoot + "/rules.json")
 	var doc service.RuleDoc

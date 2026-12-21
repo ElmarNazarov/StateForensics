@@ -63,10 +63,13 @@ func byOffset(evs []retainedEvent) bool {
 // earliest remaining event is unknown, while at any later cutoff the state the engine projects
 // rests on a remaining event that every purged event precedes. The source therefore records as
 // history_purged_until the latest, over the purged entities, of that earliest remaining event
-// time (compared as times, not strings): a reconciliation with an earlier cutoff treats the
-// source as not complete (completenessFor), and later cutoffs are unaffected.
+// time (compared as times, not strings), and the same horizon per source entity type
+// (history_purged_until_by_entity_type): a reconciliation with an earlier cutoff treats the
+// entity type as not complete for the rules that read it (sourceCompleteness), and later
+// cutoffs are unaffected.
 func (s *Service) purgeSupersededEvents(ctx context.Context, project string, src domain.Source, cut time.Time) (int, error) {
 	groups := map[string][]retainedEvent{}
+	groupType := map[string]string{} // entity key -> source entity type
 	err := s.eachEvent(ctx, project, []string{src.Spec.SourceID}, func(e domain.LedgerEvent) error {
 		var h eventHead
 		if err := json.Unmarshal(e.Event, &h); err != nil {
@@ -91,6 +94,7 @@ func (s *Service) purgeSupersededEvents(ctx context.Context, project string, src
 		}
 		k := entityKey(h.EntityType, h.SourceKey, h.SourceKeyRef)
 		groups[k] = append(groups[k], re)
+		groupType[k] = h.EntityType
 		return nil
 	})
 	if err != nil {
@@ -98,14 +102,19 @@ func (s *Service) purgeSupersededEvents(ctx context.Context, project string, src
 	}
 	var purge []int64
 	horizon := ""
-	for _, evs := range groups {
+	byType := map[string]string{}
+	for k, evs := range groups {
 		p := supersededPrefix(evs, cut)
 		if len(p) == 0 {
 			continue
 		}
 		purge = append(purge, p...)
-		if h := keptFrom(evs, p); laterTime(h, horizon) {
+		h := keptFrom(evs, p)
+		if laterTime(h, horizon) {
 			horizon = h
+		}
+		if et := groupType[k]; laterTime(h, byType[et]) {
+			byType[et] = h
 		}
 	}
 	if len(purge) == 0 {
@@ -114,6 +123,19 @@ func (s *Service) purgeSupersededEvents(ctx context.Context, project string, src
 	// Record the horizon before deleting, so an interrupted purge errs on the safe side.
 	var cur domain.Source
 	if err := s.Store.Update(ctx, storage.KSource, project, src.ID, &cur, func() error {
+		if cur.HistoryPurgedUntilByEntityType == nil {
+			cur.HistoryPurgedUntilByEntityType = map[string]string{}
+			// A horizon recorded before horizons were kept per entity type covers the whole
+			// source; keep it so this purge never narrows what an earlier purge removed.
+			if cur.HistoryPurgedUntil != "" {
+				cur.HistoryPurgedUntilByEntityType[""] = cur.HistoryPurgedUntil
+			}
+		}
+		for et, h := range byType {
+			if laterTime(h, cur.HistoryPurgedUntilByEntityType[et]) {
+				cur.HistoryPurgedUntilByEntityType[et] = h
+			}
+		}
 		if laterTime(horizon, cur.HistoryPurgedUntil) {
 			cur.HistoryPurgedUntil = horizon
 		}
