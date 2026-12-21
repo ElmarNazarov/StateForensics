@@ -53,7 +53,10 @@ pub fn set(v: &mut [EntityView], lid: &str, source: &str, field: &str, value: i6
 }
 
 pub fn completeness() -> BTreeMap<String, Completeness> {
-    ["erp", "warehouse", "logistics", "planning"].iter().map(|s| (s.to_string(), Completeness { status: CompletenessStatus::Complete, watermark: None, clock_uncertainty_ms: 0, note: None })).collect()
+    ["erp", "warehouse", "logistics", "planning"]
+        .iter()
+        .map(|s| (s.to_string(), Completeness { status: CompletenessStatus::Complete, watermark: None, clock_uncertainty_ms: 0, note: None, ..Default::default() }))
+        .collect()
 }
 
 pub fn replay_def() -> J {
