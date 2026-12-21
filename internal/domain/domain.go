@@ -702,6 +702,8 @@ type RecoveryPlan struct {
 	CreatedBy        string          `json:"created_by"`
 	CreatedAt        time.Time       `json:"created_at"`
 	LiveWarning      string          `json:"live_state_warning"`
+	// ManualProposals are manual-correction proposals for a reviewer: never executable.
+	ManualProposals json.RawMessage `json:"manual_proposals,omitempty"`
 }
 
 type LabTrial struct {
@@ -720,6 +722,72 @@ type LabTrial struct {
 	StartedAt    time.Time       `json:"started_at"`
 	FinishedAt   *time.Time      `json:"finished_at,omitempty"`
 	Note         string          `json:"note"`
+	// Artifact is the CAS digest (sanitized class) of the trial evidence: the oracle input
+	// with every lab state, so the verdict can be re-derived offline.
+	Artifact     string          `json:"artifact,omitempty"`
+	Environment  json.RawMessage `json:"environment,omitempty"`
+	StateDigests json.RawMessage `json:"state_digests,omitempty"`
+	EffectDiff   json.RawMessage `json:"effect_diff,omitempty"`
+	// LabTargets maps the synthetic lab ids of the targets to their logical ids.
+	LabTargets map[string]string `json:"lab_targets,omitempty"`
+}
+
+// Experiment is a controlled cause-injection lab trial for one hypothesis of a finding. A
+// reproduced experiment supports the hypothesis for its lab profile and fixture version only;
+// it is never a claim about what happened historically (SF-FR-22).
+type Experiment struct {
+	ID               string          `json:"id"`
+	ProjectID        string          `json:"project_id"`
+	FindingID        string          `json:"finding_id"`
+	FindingSignature string          `json:"finding_signature"`
+	HypothesisKind   string          `json:"hypothesis_kind"`
+	Fault            string          `json:"fault"`
+	Profile          string          `json:"profile"`
+	FixtureVersion   string          `json:"fixture_version"`
+	Status           string          `json:"status"` // COMPLETED | ERROR
+	Reproduced       bool            `json:"reproduced"`
+	Checks           json.RawMessage `json:"checks,omitempty"`
+	Environment      json.RawMessage `json:"environment,omitempty"`
+	StateDigests     json.RawMessage `json:"state_digests,omitempty"`
+	Artifact         string          `json:"artifact,omitempty"`
+	ApprovalID       string          `json:"approval_id"`
+	JobID            string          `json:"job_id"`
+	Note             string          `json:"note"`
+	CreatedBy        string          `json:"created_by"`
+	StartedAt        time.Time       `json:"started_at"`
+	FinishedAt       *time.Time      `json:"finished_at,omitempty"`
+}
+
+// ValidatedPlan is the plan manifest (spec §7): versions, alternatives, action graph, effect
+// diff, lab evidence, risks and the read-only validation recipe. It never claims a globally
+// minimal correction or that a source changed (schemas/plan/validated-plan.v1.schema.json).
+type ValidatedPlan struct {
+	Schema            string            `json:"schema"`
+	PlanID            string            `json:"plan_id"`
+	ProjectID         string            `json:"project_id"`
+	FindingIDs        []string          `json:"finding_ids"`
+	FindingSignatures []string          `json:"finding_signatures"`
+	CaseDigest        string            `json:"case_digest"`
+	PreconditionHash  string            `json:"precondition_hash"`
+	Verdict           string            `json:"verdict"`
+	State             string            `json:"state"`
+	Versions          map[string]any    `json:"versions"`
+	Candidates        json.RawMessage   `json:"candidates"`
+	Rejected          json.RawMessage   `json:"rejected"`
+	ManualProposals   json.RawMessage   `json:"manual_proposals,omitempty"`
+	Selected          string            `json:"selected"`
+	ActionGraph       []map[string]any  `json:"action_graph"`
+	EffectDiff        json.RawMessage   `json:"effect_diff"`
+	Trial             map[string]any    `json:"trial,omitempty"`
+	Checks            map[string]any    `json:"checks"`
+	Limits            json.RawMessage   `json:"limits,omitempty"`
+	Rollback          json.RawMessage   `json:"rollback,omitempty"`
+	Risks             []string          `json:"risks"`
+	EvidenceDigests   map[string]string `json:"evidence_digests"`
+	ValidationRecipe  map[string]any    `json:"validation_recipe"`
+	Claims            []string          `json:"claims"`
+	LiveWarning       string            `json:"live_state_warning"`
+	GeneratedAt       time.Time         `json:"generated_at"`
 }
 
 type VerificationResult struct {
@@ -734,6 +802,12 @@ type VerificationResult struct {
 	SourceBatches map[string]string `json:"source_batches,omitempty"`
 	CreatedAt     time.Time         `json:"created_at"`
 	Note          string            `json:"note"`
+	// Reason refines PARTIAL/UNKNOWN: STILL_MISMATCHED, INCONCLUSIVE, NOT_EVALUATED or
+	// UNAFFECTED_REGRESSION. Changes records each target field before (plan time) and after
+	// (fresh read); Unaffected re-checks the other invariants of the case entities.
+	Reason     string          `json:"reason,omitempty"`
+	Changes    json.RawMessage `json:"changes,omitempty"`
+	Unaffected json.RawMessage `json:"unaffected,omitempty"`
 }
 
 type Bundle struct {

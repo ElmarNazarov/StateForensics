@@ -20,7 +20,12 @@ spec:
         - name: lab
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           command: ["/usr/local/bin/stateforensics-labsvc"]
-          env: [{ name: SF_LAB_LISTEN, value: "0.0.0.0:8099" }]
+          env:
+            - { name: SF_LAB_LISTEN, value: "0.0.0.0:8099" }
+            # Per-trial HMAC key shared with the api/worker runner (key SF_LAB_SECRET of
+            # existingSecret); the lab refuses unsigned calls.
+            - name: SF_LAB_SECRET
+              valueFrom: { secretKeyRef: { name: {{ .Values.existingSecret }}, key: SF_LAB_SECRET } }
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           ports: [{ name: http, containerPort: 8099 }]
           resources: {{- toYaml .Values.lab.resources | nindent 12 }}

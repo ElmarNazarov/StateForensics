@@ -3,27 +3,33 @@ package lab
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 
+	"github.com/stateforensics/stateforensics/internal/lab/sdk"
 	"github.com/stateforensics/stateforensics/internal/service"
 )
 
-// Runner rehearses plans against lab profiles reachable over HTTP. Each profile is an
-// isolated fixture deployment; the runner refuses hosts that are neither loopback nor on the
-// explicit lab allowlist, never follows redirects, and requires the endpoint to declare an
-// isolated network before any action is sent.
+// Runner rehearses plans and runs cause-injection experiments against lab profiles reachable
+// over HTTP. Each profile is an isolated fixture deployment; the runner refuses hosts that are
+// neither loopback nor on the explicit lab allowlist, never follows redirects, requires the
+// endpoint to declare an isolated network before any action is sent, and signs every call
+// for its project and trial (Secret, SF_LAB_SECRET).
 type Runner struct {
 	Profiles_ map[string]string // profile → base URL
 	HTTP      *http.Client
 	// AllowHosts lists lab hostnames (exact, case-insensitive; SF_LAB_ALLOW_HOSTS) accepted
 	// besides loopback.
 	AllowHosts []string
+	// Secret signs runner → lab calls per trial (HMAC); the lab refuses unsigned calls.
+	Secret []byte
 }
 
 // isolatedHost reports whether base targets loopback or an allowlisted lab host. It parses
@@ -59,17 +65,33 @@ func (r *Runner) client() *http.Client {
 	return &c
 }
 
-// StartInProcess serves the compose-demo@1 fixture on a loopback port (local mode) and
-// returns a runner bound to it.
+// StartInProcess serves every built-in fixture profile (compose-demo@1, shipping-demo@1) on
+// its own loopback port with a fresh random secret (local mode) and returns a runner bound to
+// them.
 func StartInProcess() (*Runner, func(), error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
 		return nil, nil, err
 	}
-	srv := &http.Server{Handler: http.StripPrefix("", NewFixture())}
-	go srv.Serve(ln) //nolint:errcheck // closed via stop
-	r := &Runner{Profiles_: map[string]string{Profile: "http://" + ln.Addr().String()}, HTTP: &http.Client{}}
-	return r, func() { _ = srv.Close() }, nil
+	r := &Runner{Profiles_: map[string]string{}, HTTP: &http.Client{}, Secret: secret}
+	var stops []func()
+	stop := func() {
+		for _, s := range stops {
+			s()
+		}
+	}
+	for name, mk := range Fixtures() {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			stop()
+			return nil, nil, err
+		}
+		srv := &http.Server{Handler: NewFixture(mk(), secret)}
+		go srv.Serve(ln) //nolint:errcheck // closed via stop
+		stops = append(stops, func() { _ = srv.Close() })
+		r.Profiles_[name] = "http://" + ln.Addr().String()
+	}
+	return r, stop, nil
 }
 
 func (r *Runner) Profiles() []string {
@@ -77,32 +99,121 @@ func (r *Runner) Profiles() []string {
 	for p := range r.Profiles_ {
 		out = append(out, p)
 	}
+	sort.Strings(out)
 	return out
 }
 
-func (r *Runner) call(ctx context.Context, method, base, path string, body any, out any) (int, error) {
+// conn is one authenticated session with a lab profile for one project and trial.
+type conn struct {
+	r       *Runner
+	ctx     context.Context
+	base    string
+	project string
+	trial   string
+}
+
+func (c *conn) call(method, path string, body any, out any) (int, string, error) {
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, base+path, rd)
+	req, err := http.NewRequestWithContext(c.ctx, method, c.base+path, rd)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.client().Do(req)
+	if c.trial != "" {
+		req.Header.Set(HeaderProject, c.project)
+		req.Header.Set(HeaderTrial, c.trial)
+		req.Header.Set("Authorization", "Bearer "+Sign(c.r.Secret, c.project, c.trial))
+	}
+	resp, err := c.r.client().Do(req)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if out != nil && resp.StatusCode < 300 {
 		if err := json.Unmarshal(b, out); err != nil {
-			return resp.StatusCode, err
+			return resp.StatusCode, "", err
 		}
 	}
-	return resp.StatusCode, nil
+	var e struct {
+		Message string `json:"message"`
+	}
+	if resp.StatusCode >= 300 {
+		_ = json.Unmarshal(b, &e)
+	}
+	return resp.StatusCode, e.Message, nil
+}
+
+type handshake struct {
+	Profile         string                   `json:"profile"`
+	Network         string                   `json:"network"`
+	FixtureVersion  string                   `json:"fixture_version"`
+	EntityType      string                   `json:"entity_type"`
+	AuthoritySource string                   `json:"authority_source"`
+	Fingerprint     string                   `json:"fingerprint"`
+	Auth            string                   `json:"auth"`
+	Adapters        map[string]sdk.Spec      `json:"adapters"`
+	Faults          map[string]sdk.FaultSpec `json:"faults"`
+}
+
+// open validates the endpoint (loopback or allowlisted, isolated handshake) and returns an
+// authenticated session plus the profile description.
+func (r *Runner) open(ctx context.Context, profile, project, trial string) (*conn, handshake, error) {
+	var hs handshake
+	base, ok := r.Profiles_[profile]
+	if !ok {
+		return nil, hs, service.Invalid("unknown lab profile %q", profile)
+	}
+	if !r.isolatedHost(base) {
+		return nil, hs, service.Denied("lab profile endpoint %q is neither loopback nor an allowlisted lab host (SF_LAB_ALLOW_HOSTS)", base)
+	}
+	c := &conn{r: r, ctx: ctx, base: base}
+	code, _, err := c.call(http.MethodGet, "/v1/lab/profile", nil, &hs)
+	if err != nil || code != 200 || hs.Network != "isolated" || hs.Profile != profile {
+		return nil, hs, service.Denied("lab endpoint for %q did not confirm an isolated lab profile (HTTP %d, profile %q, network %q)", profile, code, hs.Profile, hs.Network)
+	}
+	if len(r.Secret) == 0 {
+		return nil, hs, service.Denied("no lab secret configured (SF_LAB_SECRET): lab calls must be authenticated")
+	}
+	if project == "" {
+		project = "-"
+	}
+	c.project, c.trial = project, trial
+	return c, hs, nil
+}
+
+func (h handshake) info() service.LabProfileInfo {
+	out := service.LabProfileInfo{Profile: h.Profile, FixtureVersion: h.FixtureVersion, EntityType: h.EntityType, AuthoritySource: h.AuthoritySource, Fingerprint: h.Fingerprint,
+		Adapters: map[string]service.LabAdapterInfo{}, Faults: map[string]service.LabFaultInfo{}}
+	for id, a := range h.Adapters {
+		out.Adapters[id] = service.LabAdapterInfo{Kind: a.Kind, Idempotency: a.Idempotency, Description: a.Description, NegativeControl: a.NegativeControl}
+	}
+	for id, f := range h.Faults {
+		out.Faults[id] = service.LabFaultInfo{Description: f.Description, Hypotheses: f.Hypotheses}
+	}
+	return out
+}
+
+func (h handshake) env(base string) service.LabEnvironment {
+	u, _ := url.Parse(base)
+	host := ""
+	if u != nil {
+		host = u.Hostname()
+	}
+	return service.LabEnvironment{Profile: h.Profile, FixtureVersion: h.FixtureVersion, Fingerprint: h.Fingerprint, Network: h.Network, Auth: h.Auth, Host: host}
+}
+
+// Describe returns the profile's handshake description (adapters, faults, fixture version).
+func (r *Runner) Describe(ctx context.Context, profile string) (service.LabProfileInfo, error) {
+	_, hs, err := r.open(ctx, profile, "", "")
+	if err != nil {
+		return service.LabProfileInfo{}, err
+	}
+	return hs.info(), nil
 }
 
 type labState struct {
@@ -110,6 +221,7 @@ type labState struct {
 	Ledger   map[string]int    `json:"ledger"`
 	Outbound []Outbound        `json:"outbound"`
 	Log      []string          `json:"log"`
+	Faults   []string          `json:"faults"`
 }
 
 type proposed struct {
@@ -118,117 +230,329 @@ type proposed struct {
 	LogicalID      string            `json:"logical_id"`
 	Params         map[string]string `json:"params"`
 	IdempotencyKey string            `json:"idempotency_key"`
+	DependsOn      []int             `json:"depends_on"`
 }
 
-func (r *Runner) apply(ctx context.Context, base, run string, actions []json.RawMessage, obs *[]string, rejections *[]string) error {
-	for i, raw := range actions {
-		var a proposed
-		if err := json.Unmarshal(raw, &a); err != nil {
-			return err
+func (c *conn) reset(run string, entities []json.RawMessage, preFault []string) error {
+	body := map[string]any{"entities": entities}
+	if len(preFault) > 0 {
+		body["pre_fault"] = preFault
+	}
+	code, msg, err := c.call(http.MethodPost, "/v1/lab/"+run+"/reset", body, nil)
+	if err == nil && code != 200 {
+		err = fmt.Errorf("lab reset returned %d %s", code, msg)
+	}
+	return err
+}
+
+func (c *conn) get(run string) (labState, error) {
+	var st labState
+	code, msg, err := c.call(http.MethodGet, "/v1/lab/"+run+"/state", nil, &st)
+	if err == nil && code != 200 {
+		err = fmt.Errorf("lab state returned %d %s", code, msg)
+	}
+	return st, err
+}
+
+func (c *conn) post(run, path string, body any, out any) (int, string, error) {
+	return c.call(http.MethodPost, "/v1/lab/"+run+path, body, out)
+}
+
+func (c *conn) cleanup(run string) {
+	cc := *c
+	cc.ctx = context.WithoutCancel(c.ctx)
+	_, _, _ = cc.call(http.MethodDelete, "/v1/lab/"+run, nil, nil)
+}
+
+// applied is the outcome of delivering a plan to one run.
+type applied struct {
+	denied    []string // 403: lab policy refused
+	conflicts []string // 409: stale, out of order or state conflict (refused, nothing applied)
+}
+
+// apply delivers actions (in the given order) pinned to the authority versions in digests.
+func (c *conn) apply(run string, actions []proposed, order []int, digests map[string]string, obs *[]string) (applied, error) {
+	var out applied
+	for _, i := range order {
+		a := actions[i]
+		after := []string{}
+		for _, j := range a.DependsOn {
+			if j >= 0 && j < len(actions) {
+				after = append(after, actions[j].IdempotencyKey)
+			}
 		}
-		code, err := r.call(ctx, http.MethodPost, base, "/v1/lab/"+run+"/actions/"+url.PathEscape(a.Adapter), map[string]any{"logical_id": a.LogicalID, "params": a.Params, "idempotency_key": a.IdempotencyKey}, nil)
+		body := sdk.Action{LogicalID: a.LogicalID, Params: a.Params, IdempotencyKey: a.IdempotencyKey, PreconditionDigest: digests[a.LogicalID], After: after}
+		code, msg, err := c.post(run, "/actions/"+url.PathEscape(a.Adapter), body, nil)
 		if err != nil {
-			return err
+			return out, err
 		}
 		*obs = append(*obs, fmt.Sprintf("%s action %d %s → HTTP %d", run, i, a.Adapter, code))
-		if code == 403 && rejections != nil {
-			*rejections = append(*rejections, fmt.Sprintf("action %d: lab policy denied %s", i, a.Adapter))
-		} else if code >= 300 && code != 403 {
-			return fmt.Errorf("lab adapter %s returned %d", a.Adapter, code)
+		switch {
+		case code == 403:
+			out.denied = append(out.denied, fmt.Sprintf("action %d: lab policy denied %s", i, a.Adapter))
+		case code == 409:
+			out.conflicts = append(out.conflicts, fmt.Sprintf("action %d: %s refused: %s", i, a.Adapter, msg))
+		case code >= 300:
+			return out, fmt.Errorf("lab adapter %s returned %d %s", a.Adapter, code, msg)
 		}
 	}
-	return nil
+	return out, nil
 }
 
-// Rehearse performs: baseline reset → apply → repeat (idempotence) ; fresh reset → apply ;
-// negative control reset → apply. Every run uses its own isolated namespace.
-func (r *Runner) Rehearse(ctx context.Context, req service.LabRequest) (service.LabResult, error) {
-	base, ok := r.Profiles_[req.Profile]
-	if !ok {
-		return service.LabResult{}, service.Invalid("unknown lab profile %q", req.Profile)
-	}
-	if !r.isolatedHost(base) {
-		return service.LabResult{}, service.Denied("lab profile endpoint %q is neither loopback nor an allowlisted lab host (SF_LAB_ALLOW_HOSTS)", base)
-	}
-	// Handshake: the endpoint must identify as this profile on an isolated network.
-	var prof struct {
-		Profile string `json:"profile"`
-		Network string `json:"network"`
-	}
-	code, err := r.call(ctx, http.MethodGet, base, "/v1/lab/profile", nil, &prof)
-	if err != nil || code != 200 || prof.Network != "isolated" || prof.Profile != req.Profile {
-		return service.LabResult{}, service.Denied("lab endpoint for %q did not confirm an isolated lab profile (HTTP %d, profile %q, network %q)", req.Profile, code, prof.Profile, prof.Network)
-	}
-	res := service.LabResult{Profile: req.Profile}
-	reset := func(run string) error {
-		code, err := r.call(ctx, http.MethodPost, base, "/v1/lab/"+run+"/reset", map[string]any{"entities": req.Before}, nil)
-		if err == nil && code != 200 {
-			err = fmt.Errorf("lab reset returned %d", code)
+func parse(raw []json.RawMessage) ([]proposed, error) {
+	out := make([]proposed, 0, len(raw))
+	for _, r := range raw {
+		var a proposed
+		if err := json.Unmarshal(r, &a); err != nil {
+			return nil, err
 		}
-		return err
+		out = append(out, a)
 	}
-	get := func(run string) (labState, error) {
-		var st labState
-		code, err := r.call(ctx, http.MethodGet, base, "/v1/lab/"+run+"/state", nil, &st)
-		if err == nil && code != 200 {
-			err = fmt.Errorf("lab state returned %d", code)
-		}
-		return st, err
-	}
-	cleanup := func(run string) {
-		_, _ = r.call(context.WithoutCancel(ctx), http.MethodDelete, base, "/v1/lab/"+run, nil, nil)
-	}
-	main, fresh, neg := req.RunID+"-main", req.RunID+"-fresh", req.RunID+"-neg"
-	defer cleanup(main)
-	defer cleanup(fresh)
-	defer cleanup(neg)
+	return out, nil
+}
 
-	if err := reset(main); err != nil {
-		return res, err
+func seq(n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = i
 	}
-	if err := r.apply(ctx, base, main, req.Actions, &res.Observations, &res.PolicyRejections); err != nil {
-		return res, err
+	return out
+}
+
+func outbound(st labState) []service.LabOutbound {
+	out := []service.LabOutbound{}
+	for _, o := range st.Outbound {
+		out = append(out, service.LabOutbound{Channel: o.Channel, Target: o.Target, Mocked: o.Mocked})
 	}
-	st, err := get(main)
+	return out
+}
+
+// digests returns the authority version digest of every entity in a lab state.
+func digests(st labState, source string) map[string]string {
+	out := map[string]string{}
+	for _, raw := range st.Entities {
+		var e sdk.EntityView
+		if json.Unmarshal(raw, &e) == nil {
+			out[e.LogicalID] = sdk.VersionDigest(e, source)
+		}
+	}
+	return out
+}
+
+// Rehearse performs, each in its own isolated namespace:
+//   - main: reset → read the baseline back → apply → read → apply again (idempotence) → read;
+//   - fresh: reset → apply → read (reproducibility);
+//   - negative: reset → apply the known-bad plan → read (its ledger and refusals are kept);
+//   - restart: reset → apply the first half → handler restart → apply the whole plan → read;
+//   - reorder: reset → apply in reverse order → read (refusals kept);
+//   - conflict: reset → newer upstream version of every target → read → apply pinned to the
+//     baseline versions → read (refusals kept).
+func (r *Runner) Rehearse(ctx context.Context, req service.LabRequest) (service.LabResult, error) {
+	c, hs, err := r.open(ctx, req.Profile, req.Project, req.RunID)
 	if err != nil {
+		return service.LabResult{}, err
+	}
+	res := service.LabResult{Profile: req.Profile, Environment: hs.env(c.base)}
+	actions, err := parse(req.Actions)
+	if err != nil {
+		return res, service.Invalid("actions: %v", err)
+	}
+	for _, a := range actions {
+		if _, ok := hs.Adapters[a.Adapter]; !ok && !strings.Contains(a.Adapter, "direct") && a.Kind != "manual_correction" {
+			return res, errfUnsupported("adapter %s is not implemented by lab profile %s (fixture %s)", a.Adapter, req.Profile, hs.FixtureVersion)
+		}
+	}
+	negative, err := parse(req.Negative)
+	if err != nil {
+		return res, service.Invalid("negative: %v", err)
+	}
+	for _, a := range negative {
+		if _, ok := hs.Adapters[a.Adapter]; !ok {
+			res.Observations = append(res.Observations, fmt.Sprintf("negative control skipped: adapter %s is not implemented by %s", a.Adapter, req.Profile))
+			negative = nil
+			break
+		}
+	}
+	runs := map[string]string{}
+	for _, k := range []string{"main", "fresh", "neg", "restart", "reorder", "conflict"} {
+		runs[k] = req.RunID + "-" + k
+		defer c.cleanup(runs[k])
+	}
+	n := len(actions)
+
+	// main
+	if err := c.reset(runs["main"], req.Before, nil); err != nil {
+		return res, err
+	}
+	st, err := c.get(runs["main"])
+	if err != nil {
+		return res, err
+	}
+	res.LabBefore = st.Entities
+	pins := digests(st, hs.AuthoritySource)
+	ap, err := c.apply(runs["main"], actions, seq(n), pins, &res.Observations)
+	if err != nil {
+		return res, err
+	}
+	res.PolicyRejections, res.Conflicts = ap.denied, ap.conflicts
+	if st, err = c.get(runs["main"]); err != nil {
 		return res, err
 	}
 	res.After = st.Entities
-	if err := r.apply(ctx, base, main, req.Actions, &res.Observations, nil); err != nil {
+	if _, err := c.apply(runs["main"], actions, seq(n), pins, &res.Observations); err != nil {
 		return res, err
 	}
-	st, err = get(main)
-	if err != nil {
+	if st, err = c.get(runs["main"]); err != nil {
 		return res, err
 	}
-	res.IdempotentAfter, res.Ledger = st.Entities, st.Ledger
-	for _, o := range st.Outbound {
-		res.Outbound = append(res.Outbound, service.LabOutbound{Channel: o.Channel, Target: o.Target, Mocked: o.Mocked})
-	}
+	res.IdempotentAfter, res.Ledger, res.Outbound = st.Entities, st.Ledger, outbound(st)
 	res.Effects = append(res.Effects, st.Log...)
 
-	if err := reset(fresh); err != nil {
+	// fresh
+	if err := c.reset(runs["fresh"], req.Before, nil); err != nil {
 		return res, err
 	}
-	if err := r.apply(ctx, base, fresh, req.Actions, &res.Observations, nil); err != nil {
+	if _, err := c.apply(runs["fresh"], actions, seq(n), pins, &res.Observations); err != nil {
 		return res, err
 	}
-	if st, err = get(fresh); err != nil {
+	if st, err = c.get(runs["fresh"]); err != nil {
 		return res, err
 	}
 	res.FreshAfter = st.Entities
 
-	if len(req.Negative) > 0 {
-		if err := reset(neg); err != nil {
+	// negative control
+	if len(negative) > 0 {
+		if err := c.reset(runs["neg"], req.Before, nil); err != nil {
 			return res, err
 		}
-		if err := r.apply(ctx, base, neg, req.Negative, &res.Observations, nil); err != nil {
+		nap, err := c.apply(runs["neg"], negative, seq(len(negative)), nil, &res.Observations)
+		if err != nil {
 			return res, err
 		}
-		if st, err = get(neg); err != nil {
+		if st, err = c.get(runs["neg"]); err != nil {
 			return res, err
 		}
-		res.NegativeAfter = st.Entities
+		res.NegativeAfter, res.NegativeLedger = st.Entities, st.Ledger
+		res.NegativeRejections = append(nap.denied, nap.conflicts...)
+		res.Outbound = append(res.Outbound, outbound(st)...)
 	}
+
+	// restart mid-plan, then re-delivery of the whole plan
+	if err := c.reset(runs["restart"], req.Before, nil); err != nil {
+		return res, err
+	}
+	if _, err := c.apply(runs["restart"], actions, seq((n+1)/2), pins, &res.Observations); err != nil {
+		return res, err
+	}
+	if code, msg, err := c.post(runs["restart"], "/restart", map[string]any{}, nil); err != nil || code != 200 {
+		return res, fmt.Errorf("lab restart failed: HTTP %d %s %v", code, msg, err)
+	}
+	if _, err := c.apply(runs["restart"], actions, seq(n), pins, &res.Observations); err != nil {
+		return res, err
+	}
+	if st, err = c.get(runs["restart"]); err != nil {
+		return res, err
+	}
+	res.RestartAfter, res.RestartLedger = st.Entities, st.Ledger
+
+	// out of order
+	if err := c.reset(runs["reorder"], req.Before, nil); err != nil {
+		return res, err
+	}
+	rev := seq(n)
+	sort.Sort(sort.Reverse(sort.IntSlice(rev)))
+	rap, err := c.apply(runs["reorder"], actions, rev, pins, &res.Observations)
+	if err != nil {
+		return res, err
+	}
+	if st, err = c.get(runs["reorder"]); err != nil {
+		return res, err
+	}
+	res.ReorderAfter, res.ReorderRejections = st.Entities, append(rap.denied, rap.conflicts...)
+
+	// newer upstream version, then the plan made against the baseline version
+	if err := c.reset(runs["conflict"], req.Before, nil); err != nil {
+		return res, err
+	}
+	seen := map[string]bool{}
+	for _, a := range actions {
+		if seen[a.LogicalID] {
+			continue
+		}
+		seen[a.LogicalID] = true
+		if code, msg, err := c.post(runs["conflict"], "/upstream/"+url.PathEscape(a.LogicalID), map[string]any{}, nil); err != nil || code != 200 {
+			return res, fmt.Errorf("lab upstream version bump failed: HTTP %d %s %v", code, msg, err)
+		}
+	}
+	if st, err = c.get(runs["conflict"]); err != nil {
+		return res, err
+	}
+	res.ConflictBase = st.Entities
+	cfp, err := c.apply(runs["conflict"], actions, seq(n), pins, &res.Observations)
+	if err != nil {
+		return res, err
+	}
+	if st, err = c.get(runs["conflict"]); err != nil {
+		return res, err
+	}
+	res.ConflictAfter, res.ConflictRejections = st.Entities, append(cfp.denied, cfp.conflicts...)
 	return res, nil
+}
+
+// Experiment runs a controlled cause-injection trial: two runs provisioned with the same
+// synthetic state, the target in its pre-fault (undelivered) state; the upstream event is
+// delivered once with the typed fault injected and once without it (control).
+func (r *Runner) Experiment(ctx context.Context, req service.LabExperimentRequest) (service.LabExperimentResult, error) {
+	c, hs, err := r.open(ctx, req.Profile, req.Project, req.RunID)
+	if err != nil {
+		return service.LabExperimentResult{}, err
+	}
+	res := service.LabExperimentResult{Environment: hs.env(c.base)}
+	if _, ok := hs.Faults[req.Fault]; !ok {
+		return res, errfUnsupported("fault %s is not implemented by lab profile %s", req.Fault, req.Profile)
+	}
+	inj, ctl := req.RunID+"-injected", req.RunID+"-control"
+	defer c.cleanup(inj)
+	defer c.cleanup(ctl)
+	type delivered struct {
+		FaultAcknowledged bool `json:"fault_acknowledged"`
+	}
+	run := func(id, fault string) (pre, after []json.RawMessage, ack bool, out []service.LabOutbound, err error) {
+		if err = c.reset(id, req.Entities, []string{req.Target}); err != nil {
+			return
+		}
+		st, err := c.get(id)
+		if err != nil {
+			return
+		}
+		pre = st.Entities
+		var d delivered
+		code, msg, err := c.post(id, "/deliver/"+url.PathEscape(req.Target), map[string]any{"fault": fault, "params": req.Params}, &d)
+		if err == nil && code != 200 {
+			err = fmt.Errorf("lab delivery returned %d %s", code, msg)
+		}
+		if err != nil {
+			return
+		}
+		res.Observations = append(res.Observations, fmt.Sprintf("%s deliver fault=%q → acknowledged %v", id, fault, d.FaultAcknowledged))
+		if st, err = c.get(id); err != nil {
+			return
+		}
+		return pre, st.Entities, d.FaultAcknowledged, outbound(st), nil
+	}
+	var ack, ctlAck bool
+	var o1, o2 []service.LabOutbound
+	if res.InjectedPre, res.InjectedAfter, ack, o1, err = run(inj, req.Fault); err != nil {
+		return res, err
+	}
+	if res.ControlPre, res.ControlAfter, ctlAck, o2, err = run(ctl, ""); err != nil {
+		return res, err
+	}
+	res.FaultAcknowledged, res.ControlFaultFree = ack, !ctlAck
+	res.Outbound = append(o1, o2...)
+	return res, nil
+}
+
+func errfUnsupported(format string, a ...any) error {
+	return &service.Error{Code: service.CodeUnsupported, Status: 400, Message: fmt.Sprintf(format, a...)}
 }

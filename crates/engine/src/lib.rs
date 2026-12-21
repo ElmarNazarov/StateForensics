@@ -68,7 +68,7 @@ pub fn handle(input: &[u8]) -> (String, i32) {
     let op = req.get("op").and_then(J::as_str).unwrap_or("").to_string();
     match op.as_str() {
         "version" => ok(
-            json!({"version": ENGINE_VERSION, "ops": ["normalize", "match", "project", "reconcile", "pipeline", "graph", "explain", "plan", "simulate", "verify", "validate_rules", "keygen", "bundle_create", "bundle_verify"]}),
+            json!({"version": ENGINE_VERSION, "ops": ["normalize", "match", "project", "reconcile", "pipeline", "graph", "explain", "plan", "simulate", "verify", "experiment", "validate_rules", "validate_catalog", "keygen", "bundle_create", "bundle_verify"]}),
         ),
         "normalize" => {
             let r: pipeline::NormalizeReq = tryp!(parse(req));
@@ -137,6 +137,22 @@ pub fn handle(input: &[u8]) -> (String, i32) {
         "verify" => {
             let r: sf_plan::VerifyInput = tryp!(parse(req));
             ok(serde_json::to_value(sf_plan::verify(&r)).unwrap())
+        }
+        "experiment" => {
+            let r: sf_plan::ExperimentInput = tryp!(parse(req));
+            ok(serde_json::to_value(sf_plan::evaluate_experiment(&r)).unwrap())
+        }
+        "validate_catalog" => {
+            #[derive(Deserialize)]
+            struct V {
+                catalog: J,
+            }
+            let r: V = tryp!(parse(req));
+            let errors = match serde_json::from_value::<sf_plan::Catalog>(r.catalog) {
+                Ok(c) => sf_plan::validate_catalog(&c),
+                Err(e) => vec![format!("catalog: {e}")],
+            };
+            ok(json!({"valid": errors.is_empty(), "errors": errors}))
         }
         "validate_rules" => {
             #[derive(Deserialize)]

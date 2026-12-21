@@ -122,6 +122,14 @@ jobs:
           for d in apps/web sdk/typescript; do
             docker run --rm -v "$PWD/$d:/w" -w /w node:22-bookworm npm audit --omit=dev --audit-level=high
           done
+  lab-isolation:
+    # Runtime proof that the lab containers have no egress and cannot reach the core network
+    # (SF-NFR-13): probes run inside the running lab containers on the Compose lab network.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: sh scripts/dev/lab-isolation-check.sh
+
   image:
     runs-on: ubuntu-24.04
     needs: [rust, go, web]

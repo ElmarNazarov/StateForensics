@@ -171,7 +171,7 @@ func New(c *client.Client) *mcp.Server {
 			return result(v)
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "get_evidence_timeline", Description: "Evidence timeline, graph summary and evidence-classed hypotheses for a finding (runs a deterministic investigation if none exists; never uses AI).",
+	mcp.AddTool(s, &mcp.Tool{Name: "get_evidence_timeline", Description: "Evidence timeline, graph summary, evidence-classed hypotheses and completed lab cause-injection experiments for a finding (runs a deterministic investigation if none exists; never uses AI).",
 		Annotations: labWrite},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in FindingIn) (*mcp.CallToolResult, any, error) {
 			if err := need(map[string]string{"project": in.Project, "finding_id": in.FindingID}); err != nil {
@@ -191,7 +191,13 @@ func New(c *client.Client) *mcp.Server {
 			if err := c.Get(ctx, client.P(in.Project, "findings", url.PathEscape(in.FindingID), "hypotheses"), &hyp); err != nil {
 				return fail(err)
 			}
-			return result(map[string]any{"timeline": tl, "hypotheses": hyp})
+			// Completed lab cause-injection experiments of the finding: the evidence behind an
+			// EXPERIMENT_SUPPORTED hypothesis (lab profile and fixture version only).
+			var exps any
+			if err := c.Get(ctx, client.P(in.Project, "findings", url.PathEscape(in.FindingID), "experiments"), &exps); err != nil {
+				return fail(err)
+			}
+			return result(map[string]any{"timeline": tl, "hypotheses": hyp, "experiments": exps})
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "propose_recovery_plan", Description: "Synthesize typed recovery candidates from the approved action catalog and run the reference model. Result is at most MODEL_ONLY; nothing is executed.",
@@ -220,7 +226,7 @@ func New(c *client.Client) *mcp.Server {
 			return result(job)
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "get_recovery_evidence", Description: "Plan, verdict, model and lab trials with checks and mocked outbound effects.", Annotations: readOnly},
+	mcp.AddTool(s, &mcp.Tool{Name: "get_recovery_evidence", Description: "Plan, verdict, model and lab trials with checks and mocked outbound effects, and the ValidatedPlan manifest.", Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in PlanIn) (*mcp.CallToolResult, any, error) {
 			if err := need(map[string]string{"project": in.Project, "plan_id": in.PlanID}); err != nil {
 				return fail(err)
@@ -232,7 +238,12 @@ func New(c *client.Client) *mcp.Server {
 			if err := c.Get(ctx, client.P(in.Project, "recovery-plans", in.PlanID, "trials"), &trials); err != nil {
 				return fail(err)
 			}
-			return result(map[string]any{"plan": plan, "trials": trials})
+			// The ValidatedPlan manifest: evidence digests, checks and versions of the plan.
+			var manifest any
+			if err := c.Get(ctx, client.P(in.Project, "recovery-plans", in.PlanID, "manifest"), &manifest); err != nil {
+				return fail(err)
+			}
+			return result(map[string]any{"plan": plan, "trials": trials, "manifest": manifest})
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "export_forensic_case", Description: "Export a signed, offline-replayable Forensic Case Bundle (metadata and download path; bytes stay on the server). Export needs a human export approval on a recovery plan, so only CONFIRMED_MISMATCH findings can be exported; any other category is refused as UNSUPPORTED.", Annotations: labWrite},
@@ -252,7 +263,7 @@ func New(c *client.Client) *mcp.Server {
 			return result(b)
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "verify_current_state", Description: "Read-only re-reconciliation of a plan's targets against current data: RESOLVED, STILL_MISMATCHED, INCONCLUSIVE or UNKNOWN (no target evaluated). Modifies no source.",
+	mcp.AddTool(s, &mcp.Tool{Name: "verify_current_state", Description: "Read-only re-reconciliation of a plan's targets and the case's other invariants against current data: VERIFIED_CURRENT_STATE, PARTIAL or UNKNOWN, with a reason (STILL_MISMATCHED, INCONCLUSIVE, NOT_EVALUATED, UNAFFECTED_REGRESSION). Modifies no source and infers no operator action.",
 		Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in PlanIn) (*mcp.CallToolResult, any, error) {
 			if err := need(map[string]string{"project": in.Project, "plan_id": in.PlanID}); err != nil {

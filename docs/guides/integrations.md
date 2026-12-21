@@ -76,7 +76,8 @@ for await (const f of c.findings(project, "CONFIRMED_MISMATCH")) console.log(f.l
 
 The Python SDK returns plain dicts. The TypeScript SDK types follow the API: a
 `RecoveryPlan` has `finding_ids`; `VerificationResult` has `status`
-(`RESOLVED | STILL_MISMATCHED | INCONCLUSIVE | UNKNOWN`) and `source_batches`;
+(`VERIFIED_CURRENT_STATE | PARTIAL | UNKNOWN`), `reason`, `changes`, `unaffected` and
+`source_batches`;
 `ReplayResult` has `valid`, `signer`, `trusted`, `signer_matches_supplied_key`,
 `finding_reproduced`, `reproduced_category`, `graph_digest_match`, `files` and `notes`. A
 test checks these types against the API. Finding-level export through either SDK has the

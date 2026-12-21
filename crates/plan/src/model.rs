@@ -43,11 +43,22 @@ pub fn apply(state: &mut LabState, a: &ProposedAction, def: &ActionDef) {
         return;
     }
     let Some(view) = state.entities.get_mut(&a.logical_id) else { return };
+    let mut changed = true;
     match &def.effect {
         ModelEffect::ReconcileToAuthority { source, field, authority_source, authority_field } => {
             let auth = view.sources.get(authority_source).and_then(|s| s.fields.get(authority_field)).cloned();
             if let (Some(v), Some(st)) = (auth, view.sources.get_mut(source)) {
+                changed = !st.present || st.fields.get(field) != Some(&v);
                 st.present = true;
+                st.fields.insert(field.clone(), v);
+                let f = st.fields.clone();
+                st.history.push(f);
+            }
+        }
+        ModelEffect::CopyField { source, field, from_source, from_field } => {
+            let from = view.sources.get(from_source).and_then(|s| s.fields.get(from_field)).cloned();
+            if let (Some(v), Some(st)) = (from, view.sources.get_mut(source)) {
+                changed = st.fields.get(field) != Some(&v);
                 st.fields.insert(field.clone(), v);
                 let f = st.fields.clone();
                 st.history.push(f);
@@ -72,6 +83,11 @@ pub fn apply(state: &mut LabState, a: &ProposedAction, def: &ActionDef) {
         }
         ModelEffect::None => {}
     }
+    // Naturally idempotent actions record an effect only when they change state.
+    if def.idempotency == "natural" && !changed {
+        state.deduplicated.push(a.idempotency_key.clone());
+        return;
+    }
     *state.ledger.entry(a.idempotency_key.clone()).or_default() += 1;
     if def.side_effects.iter().any(|s| s == "mocked_outbound") {
         state.outbound.push(Outbound { channel: format!("{}-notification", def.target_source), target: "mock://lab-outbox".into(), mocked: true });
@@ -92,6 +108,9 @@ pub struct SimInput {
     pub negative_control: Option<Vec<ProposedAction>>,
     #[serde(default)]
     pub precondition_hash: Option<String>,
+    /// Unaffected control entities simulated with the case (must not change).
+    #[serde(default)]
+    pub controls: Vec<EntityView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +121,9 @@ pub struct SimOutput {
     pub rejected: Vec<(usize, String)>,
     pub verify: VerifyOutput,
     pub after_digest: String,
+    /// Refusals of the negative-control plan (it never ran when every action was refused).
+    #[serde(default)]
+    pub negative_rejected: Vec<(usize, String)>,
 }
 
 fn run_plan(before: &[EntityView], actions: &[ProposedAction], cat: &Catalog, pre: Option<&str>) -> (LabState, Vec<(usize, String)>) {
@@ -118,8 +140,14 @@ fn run_plan(before: &[EntityView], actions: &[ProposedAction], cat: &Catalog, pr
 
 pub fn simulate(input: &SimInput) -> SimOutput {
     let pre = input.precondition_hash.as_deref();
-    let (first, rejected) = run_plan(&input.before, &input.actions, &input.catalog, pre);
-    let (fresh, _) = run_plan(&input.before, &input.actions, &input.catalog, pre);
+    let mut start = input.before.clone();
+    for c in &input.controls {
+        if !start.iter().any(|v| v.logical_id == c.logical_id) {
+            start.push(c.clone());
+        }
+    }
+    let (first, rejected) = run_plan(&start, &input.actions, &input.catalog, pre);
+    let (fresh, _) = run_plan(&start, &input.actions, &input.catalog, pre);
     // Idempotence: apply the same plan again on the resulting state.
     let mut again = first.clone();
     for a in &input.actions {
@@ -127,24 +155,38 @@ pub fn simulate(input: &SimInput) -> SimOutput {
             apply(&mut again, a, def);
         }
     }
-    let negative = input.negative_control.as_ref().map(|n| run_plan(&input.before, n, &input.catalog, None).0);
+    // The negative control is a known-bad plan; its refusals are kept, so a plan that never
+    // ran cannot pass as a detected failure.
+    let negative = input.negative_control.as_ref().map(|n| run_plan(&start, n, &input.catalog, None));
     let v = verify(&VerifyInput {
         mode: "model".into(),
         rules: input.rules.clone(),
         cutoff: input.cutoff.clone(),
         completeness: input.completeness.clone(),
-        before: input.before.clone(),
+        before: start.clone(),
         after: first.views(),
         idempotent_after: Some(again.views()),
         fresh_after: Some(fresh.views()),
-        negative_after: negative.as_ref().map(|n| n.views()),
+        negative_after: negative.as_ref().map(|n| n.0.views()),
+        negative_ledger: negative.as_ref().map(|n| n.0.ledger.clone()),
+        negative_rejections: negative.as_ref().map(|n| n.1.iter().map(|(i, e)| format!("action {i}: {e}")).collect()).unwrap_or_default(),
         targets: input.targets.clone(),
         ledger: first.ledger.clone(),
         outbound: first.outbound.clone(),
         lab_profile: None,
         policy_rejections: rejected.iter().map(|(i, e)| format!("action {i}: {e}")).collect(),
         authority_ambiguous: false,
+        controls: input.controls.iter().map(|c| c.logical_id.clone()).collect(),
+        ..Default::default()
     });
     debug_assert!(v.verdict != Verdict::LabVerified);
-    SimOutput { after_digest: first.digest(), after: first.views(), ledger: first.ledger, deduplicated: again.deduplicated, rejected, verify: v }
+    SimOutput {
+        after_digest: first.digest(),
+        after: first.views(),
+        ledger: first.ledger,
+        deduplicated: again.deduplicated,
+        rejected,
+        verify: v,
+        negative_rejected: negative.map(|n| n.1).unwrap_or_default(),
+    }
 }

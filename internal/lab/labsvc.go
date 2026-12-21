@@ -1,95 +1,153 @@
-// Package lab contains the isolated recovery lab: a fixture service implementing the
-// compose-demo@1 profile (an order/reservation system with a warehouse handler) and the
-// runner that rehearses typed actions against it. The lab never holds production
-// credentials and every outbound effect goes to a mock sink (§8.5, §11).
+// Package lab contains the isolated recovery lab: a fixture service that serves one lab
+// profile built on the approved-action SDK (internal/lab/sdk) — compose-demo@1 (an ERP order
+// line / warehouse reservation system) or shipping-demo@1 (an order / shipping system) — and
+// the runner that rehearses typed actions and cause-injection experiments against it. The
+// lab never holds production credentials, accepts only synthetic tokenized state, and every
+// outbound effect goes to a mock sink (§8.5, §11).
 package lab
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"math/big"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/stateforensics/stateforensics/internal/lab/sdk"
 )
 
-// Value mirrors the engine's tagged canonical value.
-type Value struct {
-	T    string  `json:"t"`
-	V    any     `json:"v,omitempty"`
-	Unit *string `json:"unit,omitempty"`
+// Types shared with the SDK (kept as aliases for existing callers).
+type (
+	Value       = sdk.Value
+	SourceState = sdk.SourceState
+	EntityView  = sdk.EntityView
+	Outbound    = sdk.Outbound
+)
+
+// Authentication of runner → lab calls: every call except the profile handshake carries
+// X-SF-Lab-Project, X-SF-Lab-Trial and Authorization: Bearer hex(HMAC-SHA256(secret,
+// "sf-lab/v1\n"+project+"\n"+trial)). A run id must start with "<trial>-", and a run is
+// visible only to the project that created it.
+const (
+	HeaderProject = "X-SF-Lab-Project"
+	HeaderTrial   = "X-SF-Lab-Trial"
+	AuthScheme    = "hmac-sha256/sf-lab/v1"
+)
+
+// Sign returns the per-trial bearer token.
+func Sign(secret []byte, project, trial string) string {
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte("sf-lab/v1\n" + project + "\n" + trial))
+	return hex.EncodeToString(m.Sum(nil))
 }
 
-type SourceState struct {
-	Present    bool               `json:"present"`
-	Fields     map[string]Value   `json:"fields"`
-	LastChange *string            `json:"last_change"`
-	History    []map[string]Value `json:"history"`
-	Evidence   []json.RawMessage  `json:"evidence"`
-	OrderBasis string             `json:"order_basis"`
-}
+// labID is the shape of a synthetic lab logical id (<entity type>:lab-<hex>): the lab refuses
+// any other id, so a real business key cannot be provisioned by mistake.
+var labID = regexp.MustCompile(`^[a-z][a-z0-9_]*:lab-[0-9a-f]{16,64}$`)
 
-type EntityView struct {
-	LogicalID  string                 `json:"logical_id"`
-	EntityType string                 `json:"entity_type"`
-	Identity   string                 `json:"identity"`
-	Parent     *string                `json:"parent"`
-	Sources    map[string]SourceState `json:"sources"`
-}
-
-type Outbound struct {
-	Channel string `json:"channel"`
-	Target  string `json:"target"`
-	Mocked  bool   `json:"mocked"`
-}
-
-type runState struct {
-	Entities map[string]EntityView `json:"-"`
-	Order    []string              `json:"-"`
-	Ledger   map[string]int        `json:"ledger"`
-	Outbound []Outbound            `json:"outbound"`
-	Log      []string              `json:"log"`
-}
-
-// Fixture is the compose-demo@1 lab service. Runs are isolated namespaces created by reset.
+// Fixture serves one lab profile. Runs are isolated namespaces created by reset.
 type Fixture struct {
-	mu   sync.Mutex
-	runs map[string]*runState
-	// MaxRuns bounds memory (resource quota).
-	MaxRuns int
+	profile *sdk.Profile
+	secret  []byte
+	mu      sync.Mutex
+	runs    map[string]*sdk.Run
+	// MaxRuns bounds memory (resource quota); MaxRunsPerProject bounds one project's share.
+	MaxRuns           int
+	MaxRunsPerProject int
+	// MaxEntities bounds one run's provisioned state.
+	MaxEntities int
 }
 
-func NewFixture() *Fixture { return &Fixture{runs: map[string]*runState{}, MaxRuns: 256} }
-
-const Profile = "compose-demo@1"
-
-// Adapters implemented by this fixture. Direct field writes are refused by the lab policy.
-var fixtureAdapters = map[string]string{
-	"warehouse.replay-reservation@1": "replay the authoritative order event into the warehouse reservation handler (idempotent by key)",
-	"warehouse.naive-redelivery@1":   "re-deliver the order event without idempotency (negative control)",
-	"warehouse.recompute-view@1":     "recompute the warehouse projection from its own ledger",
+// NewFixture serves profile p; calls must be signed with secret (an empty secret refuses
+// every call except the handshake).
+func NewFixture(p *sdk.Profile, secret []byte) *Fixture {
+	return &Fixture{profile: p, secret: secret, runs: map[string]*sdk.Run{}, MaxRuns: 256, MaxRunsPerProject: 64, MaxEntities: 2000}
 }
 
 func (f *Fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/v1/lab")
 	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if r.Method == http.MethodGet && path == "/profile" {
+		d := f.profile.Describe()
+		d["outbound"], d["network"], d["auth"] = "mock://outbox", "isolated", AuthScheme
+		writeJSON(w, 200, d)
+		return
+	}
+	project, ok := f.authenticate(r, parts[0])
+	if !ok {
+		writeJSON(w, 401, map[string]string{"code": "UNAUTHENTICATED", "message": "lab calls need a valid per-trial signature"})
+		return
+	}
 	switch {
-	case r.Method == http.MethodGet && path == "/profile":
-		writeJSON(w, 200, map[string]any{"profile": Profile, "adapters": fixtureAdapters, "outbound": "mock://outbox", "network": "isolated"})
 	case r.Method == http.MethodPost && len(parts) == 2 && parts[1] == "reset":
-		f.reset(w, r, parts[0])
+		f.reset(w, r, project, parts[0])
 	case r.Method == http.MethodPost && len(parts) == 3 && parts[1] == "actions":
-		f.action(w, r, parts[0], parts[2])
+		f.action(w, r, project, parts[0], parts[2])
 	case r.Method == http.MethodGet && len(parts) == 2 && parts[1] == "state":
-		f.state(w, parts[0])
+		f.withRun(w, project, parts[0], func(run *sdk.Run) (int, any) { return 200, snapshot(run) })
+	case r.Method == http.MethodPost && len(parts) == 2 && parts[1] == "restart":
+		f.withRun(w, project, parts[0], func(run *sdk.Run) (int, any) { run.Restart(); return 200, map[string]any{"restarts": run.Restarts} })
+	case r.Method == http.MethodPost && len(parts) == 3 && parts[1] == "upstream":
+		f.withRun(w, project, parts[0], func(run *sdk.Run) (int, any) {
+			ent, ok := run.Entities[parts[2]]
+			if !ok {
+				return 409, map[string]string{"code": "CONFLICT", "message": "entity not present in lab state"}
+			}
+			if err := f.profile.Bump(run, ent); err != nil {
+				return sdk.Status(err), map[string]string{"code": "CONFLICT", "message": err.Error()}
+			}
+			return 200, map[string]any{"version": sdk.VersionDigest(*ent, f.profile.AuthoritySource)}
+		})
+	case r.Method == http.MethodPost && len(parts) == 3 && parts[1] == "deliver":
+		var body struct {
+			Fault  string            `json:"fault"`
+			Params map[string]string `json:"params"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"code": "INVALID_INPUT"})
+			return
+		}
+		if body.Fault != "" {
+			if _, ok := f.profile.Fault(body.Fault); !ok {
+				writeJSON(w, 404, map[string]string{"code": "UNSUPPORTED", "message": "fault not implemented by " + f.profile.Name})
+				return
+			}
+		}
+		f.withRun(w, project, parts[0], func(run *sdk.Run) (int, any) {
+			ent, ok := run.Entities[parts[2]]
+			if !ok {
+				return 409, map[string]string{"code": "CONFLICT", "message": "entity not present in lab state"}
+			}
+			injected, err := f.profile.Deliver(run, ent, body.Params, body.Fault)
+			if err != nil {
+				return sdk.Status(err), map[string]string{"code": "CONFLICT", "message": err.Error()}
+			}
+			return 200, map[string]any{"fault_acknowledged": injected, "fault": body.Fault}
+		})
 	case r.Method == http.MethodDelete && len(parts) == 1:
 		f.mu.Lock()
-		delete(f.runs, parts[0])
+		if run, ok := f.runs[parts[0]]; ok && run.Project == project {
+			delete(f.runs, parts[0])
+		}
 		f.mu.Unlock()
 		w.WriteHeader(204)
 	default:
 		writeJSON(w, 404, map[string]string{"code": "NOT_FOUND"})
 	}
+}
+
+// authenticate checks the per-trial signature and that the run belongs to the trial.
+func (f *Fixture) authenticate(r *http.Request, run string) (string, bool) {
+	project, trial := r.Header.Get(HeaderProject), r.Header.Get(HeaderTrial)
+	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if len(f.secret) == 0 || project == "" || trial == "" || tok == "" || !strings.HasPrefix(run, trial+"-") {
+		return "", false
+	}
+	want := Sign(f.secret, project, trial)
+	return project, hmac.Equal([]byte(tok), []byte(want))
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -99,7 +157,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func validRun(id string) bool {
-	if id == "" || len(id) > 80 {
+	if id == "" || len(id) > 120 {
 		return false
 	}
 	for _, c := range id {
@@ -110,170 +168,116 @@ func validRun(id string) bool {
 	return true
 }
 
-func (f *Fixture) reset(w http.ResponseWriter, r *http.Request, run string) {
-	if !validRun(run) {
+// withRun runs fn on the project's run under the lock. A run of another project is
+// reported as not found.
+func (f *Fixture) withRun(w http.ResponseWriter, project, id string, fn func(*sdk.Run) (int, any)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	run, ok := f.runs[id]
+	if !ok || run.Project != project {
+		writeJSON(w, 404, map[string]string{"code": "NOT_FOUND"})
+		return
+	}
+	code, body := fn(run)
+	writeJSON(w, code, body)
+}
+
+func snapshot(run *sdk.Run) map[string]any {
+	ents := make([]sdk.EntityView, 0, len(run.Order))
+	for _, id := range run.Order {
+		ents = append(ents, *run.Entities[id])
+	}
+	return map[string]any{"entities": ents, "ledger": run.Ledger, "outbound": run.Outbound, "log": run.Log, "faults": run.Faults, "restarts": run.Restarts}
+}
+
+func (f *Fixture) reset(w http.ResponseWriter, r *http.Request, project, id string) {
+	if !validRun(id) {
 		writeJSON(w, 400, map[string]string{"code": "INVALID_INPUT"})
 		return
 	}
 	var body struct {
-		Entities []EntityView `json:"entities"`
+		Entities []sdk.EntityView `json:"entities"`
+		// PreFault provisions the entities listed in pre_fault in their undelivered state.
+		PreFault []string `json:"pre_fault"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<20)).Decode(&body); err != nil {
 		writeJSON(w, 400, map[string]string{"code": "INVALID_INPUT", "message": err.Error()})
 		return
 	}
-	st := &runState{Entities: map[string]EntityView{}, Ledger: map[string]int{}, Outbound: []Outbound{}}
-	for _, e := range body.Entities {
-		st.Entities[e.LogicalID] = e
-		st.Order = append(st.Order, e.LogicalID)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, ok := f.runs[run]; !ok && len(f.runs) >= f.MaxRuns {
-		writeJSON(w, 429, map[string]string{"code": "RESOURCE_LIMIT"})
+	if len(body.Entities) > f.MaxEntities {
+		writeJSON(w, 429, map[string]string{"code": "RESOURCE_LIMIT", "message": "too many entities for one lab run"})
 		return
 	}
-	f.runs[run] = st
-	writeJSON(w, 200, map[string]any{"run": run, "entities": len(body.Entities)})
-}
-
-func (f *Fixture) state(w http.ResponseWriter, run string) {
+	pre := map[string]bool{}
+	for _, id := range body.PreFault {
+		pre[id] = true
+	}
+	run := sdk.NewRun(project)
+	for _, e := range body.Entities {
+		// Only synthetic, tokenized state: lab ids, no source evidence.
+		if !labID.MatchString(e.LogicalID) || (e.Parent != nil && !labID.MatchString(*e.Parent)) {
+			writeJSON(w, 400, map[string]string{"code": "INVALID_INPUT", "message": "lab state must use synthetic lab ids (<type>:lab-<hex>)"})
+			return
+		}
+		for _, st := range e.Sources {
+			if len(st.Evidence) > 0 {
+				writeJSON(w, 400, map[string]string{"code": "INVALID_INPUT", "message": "lab state must not carry source evidence"})
+				return
+			}
+		}
+		c := e.Clone()
+		if pre[c.LogicalID] {
+			c = f.profile.PreFault(c)
+		}
+		run.Entities[c.LogicalID] = &c
+		run.Order = append(run.Order, c.LogicalID)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	st, ok := f.runs[run]
-	if !ok {
+	if old, ok := f.runs[id]; ok && old.Project != project {
 		writeJSON(w, 404, map[string]string{"code": "NOT_FOUND"})
 		return
 	}
-	ents := make([]EntityView, 0, len(st.Order))
-	for _, id := range st.Order {
-		ents = append(ents, st.Entities[id])
+	if _, ok := f.runs[id]; !ok {
+		mine := 0
+		for _, x := range f.runs {
+			if x.Project == project {
+				mine++
+			}
+		}
+		if len(f.runs) >= f.MaxRuns || mine >= f.MaxRunsPerProject {
+			writeJSON(w, 429, map[string]string{"code": "RESOURCE_LIMIT"})
+			return
+		}
 	}
-	writeJSON(w, 200, map[string]any{"entities": ents, "ledger": st.Ledger, "outbound": st.Outbound, "log": st.Log})
+	f.runs[id] = run
+	writeJSON(w, 200, map[string]any{"run": id, "entities": len(body.Entities)})
 }
 
-type actionReq struct {
-	LogicalID      string            `json:"logical_id"`
-	Params         map[string]string `json:"params"`
-	IdempotencyKey string            `json:"idempotency_key"`
-}
-
-func (f *Fixture) action(w http.ResponseWriter, r *http.Request, run, adapter string) {
-	var req actionReq
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+func (f *Fixture) action(w http.ResponseWriter, r *http.Request, project, id, adapter string) {
+	var a sdk.Action
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&a); err != nil {
 		writeJSON(w, 400, map[string]string{"code": "INVALID_INPUT"})
 		return
 	}
-	if strings.HasSuffix(adapter, "direct-set@1") || strings.Contains(adapter, "direct") {
-		writeJSON(w, 403, map[string]string{"code": "POLICY_DENIED", "message": "direct state mutation is not an approved lab action"})
-		return
-	}
-	if _, ok := fixtureAdapters[adapter]; !ok {
-		writeJSON(w, 404, map[string]string{"code": "UNSUPPORTED", "message": "adapter not implemented by " + Profile})
-		return
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	st, ok := f.runs[run]
-	if !ok {
-		writeJSON(w, 404, map[string]string{"code": "NOT_FOUND"})
-		return
-	}
-	ent, ok := st.Entities[req.LogicalID]
-	if !ok {
-		writeJSON(w, 409, map[string]string{"code": "CONFLICT", "message": "entity not present in lab state"})
-		return
-	}
-	switch adapter {
-	case "warehouse.replay-reservation@1":
-		if req.IdempotencyKey == "" {
-			writeJSON(w, 400, map[string]string{"code": "INVALID_INPUT", "message": "idempotency_key required"})
-			return
-		}
-		if st.Ledger[req.IdempotencyKey] > 0 {
-			st.Log = append(st.Log, "dedup "+req.IdempotencyKey)
-			writeJSON(w, 200, map[string]any{"applied": false, "deduplicated": true})
-			return
-		}
-		erp, ok1 := ent.Sources["erp"]
-		qty, ok2 := erp.Fields["quantity"]
-		if !ok1 || !ok2 {
-			writeJSON(w, 409, map[string]string{"code": "CONFLICT", "message": "authoritative order event not available"})
-			return
-		}
-		wh := ent.Sources["warehouse"]
-		if wh.Fields == nil {
-			wh.Fields = map[string]Value{}
-		}
-		wh.Present = true
-		wh.Fields["reserved"] = qty
-		wh.History = append(wh.History, copyFields(wh.Fields))
-		ent.Sources["warehouse"] = wh
-		st.Ledger[req.IdempotencyKey]++
-		st.Outbound = append(st.Outbound, Outbound{Channel: "reservation.updated", Target: "mock://outbox", Mocked: true})
-		st.Log = append(st.Log, "replay "+req.LogicalID)
-	case "warehouse.naive-redelivery@1":
-		// The entity may have no warehouse state yet (missing reservation): start empty.
-		if ent.Sources == nil {
-			ent.Sources = map[string]SourceState{}
-		}
-		wh := ent.Sources["warehouse"]
-		if wh.Fields == nil {
-			wh.Fields = map[string]Value{}
-		}
-		wh.Present = true
-		cur := wh.Fields["reserved"]
-		add := req.Params["qty"]
-		if add == "" {
-			if q, ok := ent.Sources["erp"].Fields["quantity"]; ok {
-				add = fmt.Sprint(q.V)
-			}
-		}
-		sum, err := addDec(fmt.Sprint(cur.V), add)
+	f.withRun(w, project, id, func(run *sdk.Run) (int, any) {
+		res, err := sdk.Apply(f.profile, run, adapter, a)
 		if err != nil {
-			writeJSON(w, 400, map[string]string{"code": "INVALID_INPUT", "message": err.Error()})
-			return
+			code := "CONFLICT"
+			var e *sdk.Error
+			if ok := asErr(err, &e); ok {
+				code = e.Code
+			}
+			return sdk.Status(err), map[string]string{"code": code, "message": err.Error()}
 		}
-		wh.Fields["reserved"] = Value{T: "dec", V: sum, Unit: cur.Unit}
-		wh.History = append(wh.History, copyFields(wh.Fields))
-		ent.Sources["warehouse"] = wh
-		st.Ledger[req.IdempotencyKey]++ // no dedup: duplicates show up in the ledger
-		st.Log = append(st.Log, "naive redelivery "+req.LogicalID)
-	case "warehouse.recompute-view@1":
-		st.Log = append(st.Log, "recompute "+req.LogicalID)
-	}
-	st.Entities[req.LogicalID] = ent
-	writeJSON(w, 200, map[string]any{"applied": true})
+		return 200, res
+	})
 }
 
-func copyFields(m map[string]Value) map[string]Value {
-	out := make(map[string]Value, len(m))
-	for k, v := range m {
-		out[k] = v
+func asErr(err error, target **sdk.Error) bool {
+	e, ok := err.(*sdk.Error)
+	if ok {
+		*target = e
 	}
-	return out
-}
-
-func addDec(a, b string) (string, error) {
-	x, ok := new(big.Rat).SetString(strings.TrimSpace(a))
-	if !ok {
-		x = new(big.Rat)
-	}
-	y, ok := new(big.Rat).SetString(strings.TrimSpace(b))
-	if !ok {
-		return "", fmt.Errorf("invalid decimal %q", b)
-	}
-	z := new(big.Rat).Add(x, y)
-	if z.IsInt() {
-		return z.Num().String(), nil
-	}
-	scale := max(fracDigits(a), fracDigits(b))
-	return z.FloatString(scale), nil
-}
-
-func fracDigits(s string) int {
-	if i := strings.IndexByte(s, '.'); i >= 0 {
-		return len(s) - i - 1
-	}
-	return 0
+	return ok
 }

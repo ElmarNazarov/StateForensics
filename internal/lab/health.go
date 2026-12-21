@@ -22,12 +22,9 @@ func (r *Runner) CheckHealth(ctx context.Context) []service.LabHealth {
 			out = append(out, service.LabHealth{Profile: p, Detail: "endpoint is neither loopback nor an allowlisted lab host (SF_LAB_ALLOW_HOSTS)"})
 			continue
 		}
-		var prof struct {
-			Profile  string            `json:"profile"`
-			Network  string            `json:"network"`
-			Adapters map[string]string `json:"adapters"`
-		}
-		code, err := r.call(ctx, http.MethodGet, base, "/v1/lab/profile", nil, &prof)
+		// The same unauthenticated handshake open performs before a trial.
+		var prof handshake
+		code, _, err := (&conn{r: r, ctx: ctx, base: base}).call(http.MethodGet, "/v1/lab/profile", nil, &prof)
 		switch {
 		case err != nil:
 			out = append(out, service.LabHealth{Profile: p, Detail: "unreachable: " + err.Error()})

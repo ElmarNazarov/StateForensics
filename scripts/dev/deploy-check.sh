@@ -23,6 +23,9 @@ if [ $? -ne 0 ]; then bad "helm template (defaults): $out"; else
   has "$out" "claimName: sf-stateforensics-data" && ok "pods mount the shared data claim" || bad "pods must mount the shared data claim"
   has "$out" "prometheus.io/scrape" && has "$out" "SF_METRICS_LISTEN" && ok "pods expose /metrics with scrape annotations" || bad "pods must expose /metrics (metrics.enabled)"
   has "$out" 'SF_OTEL_EXPORTER' && has "$out" '"none"' && ! has "$out" "OTEL_EXPORTER_OTLP_ENDPOINT" && ok "trace export is off by default" || bad "trace export must be off by default"
+  # The lab NetworkPolicy denies all egress and admits ingress only from api and worker.
+  np=$(printf '%s\n' "$out" | awk '/^---/{p=0} /name: sf-stateforensics-lab-isolation/{p=1} p')
+  if has "$np" "policyTypes: \[Ingress, Egress\]" && has "$np" "egress: \[\]" && has "$np" "values: \[api, worker\]"; then ok "lab NetworkPolicy: no egress, ingress from api/worker only"; else bad "lab NetworkPolicy must deny egress and admit only api/worker"; fi
 
 fi
 
