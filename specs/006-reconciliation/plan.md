@@ -17,3 +17,4 @@
 ## Decisions
 
 - Toolchains and container builds: `docs/adr/0001-toolchain-and-build-environment.md`.
+- Knowledge-time completeness, gap closure and attestation, stream watermarks, API completeness: `docs/adr/0004-knowledge-time-cutoffs.md` and `specs/013-knowledge-time-completeness/` (supersedes ADR-0003 decision 1).
