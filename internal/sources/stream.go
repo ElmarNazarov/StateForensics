@@ -237,7 +237,7 @@ func (c *streamConnector) kafka(ctx context.Context, pos map[string]int64, limit
 			return nil, nil
 		}
 		cl, err := kgo.NewClient(kgo.SeedBrokers(c.brokers...), kgo.ConsumePartitions(assign),
-			kgo.FetchIsolationLevel(kgo.ReadCommitted()), kgo.DisableAutoCommit(),
+			kgo.FetchIsolationLevel(kgo.ReadCommitted()), // no consumer group: nothing is ever committed
 			kgo.Dialer(egressDialer(c.env.AllowHosts)))
 		if err != nil {
 			return nil, err
