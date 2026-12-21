@@ -34,12 +34,19 @@ func TestResourcesListIsPagedWithAPICursorsAndScoped(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	owner := client.InProcess(e.h, e.owner)
+	// The agent token lacks the write scope that creating a project needs: create them with a
+	// full token of the same subject; the agent token still sees them.
+	fullTok, _, err := auth.IssueToken(ctx, e.st, "alice", nil, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := client.InProcess(e.h, fullTok)
 	want := map[string]bool{e.prj: true}
 	for i := range 2 {
 		var p struct {
 			ID string `json:"id"`
 		}
-		if err := owner.Post(ctx, "/v1/projects", map[string]any{"name": fmt.Sprintf("p%d", i)}, &p); err != nil {
+		if err := full.Post(ctx, "/v1/projects", map[string]any{"name": fmt.Sprintf("p%d", i)}, &p); err != nil {
 			t.Fatal(err)
 		}
 		want[p.ID] = true

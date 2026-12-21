@@ -121,8 +121,9 @@ func (s *Server) pluginConformance(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listPluginConformance(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListPluginConformance(r.Context(), pp(r, "plugin"))
-	s.respond(w, r, 200, page[domain.PluginConformance]{Items: v}, err)
+	paged(s, w, r, func(x domain.PluginConformance) string { return x.ID }, func() ([]domain.PluginConformance, error) {
+		return s.Svc.ListPluginConformance(r.Context(), pp(r, "plugin"))
+	})
 }
 
 func (s *Server) revokePlugin(w http.ResponseWriter, r *http.Request) {

@@ -141,12 +141,14 @@ type tokenView struct {
 }
 
 func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListTokens(r.Context(), r.URL.Query().Get("subject"))
-	items := make([]tokenView, 0, len(v))
-	for _, t := range v {
-		items = append(items, tokenView{APIToken: t})
-	}
-	s.respond(w, r, 200, page[tokenView]{Items: items}, err)
+	paged(s, w, r, func(x tokenView) string { return x.ID }, func() ([]tokenView, error) {
+		v, err := s.Svc.ListTokens(r.Context(), r.URL.Query().Get("subject"))
+		items := make([]tokenView, 0, len(v))
+		for _, t := range v {
+			items = append(items, tokenView{APIToken: t})
+		}
+		return items, err
+	})
 }
 
 func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) {

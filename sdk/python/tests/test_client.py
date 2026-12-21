@@ -61,7 +61,7 @@ class Fake(BaseHTTPRequestHandler):
         if self.path == "/v1/tokens":
             return self._send(201, {"token": "sf_new", "id": "tok_3", "expires_at": "2026-12-27T00:00:00Z", "scopes": body.get("scopes"), "sources": body.get("sources")})
         if self.path == "/v1/tokens/tok_1/revoke":
-            return self._send(200, {"id": "tok_1", "revoked_at": "2026-12-20T00:00:00Z", "revoked_by": "alice"})
+            return self._send(200, {"id": "tok_1", "subject": "s", "revoked": True, "revoked_at": "2026-12-20T00:00:00Z", "revoked_by": "alice"})
         if self.path.endswith("/approvals"):
             return self._send(403, {"code": "POLICY_DENIED", "detail": "author cannot approve", "status": 403, "request_id": "req_2"}, "application/problem+json")
         self._send(404, {"code": "NOT_FOUND", "detail": "nope"})
