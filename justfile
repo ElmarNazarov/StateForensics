@@ -95,6 +95,10 @@ audit:
     {{go_run}} sh -c "go install golang.org/x/vuln/cmd/govulncheck@v1.11.0 && govulncheck ./cmd/... ./internal/..."
     {{node_run}} sh -c "cd apps/web && npm audit --omit=dev --audit-level=high && cd ../../sdk/typescript && npm audit --omit=dev --audit-level=high"
 
+# Runtime proof that the lab containers have no egress and cannot reach the core network.
+lab-isolation-check:
+    sh scripts/dev/lab-isolation-check.sh
+
 demo:
     docker compose -f deploy/compose/docker-compose.yml up --build -d
 
