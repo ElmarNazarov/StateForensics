@@ -450,3 +450,167 @@ func TestRestoreRecomputesAuditHashChain(t *testing.T) {
 		t.Fatalf("re-serialised details must verify: %v", err)
 	}
 }
+
+// Object writes are journaled (one appended record each) instead of rewriting objects.json
+// on every write, so a write costs O(record) rather than O(all objects) (SF-NFR-01: a
+// 1M-row local run stores snapshot membership, checkpoints and findings). Every kind of
+// write survives a restart from the journal alone.
+func TestFileStoreJournalReplaysEveryWriteAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	s, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type obj struct {
+		ID    string `json:"id"`
+		State string `json:"state"`
+	}
+	_ = s.Create(ctx, KJob, "p", "a", obj{"a", "QUEUED"})
+	_ = s.Create(ctx, KJob, "p", "b", obj{"b", "QUEUED"})
+	var o obj
+	_ = s.Update(ctx, KJob, "p", "a", &o, func() error { o.State = "DONE"; return nil })
+	_ = s.Put(ctx, KProject, "p", "p", obj{"p", "x"})
+	_ = s.Delete(ctx, KJob, "p", "b")
+	if err := s.CommitCheckpoint(ctx, "p", domain.Checkpoint{ID: "src|0", SourceID: "src", Partition: "0", Cursor: "10"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.AcquireLease(ctx, "job:a", "w1", time.Hour); !ok {
+		t.Fatal("lease")
+	}
+	_, _ = s.AcquireLease(ctx, "job:b", "w1", time.Hour)
+	_ = s.ReleaseLease(ctx, "job:b", "w1")
+	if _, err := s.ClaimIdempotency(ctx, "p", "k", "h", "job-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "objects.json")); !os.IsNotExist(err) {
+		t.Fatalf("small writes must be journaled, not rewrite objects.json (stat: %v)", err)
+	}
+	_ = s.Close()
+
+	s2, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if err := s2.Get(ctx, KJob, "p", "a", &o); err != nil || o.State != "DONE" {
+		t.Fatalf("update not replayed: %v %+v", err, o)
+	}
+	if err := s2.Get(ctx, KJob, "p", "b", &o); err != ErrNotFound {
+		t.Fatalf("delete not replayed: %v", err)
+	}
+	if err := s2.Get(ctx, KProject, "p", "p", &o); err != nil {
+		t.Fatalf("put not replayed: %v", err)
+	}
+	if err := s2.CommitCheckpoint(ctx, "p", domain.Checkpoint{ID: "src|0", SourceID: "src", Partition: "0", Cursor: "11"}, 1); err != nil {
+		t.Fatalf("checkpoint seq not replayed: %v", err)
+	}
+	if ok, _ := s2.AcquireLease(ctx, "job:a", "w2", time.Hour); ok {
+		t.Fatal("held lease not replayed")
+	}
+	if ok, _ := s2.AcquireLease(ctx, "job:b", "w2", time.Hour); !ok {
+		t.Fatal("released lease not replayed")
+	}
+	if id, err := s2.ClaimIdempotency(ctx, "p", "k", "h", "job-2"); err != nil || id != "job-1" {
+		t.Fatalf("idempotency claim not replayed: %v %s", err, id)
+	}
+}
+
+// Compaction writes a new objects.json and then empties the journal. A crash between the two
+// leaves journal records of the previous generation, which must not be replayed over the
+// newer snapshot: here they would resurrect a deleted project's objects.
+func TestFileStoreIgnoresJournalOfOlderGeneration(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	s, _ := NewFileStore(dir)
+	_ = s.Put(ctx, KProject, "gone", "gone", map[string]string{"id": "gone"})
+	_ = s.Put(ctx, KSource, "gone", "s1", map[string]string{"id": "s1"})
+	_ = s.Put(ctx, KProject, "kept", "kept", map[string]string{"id": "kept"})
+	stale, err := os.ReadFile(filepath.Join(dir, "objects.log"))
+	if err != nil || len(stale) == 0 {
+		t.Fatalf("journal: %v", err)
+	}
+	if err := s.DeleteProject(ctx, "gone"); err != nil { // compacts
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	// Simulate the crash: the old generation's records are still in the journal.
+	if err := os.WriteFile(filepath.Join(dir, "objects.log"), stale, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]string
+	if err := s2.Get(ctx, KSource, "gone", "s1", &m); err != ErrNotFound {
+		t.Fatalf("stale journal resurrected a deleted object: %v", err)
+	}
+	if err := s2.Get(ctx, KProject, "kept", "kept", &m); err != nil {
+		t.Fatalf("snapshot object lost: %v", err)
+	}
+	// Writes after the reopen are replayed (current generation) despite the stale prefix.
+	_ = s2.Put(ctx, KProject, "new", "new", map[string]string{"id": "new"})
+	_ = s2.Close()
+	s3, _ := NewFileStore(dir)
+	defer s3.Close()
+	if err := s3.Get(ctx, KProject, "new", "new", &m); err != nil {
+		t.Fatalf("current-generation write lost: %v", err)
+	}
+	if err := s3.Get(ctx, KSource, "gone", "s1", &m); err != ErrNotFound {
+		t.Fatalf("stale journal resurrected a deleted object after reopen: %v", err)
+	}
+}
+
+// A crash during a journal append leaves a torn last record: it is dropped, the rest stays.
+func TestFileStoreJournalToleratesTornTail(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	s, _ := NewFileStore(dir)
+	_ = s.Put(ctx, KProject, "p", "p", map[string]string{"id": "p"})
+	_ = s.Close()
+	fh, err := os.OpenFile(filepath.Join(dir, "objects.log"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fh.WriteString(`{"epoch":0,"op":"put","kind":"job","proj`)
+	_ = fh.Close()
+	s2, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("torn journal tail must not make the store unloadable: %v", err)
+	}
+	defer s2.Close()
+	var m map[string]string
+	if err := s2.Get(ctx, KProject, "p", "p", &m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The journal is compacted into objects.json once it outgrows the snapshot, and the state is
+// the same after a restart either way.
+func TestFileStoreCompactsJournal(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	s, _ := NewFileStore(dir)
+	big := strings.Repeat("x", 64<<10)
+	for i := 0; i < 400; i++ { // ~25 MiB of journal: more than the compaction floor
+		_ = s.Put(ctx, KJob, "p", fmt.Sprintf("j%03d", i%20), map[string]string{"id": fmt.Sprint(i), "pad": big})
+	}
+	fi, err := os.Stat(filepath.Join(dir, "objects.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() > 20<<20 {
+		t.Fatalf("journal not compacted: %d bytes", fi.Size())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "objects.json")); err != nil {
+		t.Fatalf("compaction wrote no snapshot: %v", err)
+	}
+	_ = s.Close()
+	s2, _ := NewFileStore(dir)
+	defer s2.Close()
+	var m map[string]string
+	if err := s2.Get(ctx, KJob, "p", "j019", &m); err != nil || m["id"] != "399" {
+		t.Fatalf("state after compaction and restart: %v %s", err, m["id"])
+	}
+}

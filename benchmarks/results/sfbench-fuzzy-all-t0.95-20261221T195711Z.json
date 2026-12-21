@@ -1,0 +1,931 @@
+{
+  "environment": {
+    "cpus": 20,
+    "engine_bin": "/target/release/sf-engine",
+    "go": "go1.27.5",
+    "goarch": "amd64",
+    "goos": "linux"
+  },
+  "generated_at": "2026-12-21T19:57:11Z",
+  "holdout_digest": "sha256:4cd11c8dd98acd363cffe93fe2e1348743d54d822954199965bb0de831f87c6c",
+  "misses": [
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00002",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00002",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00004",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-100-00004"
+      ],
+      "top_score": 0.965965,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00031",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00032",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00038",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-100-00042"
+      ],
+      "top_score": 0.972593,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00042",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00046",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00043",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00047",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00045",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00049",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00058",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00060",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00076",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-100-00081"
+      ],
+      "top_score": 0.965965,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00092",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-100-00094"
+      ],
+      "top_score": 0.964133,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00101",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00105",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00110",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-100-00117"
+      ],
+      "top_score": 0.97193,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-02",
+      "doc_id": "LG-101-00003",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-101-00003",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-02",
+      "doc_id": "LG-101-00020",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-101-00024",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-02",
+      "doc_id": "LG-101-00062",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-101-00063"
+      ],
+      "top_score": 0.97193,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-02",
+      "doc_id": "LG-101-00075",
+      "kind": "distractor_sister_company_no_legal_form",
+      "truth": "payment:PO-101-00080",
+      "reason": "fuzzy_margin_insufficient",
+      "candidates": [
+        "payment:PO-101-00081",
+        "payment:PO-101-00080"
+      ],
+      "top_score": 0.980952,
+      "outcome": "fp_wrong"
+    },
+    {
+      "case": "FP-02",
+      "doc_id": "LG-101-00086",
+      "kind": "distractor_other_business_deletion",
+      "truth": "payment:PO-101-00087",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-02",
+      "doc_id": "LG-101-00089",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-101-00093",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-02",
+      "doc_id": "LG-101-00093",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-101-00097",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-03",
+      "doc_id": "LG-102-00035",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-102-00034",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-03",
+      "doc_id": "LG-102-00040",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-102-00040"
+      ],
+      "top_score": 0.96912,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-03",
+      "doc_id": "LG-102-00060",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-102-00060"
+      ],
+      "top_score": 0.965965,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-03",
+      "doc_id": "LG-102-00073",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-102-00076",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-03",
+      "doc_id": "LG-102-00100",
+      "kind": "deletion",
+      "truth": "payment:PO-102-00102",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-03",
+      "doc_id": "LG-102-00106",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-102-00109",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00006",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-103-00007"
+      ],
+      "top_score": 0.967619,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00007",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-103-00008"
+      ],
+      "top_score": 0.952281,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00018",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-103-00023",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00041",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-103-00050",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00064",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-103-00073",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00075",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-103-00085",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00094",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-103-00100"
+      ],
+      "top_score": 0.957222,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00096",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-103-00103",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00097",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-103-00104"
+      ],
+      "top_score": 0.962424,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-05",
+      "doc_id": "LG-104-00002",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-104-00003"
+      ],
+      "top_score": 0.97193,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-05",
+      "doc_id": "LG-104-00008",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-104-00009"
+      ],
+      "top_score": 0.967619,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-05",
+      "doc_id": "LG-104-00017",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-104-00020",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-05",
+      "doc_id": "LG-104-00019",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-104-00022"
+      ],
+      "top_score": 0.958519,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-05",
+      "doc_id": "LG-104-00031",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-104-00030"
+      ],
+      "top_score": 0.969444,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-05",
+      "doc_id": "LG-104-00037",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-104-00037",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-05",
+      "doc_id": "LG-104-00042",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-104-00044"
+      ],
+      "top_score": 0.967619,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-05",
+      "doc_id": "LG-104-00044",
+      "kind": "typo",
+      "truth": "payment:PO-104-00046",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-05",
+      "doc_id": "LG-104-00090",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-104-00092",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-06",
+      "doc_id": "LG-105-00007",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-105-00009"
+      ],
+      "top_score": 0.97193,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-06",
+      "doc_id": "LG-105-00072",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-105-00077",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-06",
+      "doc_id": "LG-105-00073",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-105-00078"
+      ],
+      "top_score": 0.97193,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-06",
+      "doc_id": "LG-105-00078",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-105-00086"
+      ],
+      "top_score": 0.952281,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-06",
+      "doc_id": "LG-105-00086",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-105-00088",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-06",
+      "doc_id": "LG-105-00091",
+      "kind": "deletion",
+      "truth": "payment:PO-105-00093",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-06",
+      "doc_id": "LG-105-00096",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-105-00100"
+      ],
+      "top_score": 0.961905,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-06",
+      "doc_id": "LG-105-00097",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-105-00101"
+      ],
+      "top_score": 0.962092,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FP-06",
+      "doc_id": "LG-105-00104",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-105-00114",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00002",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-6-00003",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00060",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-6-00068"
+      ],
+      "top_score": 0.956244,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00065",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-6-00075",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00091",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-6-00102"
+      ],
+      "top_score": 0.973333,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00092",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-6-00103",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00094",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-6-00105"
+      ],
+      "top_score": 0.956244,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00099",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-6-00111",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-02",
+      "doc_id": "LG-7-00001",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-7-00001"
+      ],
+      "top_score": 0.964133,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FH-02",
+      "doc_id": "LG-7-00029",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-7-00036",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-02",
+      "doc_id": "LG-7-00041",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-7-00054",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-02",
+      "doc_id": "LG-7-00067",
+      "kind": "distractor_sister_company_no_legal_form",
+      "truth": "payment:PO-7-00079",
+      "reason": "fuzzy_margin_insufficient",
+      "candidates": [
+        "payment:PO-7-00080",
+        "payment:PO-7-00079"
+      ],
+      "top_score": 0.97037,
+      "outcome": "fp_wrong"
+    },
+    {
+      "case": "FH-02",
+      "doc_id": "LG-7-00087",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-7-00098"
+      ],
+      "top_score": 0.962092,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FH-02",
+      "doc_id": "LG-7-00098",
+      "kind": "distractor_sister_company_typo",
+      "truth": "payment:PO-7-00114",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00010",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00012",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00019",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00024",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00022",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00027",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00032",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00031",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00051",
+      "kind": "deletion",
+      "truth": "payment:PO-8-00057",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00059",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-8-00059"
+      ],
+      "top_score": 0.973935,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00072",
+      "kind": "typo",
+      "truth": "payment:PO-8-00081",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00099",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-8-00111"
+      ],
+      "top_score": 0.97037,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00100",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00113",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-04",
+      "doc_id": "LG-9-00010",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-9-00012",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-04",
+      "doc_id": "LG-9-00017",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-9-00021",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-04",
+      "doc_id": "LG-9-00019",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-9-00024"
+      ],
+      "top_score": 0.965965,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FH-04",
+      "doc_id": "LG-9-00065",
+      "kind": "hard_negative_sister_company",
+      "truth": "none",
+      "reason": "fuzzy_requires_review",
+      "candidates": [
+        "payment:PO-9-00067"
+      ],
+      "top_score": 0.967582,
+      "outcome": "fp_negative"
+    },
+    {
+      "case": "FH-04",
+      "doc_id": "LG-9-00073",
+      "kind": "typo",
+      "truth": "payment:PO-9-00079",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-04",
+      "doc_id": "LG-9-00102",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-9-00110",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    }
+  ],
+  "policy": {
+    "fuzzy": {
+      "blockingKeys": [
+        "day"
+      ],
+      "enabled": true,
+      "features": [
+        {
+          "field": "customer",
+          "kind": "jaro_winkler",
+          "weight": 2
+        },
+        {
+          "field": "amount",
+          "kind": "decimal_close",
+          "param": "0.01",
+          "weight": 1
+        }
+      ],
+      "margin": 0.05,
+      "maxBlockSize": 1000,
+      "maxCandidates": 5,
+      "threshold": 0.95
+    }
+  },
+  "requirement": "SF-NFR-07 (fuzzy precision on locked labelled candidates)",
+  "split": "all",
+  "status": "MEASURED",
+  "suite": "fuzzy",
+  "summary": {
+    "cases": 10,
+    "legacy_records": 1122,
+    "positives": 705,
+    "negatives": 360,
+    "ambiguous": 57,
+    "outcomes": {
+      "ambiguous_held": 57,
+      "fn": 47,
+      "fp_negative": 31,
+      "fp_wrong": 2,
+      "tn": 329,
+      "tp": 656
+    },
+    "top1_precision": 0.9521044992743106,
+    "top1_precision_ci95": [
+      0.9335,
+      0.9657
+    ],
+    "clear_winner_precision": 0.952887537993921,
+    "clear_winner_precision_ci95": [
+      0.9339,
+      0.9666
+    ],
+    "top1_recall": 0.9304964539007092,
+    "recall_at_k": 0.9333333333333333,
+    "ambiguous_held_rate": 1,
+    "outcomes_by_kind": {
+      "case": {
+        "tp": 88
+      },
+      "deletion": {
+        "fn": 3,
+        "tp": 64
+      },
+      "distractor_other_business_case": {
+        "tp": 12
+      },
+      "distractor_other_business_deletion": {
+        "fn": 1,
+        "tp": 8
+      },
+      "distractor_other_business_exact": {
+        "tp": 10
+      },
+      "distractor_other_business_no_legal_form": {
+        "tp": 11
+      },
+      "distractor_other_business_punctuation": {
+        "tp": 11
+      },
+      "distractor_other_business_transposition": {
+        "tp": 8
+      },
+      "distractor_other_business_typo": {
+        "tp": 8
+      },
+      "distractor_sister_company_case": {
+        "tp": 6
+      },
+      "distractor_sister_company_deletion": {
+        "tp": 5
+      },
+      "distractor_sister_company_exact": {
+        "tp": 5
+      },
+      "distractor_sister_company_no_legal_form": {
+        "fp_wrong": 2,
+        "tp": 6
+      },
+      "distractor_sister_company_punctuation": {
+        "tp": 8
+      },
+      "distractor_sister_company_transposition": {
+        "tp": 9
+      },
+      "distractor_sister_company_typo": {
+        "fn": 1,
+        "tp": 3
+      },
+      "duplicate_order": {
+        "ambiguous_held": 57
+      },
+      "exact": {
+        "tp": 89
+      },
+      "fee_deducted": {
+        "fn": 39
+      },
+      "hard_negative_amount": {
+        "tn": 85
+      },
+      "hard_negative_sister_company": {
+        "fp_negative": 31,
+        "tn": 4
+      },
+      "negative_unrelated": {
+        "tn": 240
+      },
+      "no_legal_form": {
+        "tp": 75
+      },
+      "punctuation": {
+        "tp": 83
+      },
+      "transposition": {
+        "tp": 74
+      },
+      "typo": {
+        "fn": 3,
+        "tp": 73
+      }
+    },
+    "total_seconds": 13.118148893
+  }
+}

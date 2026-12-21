@@ -133,6 +133,31 @@ bench-ops *args:
 bench-replay split="all": engine
     {{go_run}} go run ./benchmarks/sfbench -split {{split}} -replay -out benchmarks/results
 
+# Fuzzy candidate suite (SF-NFR-07): precision/recall of review candidates against ground truth.
+bench-fuzzy split="all": engine
+    {{go_run}} go run ./benchmarks/sfbench -suite fuzzy -split {{split}} -out benchmarks/results
+
+# Performance targets (sfperf). The container is limited to SF_BENCH_CPUS (default 8, the
+# SF-NFR-01 reference vCPU count); the artifact records CPUs, memory, commit and images.
+bench_cpus := env_var_or_default("SF_BENCH_CPUS", "8")
+# Optional container memory limit (e.g. 12g): a run that exceeds it fails inside the
+# container and still writes a failure artifact instead of exhausting the Docker host.
+bench_memory := env_var_or_default("SF_BENCH_MEMORY", "")
+bench_mem_flag := if bench_memory == "" { "" } else { "--memory " + bench_memory + " --memory-swap " + bench_memory }
+perf_run := "docker run --rm --cpus " + bench_cpus + " " + bench_mem_flag + " -v '" + root + ":/src' -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v " + target_vol + ":/target -e SF_ENGINE_BIN=/target/release/sf-engine -e SF_GO_IMAGE=" + go_image + " -e SF_RUST_IMAGE=" + rust_image + " -e SF_COMMIT -w /src " + go_image
+
+# SF-NFR-01: parse + exact match + compare of N synthetic rows per side (default 1M).
+bench-scale rows="1000000": engine
+    SF_COMMIT="$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . ':!benchmarks/results' || echo -dirty)" {{perf_run}} go run ./benchmarks/sfperf scale -rows {{rows}} -out benchmarks/results
+
+# SF-NFR-04: event-to-classification latency (and investigation latency) on the local profile.
+bench-latency background="100000" iterations="30": engine
+    SF_COMMIT="$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . ':!benchmarks/results' || echo -dirty)" {{perf_run}} go run ./benchmarks/sfperf latency -background {{background}} -iterations {{iterations}} -out benchmarks/results
+
+# SF-NFR-16: metadata API p95 with N concurrent clients (Go load generator, loopback).
+bench-api clients="50" duration="60s": engine
+    SF_COMMIT="$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . ':!benchmarks/results' || echo -dirty)" {{perf_run}} go run ./benchmarks/sfperf api -clients {{clients}} -duration {{duration}} -out benchmarks/results
+
 # --- Everything --------------------------------------------------------------------
 test: spec-check spec-contract-check rust-test go-test py-test web-test
 

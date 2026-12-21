@@ -4,6 +4,7 @@
 //
 //	go run ./benchmarks/sfbench [-split public|holdout|all] [-out benchmarks/results] [-write-scenarios dir]
 //	go run ./benchmarks/sfbench -lock      # (re)write benchmarks/holdout.lock
+//	go run ./benchmarks/sfbench -suite fuzzy [-split ...] [-lock]   # fuzzy candidate suite (SF-NFR-07)
 package main
 
 import (
@@ -53,9 +54,16 @@ func main() {
 	split := flag.String("split", "all", "public | holdout | all")
 	outDir := flag.String("out", "benchmarks/results", "result directory")
 	writeDir := flag.String("write-scenarios", "", "also write scenario files here for inspection")
-	lock := flag.Bool("lock", false, "write benchmarks/holdout.lock and exit")
+	lock := flag.Bool("lock", false, "write the suite's holdout lock and exit")
 	replay := flag.Bool("replay", false, "also export every exportable finding and replay it fresh (SF-NFR-11); writes a replay-<split>-<time> artifact")
+	suiteName := flag.String("suite", "labelled", "labelled | fuzzy")
+	fuzzyThreshold := flag.Float64("fuzzy-threshold", 0, "fuzzy suite: override the policy threshold (sensitivity run)")
 	flag.Parse()
+
+	if *suiteName == "fuzzy" {
+		runFuzzySuite(*split, *outDir, *lock, *fuzzyThreshold)
+		return
+	}
 
 	all := Suite()
 	if *lock {
@@ -100,7 +108,7 @@ func main() {
 	must(os.MkdirAll(*outDir, 0o755))
 	name := fmt.Sprintf("sfbench-%s-%s", *split, time.Now().UTC().Format("20060102T150405Z"))
 	b, _ := json.MarshalIndent(map[string]any{"status": "MEASURED", "generated_at": time.Now().UTC().Format(time.RFC3339), "split": *split,
-		"environment":    map[string]any{"goos": runtime.GOOS, "goarch": runtime.GOARCH, "cpus": runtime.NumCPU(), "go": runtime.Version(), "engine_bin": os.Getenv("SF_ENGINE_BIN")},
+		"environment":    benchEnvironment(),
 		"holdout_digest": holdoutDigest(all), "summary": report, "cases": results}, "", "  ")
 	must(os.WriteFile(filepath.Join(*outDir, name+".json"), b, 0o644))
 	must(os.WriteFile(filepath.Join(*outDir, name+".md"), []byte(markdown(report, *split)), 0o644))
@@ -110,7 +118,7 @@ func main() {
 		rs := summarizeReplay(replays)
 		rname := fmt.Sprintf("replay-%s-%s", *split, time.Now().UTC().Format("20060102T150405Z"))
 		b, _ := json.MarshalIndent(map[string]any{"status": "MEASURED", "requirement": "SF-NFR-11", "generated_at": time.Now().UTC().Format(time.RFC3339), "split": *split,
-			"environment":    map[string]any{"goos": runtime.GOOS, "goarch": runtime.GOARCH, "cpus": runtime.NumCPU(), "go": runtime.Version(), "engine_bin": os.Getenv("SF_ENGINE_BIN")},
+			"environment":    benchEnvironment(),
 			"holdout_digest": holdoutDigest(all), "scenarios": len(results), "summary": rs, "replays": replays}, "", "  ")
 		must(os.WriteFile(filepath.Join(*outDir, rname+".json"), b, 0o644))
 		md := replayMarkdown(rs, *split, len(results))
@@ -118,6 +126,10 @@ func main() {
 		fmt.Println("\n" + md)
 		fmt.Println("artifact:", filepath.Join(*outDir, rname+".json"))
 	}
+}
+
+func benchEnvironment() map[string]any {
+	return map[string]any{"goos": runtime.GOOS, "goarch": runtime.GOARCH, "cpus": runtime.NumCPU(), "go": runtime.Version(), "engine_bin": os.Getenv("SF_ENGINE_BIN")}
 }
 
 func must(err error) {
