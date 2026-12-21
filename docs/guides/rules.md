@@ -140,9 +140,26 @@ with a token instead. Source approval is not four-eyes.
 ## Schedules
 
 A schedule runs an approved rule set at a fixed interval (60 s to 31 days) within a run
-budget, under its approver's authority, with the run time as cutoff. Creating one for a rule
-set that is not approved returns `APPROVAL_REQUIRED`. `alert_webhook` is refused with
-`UNSUPPORTED`: no alert delivery exists, and results are read from findings and the audit
-trail. Before every run the schedule is checked again; if the rule set is no longer
-approved, the creator lost `reconcile.run` or the approver lost `schedule.approve`, the run
-is skipped without spending budget and a `schedule.skip` audit event records the reason.
+budget, with the run time as cutoff. Creating one for a rule set that is not approved
+returns `APPROVAL_REQUIRED`. A member other than the creator approves it; approval pins the
+rule set's content hash and signs the schedule with a deployment HMAC key
+(`SF_SCHEDULE_SIGNING_KEY`). Runs execute as the scoped service principal
+`svc:schedule:<id>` (this project, reconcile scope only, no source credentials) over data
+already ingested, so a schedule never reads a source or writes anywhere.
+
+Before every run the schedule is checked again; if the signature is invalid, the rule set
+is no longer approved or its content changed, a source it reads is unapproved or revoked,
+the creator lost `reconcile.run` or the approver lost `schedule.approve`, the slot is
+skipped without spending budget and a `schedule.skip` audit event records the reason.
+Revoking a source suspends every schedule that reads it and cancels their queued runs;
+approving the schedule again resumes it. Revoking a schedule cancels its queued runs.
+
+Every run, skipped slot and suspension produces a sanitized alert (scenario S10): status,
+severity (`critical` for a failed run or a confirmed mismatch, `warning` for possible
+mismatches, incomplete coverage, open gaps or a skipped slot, otherwise `info`), counts
+per category, rule ids and versions with their finding counts, and a coverage summary. Alerts
+never contain keys, values or free text. StateForensics sends nothing outbound:
+`alert_webhook` is refused with `UNSUPPORTED`, and alerts are pulled from
+`GET /v1/projects/{project}/alerts` (cursor paginated), its SSE stream
+`.../alerts/stream`, or the `sf_schedule_alerts_total` metric (see
+[operations](operations.md#health-and-metrics)).

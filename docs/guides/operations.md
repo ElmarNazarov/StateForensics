@@ -29,6 +29,8 @@ Every environment variable the Go binaries read:
 | `SF_ENGINE_BIN` | all | `sf-engine` next to the binary, else on `PATH` | the Rust engine |
 | `SF_BUNDLE_SIGNING_KEY` | all | (generated in `$SF_DATA_DIR/keys`) | base64 32-byte Ed25519 seed shared by every pod; generate with `stateforensics keygen` |
 | `SF_BUNDLE_PUBLIC_KEY` | all | (derived) | optional; must match the seed, otherwise start-up of signing fails |
+| `SF_SCHEDULE_SIGNING_KEY` | all | (derived from `SF_BUNDLE_SIGNING_KEY`, else generated in `$SF_DATA_DIR/keys`) | base64 key (at least 32 bytes) for the HMAC that signs approved schedules; every API and worker pod must agree |
+| `SF_PLUGIN_DIR` | all | (off) | directory of installed plugin artifacts (`<name>/<version>/`); unset, plugins can be registered but never run. See [plugins](adapters.md#plugins) |
 | `SF_ALLOW_SELF_APPROVAL` | all | `false` | `true` lets authors approve their own rules, plans and schedules (personal deployments only); local CLI mode on a file store always allows it |
 | `SF_LAB_PROFILES` | all | (none) | `profile=url` pairs, for example `compose-demo@1=http://lab:8099` |
 | `SF_LAB_ALLOW_HOSTS` | all | (loopback only) | comma-separated lab hostnames accepted besides loopback; required when `SF_LAB_PROFILES` points at another host |
@@ -58,7 +60,10 @@ variables, not read by the binaries.
 ## Health and metrics
 
 `/healthz` reports liveness and `/readyz` checks the store. `/metrics` (Prometheus)
-exposes `sf_http_requests_total`, `sf_http_request_seconds` and the Go runtime collectors.
+exposes `sf_http_requests_total`, `sf_http_request_seconds`, the Go runtime collectors, and
+`sf_schedule_alerts_total{project,severity}` with `sf_schedule_alert_last_timestamp_seconds`
+for sanitized schedule alerts (example alerting rules:
+`deploy/prometheus/schedule-alerts.rules.yml`; see [rules](rules.md#schedules)).
 `GET /v1/ops/doctor` and `stateforensics doctor` (admin) check the engine, metadata store,
 CAS, lab, `source-secrets` (sources whose `secretRef` uses an unsupported form or points at
 a missing `file://` secret; see [sources](sources.md#credentials-secretref)) and memory, and

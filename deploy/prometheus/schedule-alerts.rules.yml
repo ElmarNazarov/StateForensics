@@ -1,0 +1,24 @@
+# Example Prometheus alerting rules for StateForensics schedule alerts (scenario S10).
+# StateForensics sends no outbound messages: scheduled runs append sanitized alert records
+# and export sf_schedule_alerts_total{project,severity}; your Prometheus scrapes /metrics
+# and your Alertmanager routes the notifications. Labels carry only the project id and the
+# severity, never business data.
+groups:
+  - name: stateforensics-schedules
+    rules:
+      - alert: StateForensicsScheduleCritical
+        # A scheduled run found a confirmed mismatch or failed.
+        expr: increase(sf_schedule_alerts_total{severity="critical"}[15m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Scheduled reconciliation needs attention in project {{ $labels.project }}"
+          description: "Read the sanitized alert with GET /v1/projects/{{ $labels.project }}/alerts?severity=critical."
+      - alert: StateForensicsScheduleWarning
+        # Possible mismatches, incomplete coverage, open gaps, or a skipped/suspended slot.
+        expr: increase(sf_schedule_alerts_total{severity="warning"}[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Scheduled reconciliation warning in project {{ $labels.project }}"
+          description: "Read the sanitized alert with GET /v1/projects/{{ $labels.project }}/alerts?severity=warning."
