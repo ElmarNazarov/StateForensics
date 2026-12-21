@@ -7,7 +7,7 @@ pub mod validate;
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value as J, json};
-use sf_artifact::{BundleFile, BundleLimits, Manifest, create_bundle, generate_keypair, verify_bundle};
+use sf_artifact::{BundleFile, BundleLimits, Manifest, create_bundle_with_tables, generate_keypair, verify_bundle};
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -37,6 +37,9 @@ struct BundleCreate {
     manifest: Manifest,
     files: Vec<BundleFile>,
     signing_key: String,
+    /// JSONL members that also get a Parquet copy.
+    #[serde(default)]
+    tables: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -152,7 +155,7 @@ pub fn handle(input: &[u8]) -> (String, i32) {
         }
         "bundle_create" => {
             let r: BundleCreate = tryp!(parse(req));
-            match create_bundle(r.manifest, &r.files, &r.signing_key) {
+            match create_bundle_with_tables(r.manifest, &r.files, &r.tables, &r.signing_key) {
                 Ok(z) => ok(json!({"zip_b64": base64::engine::general_purpose::STANDARD.encode(z)})),
                 Err(e) => err("POLICY_DENIED", e),
             }

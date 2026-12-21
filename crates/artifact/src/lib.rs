@@ -2,6 +2,8 @@
 
 pub mod bundle;
 pub mod cas;
+pub mod table;
 
-pub use bundle::{BundleError, BundleFile, BundleLimits, Manifest, VerifiedBundle, create_bundle, generate_keypair, verify_bundle};
+pub use bundle::{BundleError, BundleFile, BundleLimits, Manifest, TableReadback, VerifiedBundle, create_bundle, create_bundle_with_tables, generate_keypair, verify_bundle};
 pub use cas::Cas;
+pub use table::{jsonl_to_parquet, parquet_to_jsonl};
