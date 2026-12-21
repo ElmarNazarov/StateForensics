@@ -153,9 +153,10 @@ SCHEMAS = {
     "APIToken": {"type": "object", "required": ["id", "subject", "expires_at"], "properties": {"id": {"type": "string"}, "subject": {"type": "string"},
         "scopes": {"type": ["array", "null"], "items": {"type": "string"}}, "projects": {"type": ["array", "null"], "items": {"type": "string"}},
         "sources": {"type": ["array", "null"], "items": {"type": "string"}}, "kind": {"type": "string", "enum": ["", "session"]}, "parent_id": {"type": "string"},
-        "issued_with": {"type": "string"}, "origin": {"type": "string"}, "expires_at": {"type": "string", "format": "date-time"},
+        "issued_with": {"type": "string"}, "origin": {"type": "string"}, "revoked": {"type": "boolean"}, "expires_at": {"type": "string", "format": "date-time"},
         "created_at": {"type": "string", "format": "date-time"}, "revoked_at": {"type": "string", "format": "date-time"}, "revoked_by": {"type": "string"}}},
-    "TokenPage": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/APIToken"}}}},
+    "TokenPage": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/APIToken"}},
+        "next": {"type": "string", "description": "Opaque cursor bound to this list and its filters; absent on the last page"}}},
     "SessionRequest": {"type": "object", "properties": {"projects": {"type": "array", "items": {"type": "string"}, "description": "narrow the session to some of the caller's projects"}}},
     "Session": {"type": "object", "required": ["id", "subject", "expires_at", "csrf_token"], "properties": {"id": {"type": "string"}, "subject": {"type": "string"},
         "projects": {"type": "array", "items": {"type": "string"}}, "origin": {"type": "string"}, "expires_at": {"type": "string", "format": "date-time"},
@@ -272,7 +273,7 @@ def build() -> dict:
         if "J" in flags:
             params.append({"name": "Idempotency-Key", "in": "header", "required": False, "schema": {"type": "string", "maxLength": 200},
                            "description": "Same key + same input returns the same job; same key + different input is 409 CONFLICT"})
-        if method == "get" and resp == "Page":
+        if method == "get" and resp in ("Page", "TokenPage"):
             params += PAGE_PARAMS
             if path.endswith("/audit"):
                 params.append({"name": "after", "in": "query", "required": False, "schema": {"type": "integer", "minimum": 0},

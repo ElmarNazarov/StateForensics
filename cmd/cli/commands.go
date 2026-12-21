@@ -418,14 +418,13 @@ func cmdToken(a *app) *cobra.Command {
 		if listSubject != "" {
 			path += "?subject=" + url.QueryEscape(listSubject)
 		}
-		var out struct {
-			Items []map[string]any `json:"items"`
-		}
-		if err := cl.Get(cmd.Context(), path, &out); err != nil {
+		items, err := client.ListAll[map[string]any](cmd.Context(), cl, path)
+		if err != nil {
 			return err
 		}
+		out := map[string]any{"items": items}
 		a.print(out, func(w io.Writer) {
-			for _, t := range out.Items {
+			for _, t := range items {
 				state := "active"
 				if t["revoked_at"] != nil {
 					state = "revoked"

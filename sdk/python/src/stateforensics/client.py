@@ -124,7 +124,7 @@ class Client:
     def tokens(self, subject: str = "") -> list[dict[str, Any]]:
         """List your tokens and browser sessions (global admins: another ``subject`` or ``"*"``). Hashes are never returned."""
         q = f"?subject={_q(subject)}" if subject else ""
-        return self.request("GET", "/v1/tokens" + q)["items"]
+        return list(self.paginate("/v1/tokens" + q))
 
     def revoke_token(self, token_id: str) -> dict[str, Any]:
         """Revoke a token or session, and every token minted with it; effective immediately and idempotent."""

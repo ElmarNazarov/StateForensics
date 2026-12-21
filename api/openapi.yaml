@@ -168,6 +168,22 @@ paths:
         - "auth"
       summary: "List your API tokens and browser sessions (global admins: ?subject=<s> or *); hashes are never returned"
       operationId: "get_v1_tokens"
+      parameters:
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -6442,6 +6458,8 @@ components:
           type: "string"
         origin:
           type: "string"
+        revoked:
+          type: "boolean"
         expires_at:
           type: "string"
           format: "date-time"
@@ -6462,6 +6480,9 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/APIToken"
+        next:
+          type: "string"
+          description: "Opaque cursor bound to this list and its filters; absent on the last page"
     SessionRequest:
       type: "object"
       properties:

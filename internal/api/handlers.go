@@ -557,8 +557,9 @@ func (s *Server) startExperiment(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 202, v, err)
 }
 func (s *Server) listExperiments(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListExperiments(r.Context(), pp(r, "project"), pp(r, "finding"))
-	s.respond(w, r, 200, page[domain.Experiment]{Items: v}, err)
+	paged(s, w, r, func(x domain.Experiment) string { return x.ID }, func() ([]domain.Experiment, error) {
+		return s.Svc.ListExperiments(r.Context(), pp(r, "project"), pp(r, "finding"))
+	})
 }
 func (s *Server) exportPlan(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.ExportBundle(r.Context(), pp(r, "project"), service.ExportRequest{PlanID: pp(r, "plan")})

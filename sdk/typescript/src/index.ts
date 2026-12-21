@@ -72,7 +72,7 @@ export interface VerificationResult {
 export interface APIToken {
   id: string; subject: string; scopes?: string[] | null; projects?: string[] | null; sources?: string[] | null; expires_at: string; created_at: string;
   /** "" for an API token, "session" for a browser session. */
-  kind?: "" | "session"; parent_id?: string; origin?: string; revoked_at?: string; revoked_by?: string;
+  kind?: "" | "session"; parent_id?: string; origin?: string; revoked?: boolean; revoked_at?: string; revoked_by?: string;
 }
 /** A newly issued token: `token` is the secret, shown once. */
 export interface TokenIssued { token: string; id: string; expires_at: string; scopes?: string[] | null; projects?: string[] | null; sources?: string[] | null }
@@ -177,7 +177,7 @@ export class Client {
   /** Issue an API token; restrictions (scopes, projects, sources, lifetime) only narrow the caller's. */
   issueToken(req: TokenRequest = {}) { return this.request<TokenIssued>("POST", "/v1/tokens", req); }
   /** Your tokens and browser sessions (global admins: another subject, or "*"). */
-  async tokens(subject = "") { return (await this.request<Page<APIToken>>("GET", "/v1/tokens" + (subject ? `?subject=${enc(subject)}` : ""))).items; }
+  tokens(subject = "") { return this.all<APIToken>("/v1/tokens" + (subject ? `?subject=${enc(subject)}` : "")); }
   /** Revoke a token or session and every token minted with it; effective immediately and idempotent. */
   revokeToken(id: string) { return this.request<APIToken>("POST", `/v1/tokens/${enc(id)}/revoke`); }
 
