@@ -76,6 +76,50 @@ func TestLocalModeRefusesTeamDatabase(t *testing.T) {
 	}
 }
 
+// Worker pools and quotas come from the environment; a lab worker without a lab profile and
+// malformed values refuse to start.
+func TestWorkerPoolsAndQuotaFromEnvironment(t *testing.T) {
+	t.Setenv("SF_DATABASE_URL", "")
+	t.Setenv("SF_S3_ENDPOINT", "")
+	t.Setenv("SF_LAB_PROFILES", "")
+	t.Setenv("SF_LAB_INPROCESS", "")
+	t.Setenv("SF_WORKER_POOLS", "core")
+	t.Setenv("SF_QUOTA_PROJECT_RUNNING", "2")
+	t.Setenv("SF_QUOTA_PROJECT_QUEUED", "50")
+	t.Setenv("SF_QUOTA_POOL_RUNNING", "lab=1")
+	rt, err := Open(context.Background(), Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := rt.Svc.Jobs
+	if len(j.Pools) != 1 || j.Pools[0] != service.PoolCore || j.Quota.ProjectRunning != 2 || j.Quota.ProjectQueued != 50 || j.Quota.PoolRunning[service.PoolLab] != 1 {
+		t.Fatalf("pools %v quota %+v", j.Pools, j.Quota)
+	}
+	rt.Close()
+	t.Setenv("SF_WORKER_POOLS", "lab")
+	if rt, err := Open(context.Background(), Options{DataDir: t.TempDir()}); err == nil {
+		rt.Close()
+		t.Fatal("a lab worker without a lab profile must refuse to start")
+	}
+	t.Setenv("SF_LAB_PROFILES", "compose-demo@1=http://lab:8099")
+	rt, err = Open(context.Background(), Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("lab worker with a lab profile: %v", err)
+	}
+	rt.Close()
+	t.Setenv("SF_WORKER_POOLS", "gpu")
+	if rt, err := Open(context.Background(), Options{DataDir: t.TempDir()}); err == nil {
+		rt.Close()
+		t.Fatal("unknown pool must be refused")
+	}
+	t.Setenv("SF_WORKER_POOLS", "")
+	t.Setenv("SF_QUOTA_POOL_RUNNING", "lab=many")
+	if rt, err := Open(context.Background(), Options{DataDir: t.TempDir()}); err == nil {
+		rt.Close()
+		t.Fatal("malformed quota must be refused")
+	}
+}
+
 // TestBundleSigningKeyFromEnvironment: replicas must sign with one key from a Secret instead
 // of each generating its own under an ephemeral data directory.
 func TestBundleSigningKeyFromEnvironment(t *testing.T) {

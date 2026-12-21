@@ -36,6 +36,15 @@ func Migrate(ctx context.Context, dsn string) error {
 		return err
 	}
 	defer db.Close()
+	// Replicas start together (several workers, API, connector): serialise the migration with
+	// a session advisory lock. One connection only, so the lock and goose share the session.
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, `SELECT pg_advisory_lock(hashtext('stateforensics:migrate'))`); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = db.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('stateforensics:migrate'))`)
+	}()
 	goose.SetBaseFS(migrations)
 	if err := goose.SetDialect("postgres"); err != nil {
 		return err
@@ -283,25 +292,93 @@ func (s *PGStore) AppendEvents(ctx context.Context, project string, evs []domain
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "events:"+project); err != nil {
 			return err
 		}
+		// Look up every offset and event id the page names in two set queries, decide in
+		// order in memory (the same rules as one-by-one, including duplicates inside the
+		// page), then pipeline the inserts: a few round trips per page instead of three per
+		// event, which is what bounds stream ingest throughput.
+		type offKey struct{ source, partition, offset string }
+		type idKey struct{ source, eventID string }
+		var oSrc, oPart, oOff, iSrc, iID []string
+		seenO, seenI := map[offKey]bool{}, map[idKey]bool{}
+		for _, e := range evs {
+			if e.Offset != "" {
+				if k := (offKey{e.Source, e.Partition, e.Offset}); !seenO[k] {
+					seenO[k] = true
+					oSrc, oPart, oOff = append(oSrc, e.Source), append(oPart, e.Partition), append(oOff, e.Offset)
+				}
+			}
+			if k := (idKey{e.Source, e.EventID}); !seenI[k] {
+				seenI[k] = true
+				iSrc, iID = append(iSrc, e.Source), append(iID, e.EventID)
+			}
+		}
+		byOff := map[offKey]string{}
+		if len(oSrc) > 0 {
+			rows, err := tx.Query(ctx, `SELECT e.source, e.partition, e."offset", e.content_digest FROM events e
+				JOIN unnest($2::text[], $3::text[], $4::text[]) AS k(source, partition, "offset")
+				ON e.source = k.source AND e.partition = k.partition AND e."offset" = k."offset"
+				WHERE e.project_id = $1`, project, oSrc, oPart, oOff)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var k offKey
+				var cd string
+				if err := rows.Scan(&k.source, &k.partition, &k.offset, &cd); err != nil {
+					rows.Close()
+					return err
+				}
+				byOff[k] = cd
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+		}
+		byID := map[idKey]string{}
+		if len(iSrc) > 0 {
+			rows, err := tx.Query(ctx, `SELECT e.source, e.event_id, e.content_digest FROM events e
+				JOIN unnest($2::text[], $3::text[]) AS k(source, event_id)
+				ON e.source = k.source AND e.event_id = k.event_id
+				WHERE e.project_id = $1 AND NOT e.redelivery`, project, iSrc, iID)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var k idKey
+				var cd string
+				if err := rows.Scan(&k.source, &k.eventID, &cd); err != nil {
+					rows.Close()
+					return err
+				}
+				byID[k] = cd
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+		}
+		type pending struct {
+			e          domain.LedgerEvent
+			redelivery bool
+		}
+		var toInsert []pending
 		for _, e := range evs {
 			e.ProjectID = project
-			var cd string
+			ok := offKey{e.Source, e.Partition, e.Offset}
 			if e.Offset != "" {
-				err := tx.QueryRow(ctx, `SELECT content_digest FROM events WHERE project_id=$1 AND source=$2 AND partition=$3 AND "offset"=$4`, project, e.Source, e.Partition, e.Offset).Scan(&cd)
-				if err == nil {
+				if cd, found := byOff[ok]; found {
 					if cd != e.ContentDigest {
 						res.Conflicts = append(res.Conflicts, e)
 					} else {
 						res.Duplicates++
 					}
 					continue
-				} else if !errors.Is(err, pgx.ErrNoRows) {
-					return err
 				}
 			}
-			err := tx.QueryRow(ctx, `SELECT content_digest FROM events WHERE project_id=$1 AND source=$2 AND event_id=$3 AND NOT redelivery`, project, e.Source, e.EventID).Scan(&cd)
+			ik := idKey{e.Source, e.EventID}
 			redelivery := false
-			if err == nil {
+			if cd, found := byID[ik]; found {
 				if cd != e.ContentDigest {
 					res.Conflicts = append(res.Conflicts, e)
 					continue
@@ -311,24 +388,41 @@ func (s *PGStore) AppendEvents(ctx context.Context, project string, evs []domain
 					continue
 				}
 				redelivery = true
-			} else if !errors.Is(err, pgx.ErrNoRows) {
-				return err
 			}
-			var off any
 			if e.Offset != "" {
-				off = e.Offset
-			}
-			doc, _ := json.Marshal(e.Event)
-			if err := tx.QueryRow(ctx, `INSERT INTO events(project_id, source, partition, "offset", event_id, content_digest, digest, entity_type, observed_time, batch_id, redelivery, doc)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING seq`,
-				project, e.Source, e.Partition, off, e.EventID, e.ContentDigest, e.Digest, e.EntityType, e.ObservedTime, e.BatchID, redelivery, doc).Scan(&e.Seq); err != nil {
-				return err
+				byOff[ok] = e.ContentDigest
 			}
 			if !redelivery {
+				byID[ik] = e.ContentDigest
+			}
+			toInsert = append(toInsert, pending{e, redelivery})
+		}
+		if len(toInsert) == 0 {
+			return nil
+		}
+		var b pgx.Batch
+		for _, p := range toInsert {
+			var off any
+			if p.e.Offset != "" {
+				off = p.e.Offset
+			}
+			doc, _ := json.Marshal(p.e.Event)
+			b.Queue(`INSERT INTO events(project_id, source, partition, "offset", event_id, content_digest, digest, entity_type, observed_time, batch_id, redelivery, doc)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING seq`,
+				project, p.e.Source, p.e.Partition, off, p.e.EventID, p.e.ContentDigest, p.e.Digest, p.e.EntityType, p.e.ObservedTime, p.e.BatchID, p.redelivery, doc)
+		}
+		br := tx.SendBatch(ctx, &b)
+		for _, p := range toInsert {
+			e := p.e
+			if err := br.QueryRow().Scan(&e.Seq); err != nil {
+				_ = br.Close()
+				return err
+			}
+			if !p.redelivery {
 				res.Inserted = append(res.Inserted, e)
 			}
 		}
-		return nil
+		return br.Close()
 	})
 	return res, err
 }

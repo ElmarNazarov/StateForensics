@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/stateforensics/stateforensics/internal/domain"
 )
 
@@ -69,6 +71,23 @@ func storeSuite(t *testing.T, s Store) {
 	evs, _ := s.ListEvents(ctx, "p1", EventFilter{})
 	if len(evs) != 2 {
 		t.Fatalf("want 2 logical events, got %d", len(evs))
+	}
+	// Within one page: the same offset twice, a redelivery of an event first seen earlier in
+	// the page, a conflicting copy of it, and an event without offset seen twice. Decisions
+	// must match one-by-one appends, and sequence numbers must follow page order.
+	r, err = s.AppendEvents(ctx, "p4", []domain.LedgerEvent{ev("A", "1", "a"), ev("A", "1", "a"), ev("A", "2", "a"), ev("A", "3", "zz"), ev("B", "1", "b"), ev("N", "", "n"), ev("N", "", "n"), ev("C", "4", "c")})
+	if err != nil || len(r.Inserted) != 3 || r.Duplicates != 1 || r.Redelivered != 2 || len(r.Conflicts) != 2 {
+		t.Fatalf("in-page ledger semantics: %+v %v", r, err)
+	}
+	if r.Inserted[0].EventID != "A" || r.Inserted[1].EventID != "N" || r.Inserted[2].EventID != "C" || !(r.Inserted[0].Seq < r.Inserted[1].Seq && r.Inserted[1].Seq < r.Inserted[2].Seq) {
+		t.Fatalf("inserted order/seq: %+v", r.Inserted)
+	}
+	// The redelivery at offset 2 is recorded: replaying it is now a plain duplicate.
+	if r, _ = s.AppendEvents(ctx, "p4", []domain.LedgerEvent{ev("A", "2", "a")}); r.Duplicates != 1 || r.Redelivered != 0 {
+		t.Fatalf("recorded redelivery must dedupe by offset: %+v", r)
+	}
+	if p4, _ := s.ListEvents(ctx, "p4", EventFilter{}); len(p4) != 3 {
+		t.Fatalf("want 3 logical events in p4, got %d", len(p4))
 	}
 	if evs2, _ := s.ListEvents(ctx, "p2", EventFilter{}); len(evs2) != 0 {
 		t.Fatal("events leaked across projects")
@@ -310,6 +329,40 @@ func TestPGStoreContract(t *testing.T) {
 	defer s.Close()
 	_ = s.Restore(context.Background(), bytes.NewBufferString(`{"version":1}`))
 	storeSuite(t, s)
+}
+
+// Replicas starting at once must not race on the schema migration: each runs Migrate against a
+// fresh database and all succeed.
+func TestPGMigrateConcurrently(t *testing.T) {
+	dsn := os.Getenv("SF_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("SF_TEST_PG_DSN not set (run `just go-test-pg`)")
+	}
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	name := fmt.Sprintf("sf_migrate_%d", time.Now().UnixNano())
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = admin.Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)") }()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := strings.Replace(dsn, "/"+cfg.Database+"?", "/"+name+"?", 1)
+	errs := make(chan error, 6)
+	for i := 0; i < 6; i++ {
+		go func() { errs <- Migrate(ctx, fresh) }()
+	}
+	for i := 0; i < 6; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent migration failed: %v", err)
+		}
+	}
 }
 
 // listEverything pages through a cross-project listing the way listAll does.

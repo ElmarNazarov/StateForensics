@@ -44,6 +44,32 @@ func TestConnectorPollsEveryStreamingSource(t *testing.T) {
 	}
 }
 
+// A source whose last ingest job has not finished is not polled again, so two jobs never
+// read the same stream concurrently; it is polled once that job ends.
+func TestConnectorSkipsSourceWithIngestInFlight(t *testing.T) {
+	svc := newSvc(t)
+	ctx := context.Background()
+	for _, id := range []string{"src_a", "src_b"} {
+		if err := svc.Store.Put(ctx, storage.KSource, "p1", id, domain.Source{ID: id, ProjectID: "p1", State: domain.SrcStreaming, Approved: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job := domain.Job{ID: "job_1", ProjectID: "p1", Kind: "ingest", State: domain.JobRunning, Input: []byte(`{"source_id":"src_a","max_pages":16}`)}
+	if err := svc.Store.Put(ctx, storage.KJob, storage.GlobalProject, job.ID, job); err != nil {
+		t.Fatal(err)
+	}
+	polled := pollStreaming(ctx, svc, time.Minute)
+	if len(polled) != 1 || polled[0] != "src_b" {
+		t.Fatalf("source with a running ingest must be skipped, polled %v", polled)
+	}
+	job.State = domain.JobSucceeded
+	_ = svc.Store.Put(ctx, storage.KJob, storage.GlobalProject, job.ID, job)
+	// src_b now has the job queued by the first poll; src_a's job has finished.
+	if polled = pollStreaming(ctx, svc, 2*time.Minute); len(polled) != 1 || polled[0] != "src_a" {
+		t.Fatalf("finished ingest must not block the source and a queued one must, polled %v", polled)
+	}
+}
+
 // TestBootstrapAdminIssuesOnlyOnce: pods with their own (emptyDir) data directory share one
 // metadata store; restarts and replicas must not each mint another 90-day admin token.
 func TestBootstrapAdminIssuesOnlyOnce(t *testing.T) {
