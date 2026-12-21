@@ -8,7 +8,7 @@ export MSYS_NO_PATHCONV=1
 version=${SF_SBOM_VERSION:-$(git -C "$root" describe --tags --always 2>/dev/null || echo dev)}
 mkdir -p "$root/build/sbom"
 docker run --rm -v "$root:/src" -w /src anchore/syft:v1.58.0 scan dir:/src \
-  --exclude ./.git --exclude ./build --exclude './**/node_modules' --exclude './**/target' --exclude './**/.next' \
+  --exclude ./.git --exclude ./build --exclude ./bin --exclude './**/node_modules' --exclude './**/target' --exclude './**/.next' \
   --source-name stateforensics --source-version "$version" \
   -o cyclonedx-json=/src/build/sbom/stateforensics-source.cdx.json \
   -o spdx-json=/src/build/sbom/stateforensics-source.spdx.json
