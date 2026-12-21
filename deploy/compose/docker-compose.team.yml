@@ -1,0 +1,81 @@
+# Team profile overlay for the local demo stack (SF-FR-39): separate core and lab worker pools,
+# cluster-wide quotas, a local Kafka-compatible broker for synthetic topics and ClickHouse as
+# the optional, derived analytical index. Everything still binds to 127.0.0.1 or internal
+# networks; the broker holds only synthetic test topics, and StateForensics never produces to
+# it (Kafka sources read approved topics without a consumer group).
+#
+#   docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.team.yml up --build -d
+#
+# In a real team installation point sources at approved external brokers (SF_ALLOW_HOSTS) and
+# SF_CLICKHOUSE_URL at your ClickHouse; use the Helm chart for clusters.
+
+x-team-env: &team-env
+  SF_DATABASE_URL: postgres://stateforensics:${SF_DB_PASSWORD:-local-dev-only}@db:5432/stateforensics?sslmode=disable
+  SF_DATA_DIR: /data
+  SF_IMPORT_ROOT: /imports
+  SF_ALLOW_HOSTS: redpanda
+  SF_QUOTA_PROJECT_RUNNING: "4"
+  SF_QUOTA_PROJECT_QUEUED: "200"
+  SF_QUOTA_POOL_RUNNING: core=8,lab=2
+  SF_CLICKHOUSE_URL: http://clickhouse:8123
+  SF_CLICKHOUSE_USER: stateforensics
+  SF_CLICKHOUSE_PASSWORD: ${SF_CLICKHOUSE_PASSWORD:-local-dev-only}
+
+services:
+  api:
+    environment:
+      <<: *team-env
+      SF_EMBEDDED_WORKER: "0"   # jobs run on the worker pools below
+      SF_LAB_PROFILES: compose-demo@1=http://lab:8099
+      SF_LAB_ALLOW_HOSTS: lab
+
+  # Core pool: ingest and reconciliation. No lab profile and no route to the lab network.
+  worker:
+    environment:
+      <<: *team-env
+      SF_WORKER_POOLS: core
+      SF_LAB_PROFILES: ""
+    networks: !override [core]
+
+  # Lab pool: rehearsals only, the one worker role attached to the isolated lab network.
+  worker-lab:
+    image: stateforensics:local
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/stateforensics-worker"]
+    environment:
+      <<: *team-env
+      SF_WORKER_POOLS: lab
+      SF_LAB_PROFILES: compose-demo@1=http://lab:8099
+      SF_LAB_ALLOW_HOSTS: lab
+    volumes:
+      - sfdata:/data
+      - ${SF_IMPORTS_DIR:-./imports}:/imports:ro
+    networks: [core, lab]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  connector:
+    environment:
+      <<: *team-env
+      SF_LAB_PROFILES: ""
+
+  redpanda:
+    image: redpandadata/redpanda:v25.2.10
+    restart: unless-stopped
+    command: ["redpanda", "start", "--mode", "dev-container", "--smp", "1", "--memory", "1G", "--kafka-addr", "PLAINTEXT://0.0.0.0:9092", "--advertise-kafka-addr", "PLAINTEXT://redpanda:9092"]
+    networks: [core]
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_USER: stateforensics
+      CLICKHOUSE_PASSWORD: ${SF_CLICKHOUSE_PASSWORD:-local-dev-only}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - chdata:/var/lib/clickhouse
+    networks: [core]
+
+volumes:
+  chdata: {}

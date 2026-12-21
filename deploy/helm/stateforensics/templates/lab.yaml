@@ -33,7 +33,8 @@ spec:
   selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: lab }
   ports: [{ name: http, port: 8099, targetPort: 8099 }]
 ---
-# The lab fixture may receive traffic only from the API and worker, and may send none.
+# The lab fixture may receive traffic only from the API and the workers that run rehearsals
+# (the lab worker pool when it is enabled, otherwise the all-pools worker), and may send none.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -46,7 +47,7 @@ spec:
     - from:
         - podSelector:
             matchExpressions:
-              - { key: app.kubernetes.io/component, operator: In, values: [api, worker] }
+              - { key: app.kubernetes.io/component, operator: In, values: [api, {{ ternary "lab-worker" "worker" .Values.labWorker.enabled }}] }
       ports: [{ port: 8099 }]
   egress: []
 {{- end }}

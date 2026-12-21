@@ -65,9 +65,39 @@ api:
     limits: { memory: 1Gi }
 worker:
   replicas: 1
+  # Pools this deployment serves: "" = every pool, or "core" automatically when labWorker is
+  # enabled. Core = ingest and reconciliation; lab = rehearsals in the lab.
+  pools: ""
   resources:
     requests: { cpu: 250m, memory: 512Mi }
     limits: { memory: 4Gi }
+# Team profile: a separate lab worker pool. When enabled, rehearsals run only on these pods,
+# core workers and the connector get no lab profile, and the lab NetworkPolicy admits only
+# the API and lab workers.
+labWorker:
+  enabled: false
+  replicas: 1
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 1Gi }
+# Cluster-wide quotas enforced by the job scheduler with lease-backed slots (0 = unlimited).
+# projectQueued refuses submissions beyond the limit with RESOURCE_LIMIT (HTTP 429).
+quotas:
+  projectRunning: 0
+  projectQueued: 0
+  poolRunning: {}   # for example { core: 8, lab: 2 }
+# Optional ClickHouse analytical index (derived and rebuildable; PostgreSQL stays the source of
+# truth). Core workers sync ledger events and finding states every syncSeconds. Credentials
+# come from existingSecret (keys SF_CLICKHOUSE_USER, SF_CLICKHOUSE_PASSWORD).
+clickhouse:
+  url: ""           # e.g. http://clickhouse.analytics.svc:8123
+  database: stateforensics
+  existingSecret: ""
+  syncSeconds: 60
+# Hosts that source connections (Kafka brokers, HTTP/OData, SQL) may reach: SF_ALLOW_HOSTS.
+# Kafka sources read approved topics without a consumer group and never produce.
+kafka:
+  allowHosts: []
 connector:
   enabled: true
   replicas: 1

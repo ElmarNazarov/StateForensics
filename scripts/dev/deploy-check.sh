@@ -48,10 +48,34 @@ helm lint "$CHART" $multi >/dev/null 2>&1 && ok "helm lint (replicas>1 + s3)" ||
 out=$(helm template sf "$CHART" --set persistence.enabled=false 2>&1) && bad "no shared storage must be refused" || { has "$out" "s3.enabled" && ok "no shared storage refused" || bad "unexpected error: $out"; }
 out=$(helm template sf "$CHART" --set persistence.enabled=false --set s3.enabled=true --set s3.endpoint=https://s3.example.test 2>&1) && bad "per-pod signing keys must be refused" || { has "$out" "stateforensics keygen" && ok "per-pod signing keys refused with keygen hint" || bad "unexpected error: $out"; }
 
+# Team profile: separate lab worker pool, quotas and ClickHouse.
+team="--set labWorker.enabled=true --set quotas.projectRunning=4 --set quotas.projectQueued=200 --set quotas.poolRunning.core=8 --set quotas.poolRunning.lab=2 --set clickhouse.url=http://clickhouse.analytics.svc:8123 --set clickhouse.existingSecret=sf-clickhouse --set kafka.allowHosts={kafka-0.example.test}"
+out=$(helm template sf "$CHART" $team 2>&1)
+if [ $? -ne 0 ]; then bad "helm template (team profile): $out"; else
+  ok "helm template (team profile)"
+  has "$out" "name: sf-stateforensics-lab-worker" && ok "lab worker deployment rendered" || bad "lab worker deployment missing"
+  [ "$(printf '%s' "$out" | grep -A1 'name: SF_WORKER_POOLS' | grep -c 'value: core')" -eq 2 ] && ok "api and worker serve the core pool" || bad "api and worker must serve only the core pool"
+  printf '%s' "$out" | grep -A1 'name: SF_WORKER_POOLS' | grep -q 'value: lab' && ok "lab worker serves the lab pool" || bad "lab worker must serve the lab pool"
+  [ "$(printf '%s' "$out" | grep -c 'name: SF_LAB_PROFILES')" -eq 2 ] && ok "only api and lab worker get a lab profile" || bad "core worker and connector must not get a lab profile"
+  has "$out" "values: \[api, lab-worker\]" && ok "lab NetworkPolicy admits api and lab worker only" || bad "lab NetworkPolicy must admit only api and lab worker"
+  has "$out" 'value: "core=8,lab=2"' && has "$out" "SF_QUOTA_PROJECT_RUNNING" && ok "quotas rendered" || bad "quotas not rendered"
+  has "$out" "SF_CLICKHOUSE_URL" && has "$out" "name: sf-clickhouse" && ok "clickhouse index configured" || bad "clickhouse not configured"
+  has "$out" 'value: "kafka-0.example.test"' && ok "kafka broker allowlist rendered" || bad "kafka allowlist not rendered"
+fi
+helm lint "$CHART" $team >/dev/null 2>&1 && ok "helm lint (team profile)" || bad "helm lint (team profile)"
+out=$(helm template sf "$CHART" --set labWorker.enabled=true --set lab.enabled=false 2>&1) && bad "lab worker without lab must be refused" || { has "$out" "labWorker.enabled" && ok "lab worker without lab refused" || bad "unexpected error: $out"; }
+out=$(helm template sf "$CHART" 2>&1)
+has "$out" "SF_WORKER_POOLS" && bad "default install must not restrict worker pools" || ok "default install keeps every pool on the worker"
+
 grep -rn "sf-engine keygen" deploy >/dev/null && bad "deploy/ refers to a non-existent 'sf-engine keygen'" || ok "no reference to 'sf-engine keygen'"
 
 if grep -q '\${SF_IMPORTS_DIR:-./imports}:/imports:ro' deploy/compose/docker-compose.yml; then ok "compose bind-mounts the import directory"; else bad "compose must bind-mount an explicit import directory"; fi
 if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
   docker compose -f deploy/compose/docker-compose.yml config -q 2>/dev/null && ok "docker compose config" || bad "docker compose config"
+  tc=$(docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.team.yml config 2>&1)
+  if [ $? -eq 0 ]; then
+    ok "docker compose config (team overlay)"
+    printf '%s' "$tc" | grep -q 'SF_WORKER_POOLS: lab' && printf '%s' "$tc" | grep -q 'SF_WORKER_POOLS: core' && ok "team overlay splits core and lab workers" || bad "team overlay must split core and lab workers"
+  else bad "docker compose config (team overlay): $tc"; fi
 fi
 [ $fail -eq 0 ] && echo "deploy-check OK" || { echo "deploy-check FAILED"; exit 1; }
