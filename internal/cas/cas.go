@@ -134,7 +134,7 @@ func (f FS) List(_ context.Context, ns string, fn func(digest string) error) err
 		}
 		h := strings.ReplaceAll(filepath.ToSlash(rel), "/", "")
 		if _, err := hexOf(h); err != nil {
-			return nil // not an object (temporary file)
+			return nil //nolint:nilerr // not an object (temporary file)
 		}
 		return fn("sha256:" + h)
 	})

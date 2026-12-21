@@ -32,7 +32,9 @@ class Fake(BaseHTTPRequestHandler):
         if self.path == "/v1/tokens":
             return self._send(200, {"items": [{"id": "tok_1", "subject": "alice"}]})
         if self.path == "/v1/projects/p/findings/f1/experiments":
-            return self._send(200, {"items": [{"id": "exp_1", "status": "COMPLETED", "reproduced": True, "fault": "handler_failure"}]})
+            return self._send(
+                200, {"items": [{"id": "exp_1", "status": "COMPLETED", "reproduced": True, "fault": "handler_failure"}]}
+            )
         if self.path == "/v1/projects/p/recovery-plans/plan_1/manifest":
             return self._send(200, {"schema": "stateforensics.validated-plan.v1", "plan_id": "plan_1"})
         if self.path.startswith("/v1/jobs/job_1"):
@@ -67,7 +69,15 @@ class Fake(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(n) or b"{}")
         Fake.calls.append(("POST", self.path, self.headers.get("Idempotency-Key"), body))
         if self.path == "/v1/projects/p/findings/f1/experiments/approvals":
-            return self._send(201, {"id": "apr_1", "subject_kind": "experiment", "scope": "lab_experiment", "decision": body.get("decision")})
+            return self._send(
+                201,
+                {
+                    "id": "apr_1",
+                    "subject_kind": "experiment",
+                    "scope": "lab_experiment",
+                    "decision": body.get("decision"),
+                },
+            )
         if self.path == "/v1/projects/p/findings/f1/experiments":
             return self._send(202, {"id": "job_9", "state": "QUEUED", "kind": "experiment"})
         if self.path.endswith("/reconciliations"):
@@ -84,10 +94,24 @@ class Fake(BaseHTTPRequestHandler):
                 },
             )
         if self.path == "/v1/tokens/tok_1/revoke":
-            return self._send(200, {"id": "tok_1", "subject": "s", "revoked": True, "revoked_at": "2026-12-20T00:00:00Z", "revoked_by": "alice"})
+            return self._send(
+                200,
+                {
+                    "id": "tok_1",
+                    "subject": "s",
+                    "revoked": True,
+                    "revoked_at": "2026-12-20T00:00:00Z",
+                    "revoked_by": "alice",
+                },
+            )
         if self.path.endswith("/bundles/detokenize"):
-            return self._send(200, {"identifiers": {t: "clear" for t in body["tokens"] if t.startswith("idt_")},
-                                    "unresolved": [t for t in body["tokens"] if not t.startswith("idt_")]})
+            return self._send(
+                200,
+                {
+                    "identifiers": {t: "clear" for t in body["tokens"] if t.startswith("idt_")},
+                    "unresolved": [t for t in body["tokens"] if not t.startswith("idt_")],
+                },
+            )
         if self.path.endswith("/approvals"):
             return self._send(
                 403,
@@ -135,14 +159,26 @@ def test_problem_json_becomes_api_error(client):
 
 
 def test_experiments_and_manifest(client):
-    apr = client.approve_experiment("p", "f1", "downstream_processing_failure", fault="handler_failure", comment="lab only")
+    apr = client.approve_experiment(
+        "p", "f1", "downstream_processing_failure", fault="handler_failure", comment="lab only"
+    )
     assert apr["scope"] == "lab_experiment"
     post = [c for c in Fake.calls if c[0] == "POST"][-1]
-    assert post[3] == {"hypothesis_kind": "downstream_processing_failure", "fault": "handler_failure", "decision": "approve", "comment": "lab only"}
-    job = client.run_experiment("p", "f1", "downstream_processing_failure", profile="compose-demo@1", idempotency_key="k9")
+    assert post[3] == {
+        "hypothesis_kind": "downstream_processing_failure",
+        "fault": "handler_failure",
+        "decision": "approve",
+        "comment": "lab only",
+    }
+    job = client.run_experiment(
+        "p", "f1", "downstream_processing_failure", profile="compose-demo@1", idempotency_key="k9"
+    )
     assert job.state == "QUEUED"
     post = [c for c in Fake.calls if c[0] == "POST"][-1]
-    assert post[2] == "k9" and post[3] == {"hypothesis_kind": "downstream_processing_failure", "profile": "compose-demo@1"}
+    assert post[2] == "k9" and post[3] == {
+        "hypothesis_kind": "downstream_processing_failure",
+        "profile": "compose-demo@1",
+    }
     exps = client.experiments("p", "f1")
     assert exps[0]["reproduced"] is True and exps[0]["status"] == "COMPLETED"
     assert client.plan_manifest("p", "plan_1")["plan_id"] == "plan_1"

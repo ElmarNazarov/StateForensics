@@ -13,8 +13,8 @@ func diskUsage(path string) (uint64, uint64, error) {
 	if err := unix.Statfs(path, &st); err != nil {
 		return 0, 0, err
 	}
-	bs := uint64(st.Bsize) //nolint:gosec // block size is positive
-	return uint64(st.Bavail) * bs, uint64(st.Blocks) * bs, nil
+	bs := uint64(st.Bsize)                                     //nolint:gosec // block size is positive
+	return uint64(st.Bavail) * bs, uint64(st.Blocks) * bs, nil //nolint:unconvert,gosec // field types differ across platforms
 }
 
 func writable(path string) (bool, error) {
