@@ -356,6 +356,10 @@ func (s *Service) StartReconciliation(ctx context.Context, project string, req R
 	if _, err := s.authorize(ctx, project, auth.ReconcileRun); err != nil {
 		return domain.Job{}, err
 	}
+	if req.ScheduleID != "" {
+		// Only the scheduler attributes a run to a schedule (its alerts and budget).
+		return domain.Job{}, Invalid("schedule_id is set by the scheduler only")
+	}
 	var rs domain.RuleSet
 	if err := s.Store.Get(ctx, storage.KRuleSet, project, req.RuleSetID, &rs); err != nil {
 		return domain.Job{}, err

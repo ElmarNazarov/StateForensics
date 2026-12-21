@@ -409,14 +409,14 @@ paths:
     post:
       tags:
         - "plugins"
-      summary: "Register a signed plugin manifest (digest, SPDX licence, capabilities)"
+      summary: "Register a pinned plugin manifest (static preflight: protocol, contract, sha256 digest of the installed artifact, SPDX licence, allowlisted capabilities, quotas); name@version is immutable"
       operationId: "post_v1_plugins"
       requestBody:
-        required: false
+        required: true
         content:
           "application/json":
             schema:
-              $ref: "#/components/schemas/Object"
+              $ref: "#/components/schemas/PluginManifest"
       responses:
         "201":
           description: "OK"
@@ -458,7 +458,7 @@ paths:
     post:
       tags:
         - "plugins"
-      summary: "Approve a plugin after conformance tests"
+      summary: "Approve a plugin for the digest of a passing contract-suite run of its pinned artifact (approver differs from the registrant)"
       operationId: "post_v1_plugins_plugin_approve"
       parameters:
         - name: "plugin"
@@ -467,11 +467,157 @@ paths:
           schema:
             type: "string"
       requestBody:
-        required: false
+        required: true
         content:
           "application/json":
             schema:
-              $ref: "#/components/schemas/Object"
+              $ref: "#/components/schemas/PluginApproval"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Object"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED) (global admin required)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/plugins/{plugin}/conformance":
+    post:
+      tags:
+        - "plugins"
+      summary: "Run the contract suite (preflight/normal/denied/mismatch/timeout/cancel/retry/cleanup) in the sandbox and store the result digest"
+      operationId: "post_v1_plugins_plugin_conformance"
+      parameters:
+        - name: "plugin"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PluginConformance"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED) (global admin required)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+    get:
+      tags:
+        - "plugins"
+      summary: "Stored contract-suite runs of a plugin"
+      operationId: "get_v1_plugins_plugin_conformance"
+      parameters:
+        - name: "plugin"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Page"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED) (global admin required)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/plugins/{plugin}/revoke":
+    post:
+      tags:
+        - "plugins"
+      summary: "Revoke a plugin: every later run (transform, lab action) fails closed"
+      operationId: "post_v1_plugins_plugin_revoke"
+      parameters:
+        - name: "plugin"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
       responses:
         "200":
           description: "OK"
@@ -4111,7 +4257,7 @@ paths:
     post:
       tags:
         - "schedules"
-      summary: "Revoke a schedule"
+      summary: "Revoke a schedule and cancel the runs it queued"
       operationId: "post_v1_projects_project_schedules_schedule_revoke"
       parameters:
         - name: "project"
@@ -4131,6 +4277,109 @@ paths:
             "application/json":
               schema:
                 $ref: "#/components/schemas/Object"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/alerts":
+    get:
+      tags:
+        - "schedules"
+      summary: "Sanitized schedule result alerts (counts per category, rule ids/versions, coverage; no business keys or values), cursor paginated; filters severity, schedule_id"
+      operationId: "get_v1_projects_project_alerts"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/AlertPage"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/alerts/stream":
+    get:
+      tags:
+        - "schedules"
+      summary: "Schedule alerts as Server-Sent Events in sequence order; resumes after Last-Event-ID (the alert id)"
+      operationId: "get_v1_projects_project_alerts_stream"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "Last-Event-ID"
+          in: "header"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "event stream"
+          content:
+            "text/event-stream":
+              schema:
+                type: "string"
         "400":
           description: "invalid input"
           content:
@@ -4627,3 +4876,77 @@ components:
     Zip:
       type: "string"
       format: "binary"
+    PluginManifest:
+      $ref: "../schemas/plugin/plugin-manifest.v1.schema.json"
+    PluginApproval:
+      type: "object"
+      required:
+        - "conformance_digest"
+      properties:
+        conformance_digest:
+          type: "string"
+          pattern: "^sha256:[0-9a-f]{64}$"
+    PluginConformance:
+      type: "object"
+      required:
+        - "id"
+        - "plugin_id"
+        - "suite"
+        - "artifact_digest"
+        - "cases"
+        - "passed"
+        - "digest"
+      properties:
+        id:
+          type: "string"
+        plugin_id:
+          type: "string"
+        suite:
+          type: "string"
+        artifact_digest:
+          type: "string"
+        fixtures_digest:
+          type: "string"
+        runner:
+          type: "string"
+          enum:
+            - "wasm"
+        passed:
+          type: "boolean"
+        digest:
+          type: "string"
+        cases:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              name:
+                type: "string"
+                enum:
+                  - "preflight"
+                  - "normal"
+                  - "denied"
+                  - "mismatch"
+                  - "timeout"
+                  - "cancel"
+                  - "retry"
+                  - "cleanup"
+              passed:
+                type: "boolean"
+              detail:
+                type: "string"
+              evidence_digest:
+                type: "string"
+    ScheduleAlert:
+      $ref: "../schemas/alert/schedule-alert.v1.schema.json"
+    AlertPage:
+      type: "object"
+      required:
+        - "items"
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ScheduleAlert"
+        next:
+          type: "string"

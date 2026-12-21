@@ -232,6 +232,25 @@
           "type": "integer"
         }
       }
+    },
+    "transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "plugin",
+        "digest"
+      ],
+      "description": "Approved, sandboxed transform plugin (sf.transform/v1) that maps raw records to canonical fields before normalization; the digest pins the artifact.",
+      "properties": {
+        "plugin": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,62}@[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]{1,32})?$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
     }
   }
 }

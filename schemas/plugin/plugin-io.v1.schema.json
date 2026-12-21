@@ -1,0 +1,339 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/plugin/plugin-io.v1.json",
+  "title": "sf-plugin/1 wire contract",
+  "description": "One JSON request on stdin, one JSON response on stdout. Requests: $defs/request; responses: $defs/response. Typed inputs/outputs per contract in $defs.",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocol",
+        "contract",
+        "op",
+        "request_id",
+        "attempt",
+        "deadline_ms"
+      ],
+      "properties": {
+        "protocol": {
+          "const": "sf-plugin/1"
+        },
+        "contract": {
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "describe",
+            "transform",
+            "apply"
+          ],
+          "description": "Plugins must refuse any other op with UNSUPPORTED."
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Retries reuse request_id; output must not depend on attempt."
+        },
+        "deadline_ms": {
+          "type": "integer"
+        },
+        "input": {
+          "type": "object"
+        }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocol",
+        "contract",
+        "request_id"
+      ],
+      "properties": {
+        "protocol": {
+          "const": "sf-plugin/1"
+        },
+        "contract": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "output": {
+          "type": "object"
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "UNSUPPORTED",
+                "INVALID_INPUT",
+                "CONTRACT_MISMATCH",
+                "POLICY_DENIED",
+                "CONFLICT",
+                "RETRYABLE"
+              ]
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "output"
+          ]
+        },
+        {
+          "required": [
+            "error"
+          ]
+        }
+      ]
+    },
+    "describe_output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "protocol",
+        "contracts"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "protocol": {
+          "const": "sf-plugin/1"
+        },
+        "contracts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "entity_types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "transform_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "fields"
+      ],
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "transform_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "entity_type",
+        "canonical_fields",
+        "records"
+      ],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "entity_type": {
+          "type": "string"
+        },
+        "canonical_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/transform_record"
+          }
+        }
+      }
+    },
+    "transform_output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "records",
+        "rejects"
+      ],
+      "description": "Every input index appears exactly once in records or rejects; output fields are canonical_fields only; values are strings or null.",
+      "properties": {
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/transform_record"
+          }
+        },
+        "rejects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "index",
+              "reason"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer"
+              },
+              "reason": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,63}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "lab_action_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "logical_id",
+        "params",
+        "idempotency_key",
+        "entity",
+        "applied_keys"
+      ],
+      "properties": {
+        "adapter": {
+          "type": "string"
+        },
+        "logical_id": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "idempotency_key": {
+          "type": "string"
+        },
+        "entity": {
+          "type": "object"
+        },
+        "applied_keys": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "lab_action_output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "applied",
+        "deduplicated",
+        "entity",
+        "outbound",
+        "log"
+      ],
+      "properties": {
+        "applied": {
+          "type": "boolean"
+        },
+        "deduplicated": {
+          "type": "boolean"
+        },
+        "entity": {
+          "type": "object",
+          "description": "Same logical_id as the input entity."
+        },
+        "outbound": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "channel",
+              "target",
+              "mocked"
+            ],
+            "properties": {
+              "channel": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^mock://"
+              },
+              "mocked": {
+                "const": true
+              }
+            }
+          }
+        },
+        "log": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          }
+        }
+      }
+    }
+  }
+}

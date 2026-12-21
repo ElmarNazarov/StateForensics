@@ -21,6 +21,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/cas"
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/engine"
+	"github.com/stateforensics/stateforensics/internal/plugins"
 	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
@@ -160,6 +161,10 @@ type Config struct {
 	// AllowSelfApproval permits an author to approve their own rules/plans (local personal
 	// mode only; always audited). Team profiles keep four-eyes review.
 	AllowSelfApproval bool
+	// ScheduleKey is the base64 32-byte HMAC key that signs approved schedules
+	// (SF_SCHEDULE_SIGNING_KEY, shared by every API and worker replica); generated under
+	// DataDir/keys when empty.
+	ScheduleKey string
 }
 
 type Service struct {
@@ -175,11 +180,21 @@ type Service struct {
 	Nonces sources.NonceStore
 	Now    func() time.Time
 	Jobs   *Jobs
+	// Plugins runs approved plugins in the WebAssembly sandbox; nil disables plugin
+	// execution (registration still works, runs are refused with UNSUPPORTED).
+	Plugins *plugins.Host
 
 	keyMu      sync.Mutex
 	keyLoaded  bool
 	signingKey string
 	publicKey  string
+
+	schedKeyMu sync.Mutex
+	schedKey   []byte
+	alertMu    sync.Mutex
+	alertTally map[string]*alertTally
+	// beforeScheduleClaim is a test hook run between listing a due schedule and claiming it.
+	beforeScheduleClaim func(domain.Schedule)
 }
 
 func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service {
