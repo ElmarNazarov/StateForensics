@@ -223,12 +223,14 @@ func (s *Server) sourceProfile(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 200, v, err)
 }
 func (s *Server) schemaVersions(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListSchemaVersions(r.Context(), pp(r, "project"), pp(r, "source"))
-	s.respond(w, r, 200, page[domain.SchemaVersion]{Items: v}, err)
+	paged(s, w, r, func(x domain.SchemaVersion) string { return x.ID }, func() ([]domain.SchemaVersion, error) {
+		return s.Svc.ListSchemaVersions(r.Context(), pp(r, "project"), pp(r, "source"))
+	})
 }
 func (s *Server) listRevisions(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Svc.ListSourceRevisions(r.Context(), pp(r, "project"), pp(r, "source"))
-	s.respond(w, r, 200, page[domain.SourceRevision]{Items: v}, err)
+	paged(s, w, r, func(x domain.SourceRevision) string { return x.ID }, func() ([]domain.SourceRevision, error) {
+		return s.Svc.ListSourceRevisions(r.Context(), pp(r, "project"), pp(r, "source"))
+	})
 }
 func (s *Server) proposeRevision(w http.ResponseWriter, r *http.Request) {
 	in, ok := body[service.ProposeRevision](s, w, r)
