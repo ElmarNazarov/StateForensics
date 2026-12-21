@@ -23,6 +23,9 @@ var sourceIDRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 
 var fieldTypes = map[string]bool{"string": true, "id": true, "decimal": true, "integer": true, "bool": true, "timestamp": true, "date": true}
 
+// collectionTypes read a JSON array of scalars: list keeps order, set does not (§8.2).
+var collectionTypes = map[string]bool{"list": true, "set": true}
+
 // ValidateSpec performs static checks of a SourceSpec v1 (no I/O).
 func ValidateSpec(spec domain.SourceSpec) map[string]string {
 	errs := map[string]string{}
@@ -52,8 +55,22 @@ func ValidateSpec(spec domain.SourceSpec) map[string]string {
 		errs["fields"] = "declare every field with a type (undeclared fields are quarantined)"
 	}
 	for name, f := range spec.Fields {
-		if !fieldTypes[f.Type] {
+		switch {
+		case collectionTypes[f.Type]:
+			if f.Items == nil || !fieldTypes[f.Items.Type] {
+				errs["fields."+name] = f.Type + " needs items with a scalar type"
+			}
+		case !fieldTypes[f.Type]:
 			errs["fields."+name] = "unknown type " + f.Type
+		case f.Items != nil:
+			errs["fields."+name] = "items applies to list and set fields only"
+		}
+	}
+	for et, k := range spec.Keys {
+		for _, f := range k {
+			if collectionTypes[spec.Fields[f].Type] {
+				errs["keys."+et] = fmt.Sprintf("key field %q is a %s; key fields must be scalar", f, spec.Fields[f].Type)
+			}
 		}
 	}
 	if spec.SecretRef != "" && !strings.HasPrefix(spec.SecretRef, "env://") && !strings.HasPrefix(spec.SecretRef, "file://") && !strings.HasPrefix(spec.SecretRef, "vault://") {
@@ -323,6 +340,19 @@ func recordSchema(spec domain.SourceSpec, entityType string) map[string]any {
 		}
 		if len(f.NullTokens) > 0 {
 			fs["nullTokens"] = f.NullTokens
+		}
+		if it := f.Items; it != nil {
+			item := map[string]any{"type": it.Type}
+			if it.Unit != "" {
+				item["unit"] = it.Unit
+			}
+			if it.Scale != nil {
+				item["scale"] = *it.Scale
+			}
+			if len(it.NullTokens) > 0 {
+				item["nullTokens"] = it.NullTokens
+			}
+			fs["items"] = item
 		}
 		fields[name] = fs
 	}

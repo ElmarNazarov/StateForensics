@@ -60,6 +60,8 @@ const (
 	KSourceRevision = "source_revision"
 	// KSourceProfile holds the discovered schema/profile of a source (id = source id).
 	KSourceProfile = "source_profile"
+	// KFindingOccurrence: one immutable record per (reconciliation, finding revision) reported.
+	KFindingOccurrence = "finding_occurrence"
 )
 
 // GlobalProject is the pseudo project for global objects (tokens, plugins).

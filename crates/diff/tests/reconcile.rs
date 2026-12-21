@@ -622,3 +622,311 @@ fn child_observed_only_after_cutoff_makes_aggregate_a_gap() {
     let f = reconcile(&input).unwrap().findings.into_iter().find(|f| f.logical_id == "order:1").unwrap();
     assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
 }
+
+fn ab_input(rules: RuleSpec, a: Vec<(&str, Value)>, b: Vec<(&str, Value)>) -> ReconcileInput {
+    ReconcileInput {
+        rules,
+        cutoff: "2026-12-21T00:00:00Z".into(),
+        entities: vec![view("order_line:1", vec![("a", st(&a, "2026-12-20T00:00:00Z")), ("b", st(&b, "2026-12-20T00:00:00Z"))])],
+        completeness: complete(&["a", "b"]),
+        previous: vec![],
+        include_matched: true,
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
+    }
+}
+
+/// SF-FR-14 / SF-T-14 / S4: two authorities that both apply make the expectation undefined:
+/// UNKNOWN_RULE naming both, never a confirmed mismatch against whichever is listed first.
+#[test]
+fn two_applicable_authorities_is_unknown_rule() {
+    let mut input = s1_input("2026-12-20T00:05:00Z", "8");
+    input.rules.authorities.push(serde_json::from_value(json!({"entityType": "order_line", "field": "quantity", "source": "warehouse", "version": 1})).unwrap());
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::UnknownRule, "{}", f.reason);
+    assert!(f.reason.contains("ambiguous authority") && f.reason.contains("erp@1") && f.reason.contains("warehouse@1"), "{}", f.reason);
+    assert!(matches!(&f.unknowns[0], sf_diff::dsl::Unknown::AmbiguousAuthority { sources, .. } if sources.len() == 2));
+    // Exclusive lifecycles (the second only while not APPROVED): exactly one applies.
+    input.rules.authorities[1] =
+        serde_json::from_value(json!({"entityType": "order_line", "field": "quantity", "source": "erp", "version": 2, "lifecycle": {"field": "status", "in": ["DRAFT"]}})).unwrap();
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::ConfirmedMismatch, "{}", f.reason);
+    assert_eq!((f.authority.as_deref(), f.authority_version), (Some("erp"), Some(1)));
+}
+
+/// SF-FR-23: the signature covers the authority version; a new authority version is a new
+/// revision even when the category and values are unchanged.
+#[test]
+fn authority_version_change_is_a_new_revision() {
+    let first = reconcile(&s1_input("2026-12-20T00:05:00Z", "8")).unwrap();
+    let mut input = s1_input("2026-12-20T00:10:00Z", "8");
+    input.rules.authorities[0].version = 2;
+    input.previous = first.findings.clone();
+    let out = reconcile(&input).unwrap();
+    let f = &out.findings[0];
+    assert_eq!(f.category, Category::ConfirmedMismatch);
+    assert_eq!(f.authority_version, Some(2));
+    assert_ne!(f.signature, first.findings[0].signature);
+    assert_eq!(f.revision, 2);
+    assert_eq!(f.supersedes.as_deref(), Some(first.findings[0].finding_id.as_str()));
+    // Same authority version: same signature, same revision.
+    let mut same = s1_input("2026-12-20T00:10:00Z", "8");
+    same.previous = first.findings.clone();
+    assert_eq!(reconcile(&same).unwrap().findings[0].finding_id, first.findings[0].finding_id);
+}
+
+/// SF-T-13: the conversion rate valid at the cutoff applies; outside its validity there is
+/// no rate (UNKNOWN_RULE), never the latest rate by default.
+#[test]
+fn currency_rate_validity_follows_the_cutoff() {
+    let rules: RuleSpec = serde_json::from_value(json!({
+        "conversions": [
+            {"from": "USD", "to": "EUR", "rate": "0.90", "version": 1, "status": "approved", "validFrom": "2026-01-01", "validTo": "2026-07-01"},
+            {"from": "USD", "to": "EUR", "rate": "0.80", "version": 2, "status": "approved", "validFrom": "2026-07-01"}
+        ],
+        "invariants": [{"id": "amount-eq", "version": 1, "entityType": "order_line", "status": "approved",
+            "statement": {"op": "eq", "args": [{"field": "amount", "source": "a"}, {"field": "amount", "source": "b"}]},
+            "requires": ["a", "b"]}]
+    }))
+    .unwrap();
+    let mut input = ab_input(rules, vec![("amount", Value::dec(Decimal::from(90), Some("EUR")))], vec![("amount", Value::dec(Decimal::from(100), Some("USD")))]);
+    input.cutoff = "2026-03-01T00:00:00Z".into();
+    for s in input.entities[0].sources.values_mut() {
+        s.last_change = Some("2026-02-01T00:00:00Z".into());
+    }
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::Matched, "historical rate 0.90 applies: {}", f.reason);
+    input.cutoff = "2026-08-01T00:00:00Z".into();
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::ConfirmedMismatch, "current rate 0.80 applies");
+    input.cutoff = "2025-06-01T00:00:00Z".into();
+    for s in input.entities[0].sources.values_mut() {
+        s.last_change = Some("2025-05-01T00:00:00Z".into());
+    }
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::UnknownRule, "no rate valid before 2026: {}", f.reason);
+}
+
+/// SF-FR-15: tolerance.scale rounds both operands (half to even) before comparing; the
+/// reported values stay exact.
+#[test]
+fn tolerance_scale_rounds_before_comparing() {
+    let rules = |scale: Option<u32>| -> RuleSpec {
+        let mut tol = json!({});
+        if let Some(s) = scale {
+            tol["scale"] = json!(s);
+        }
+        serde_json::from_value(json!({
+            "invariants": [{"id": "amount-eq", "version": 1, "entityType": "order_line", "status": "approved",
+                "statement": {"op": "eq", "args": [{"field": "amount", "source": "a"}, {"field": "amount", "source": "b"}]},
+                "tolerance": tol, "requires": ["a", "b"]}]
+        }))
+        .unwrap()
+    };
+    let run = |scale, a: &str, b: &str| reconcile(&ab_input(rules(scale), vec![("amount", dec(a))], vec![("amount", dec(b))])).unwrap().findings[0].clone();
+    assert_eq!(run(None, "10.004", "10.00").category, Category::ConfirmedMismatch);
+    let f = run(Some(2), "10.004", "10.00");
+    assert_eq!(f.category, Category::Matched);
+    // Half to even: 10.005 -> 10.00, 10.015 -> 10.02.
+    assert_eq!(run(Some(2), "10.005", "10.00").category, Category::Matched);
+    assert_eq!(run(Some(2), "10.015", "10.02").category, Category::Matched);
+    let f = run(Some(2), "10.006", "10.00");
+    assert_eq!(f.category, Category::ConfirmedMismatch);
+    assert_eq!((f.expected, f.actual), (Some(dec("10.00")), Some(dec("10.006"))), "reported values are not rounded");
+}
+
+/// SF-FR-15: RuleSpec fields the engine does not model are refused, not silently dropped.
+#[test]
+fn unknown_rule_fields_are_rejected() {
+    let base = json!({"id": "x", "version": 1, "entityType": "order_line", "status": "approved",
+        "statement": {"op": "present", "args": [{"field": "a", "source": "a"}]}, "requires": ["a"]});
+    assert!(serde_json::from_value::<RuleSpec>(json!({"invariants": [base.clone()]})).is_ok());
+    for (path, bad) in [
+        ("invariant", json!({"invariants": [{"lagSecond": 5, "id": "x", "version": 1, "entityType": "order_line", "status": "approved", "statement": base["statement"], "requires": ["a"]}]})),
+        (
+            "tolerance",
+            json!({"invariants": [{"tolerance": {"relative": "0.1"}, "id": "x", "version": 1, "entityType": "order_line", "status": "approved", "statement": base["statement"], "requires": ["a"]}]}),
+        ),
+        (
+            "expr",
+            json!({"invariants": [{"id": "x", "version": 1, "entityType": "order_line", "status": "approved", "statement": {"op": "present", "args": [{"field": "a", "source": "a", "default": 0}]}, "requires": ["a"]}]}),
+        ),
+        ("authority", json!({"authorities": [{"entityType": "order_line", "field": "q", "source": "a", "version": 1, "priority": 1}]})),
+        ("conversion", json!({"conversions": [{"from": "A", "to": "B", "rate": "1", "version": 1, "status": "approved", "rounding": "up"}]})),
+        ("top level", json!({"invariant": []})),
+    ] {
+        assert!(serde_json::from_value::<RuleSpec>(bad).is_err(), "{path}: unknown field accepted");
+    }
+}
+
+/// SF-FR-15: temporal predicate: `within` over two instants takes a tolerance in seconds.
+#[test]
+fn within_compares_instants_in_seconds() {
+    let rules: RuleSpec = serde_json::from_value(json!({
+        "invariants": [{"id": "shipped-near-invoiced", "version": 1, "entityType": "order_line", "status": "approved",
+            "statement": {"op": "within", "args": [{"field": "at", "source": "a"}, {"field": "at", "source": "b"}, {"lit": {"t": "dec", "v": "3600", "unit": "s"}}]},
+            "requires": ["a", "b"]}]
+    }))
+    .unwrap();
+    let t = |s: &str| Value::Time { v: sf_canonical::parse_instant(s).unwrap() };
+    let mk = |b: &str| ab_input(rules.clone(), vec![("at", t("2026-12-20T10:00:00Z"))], vec![("at", t(b))]);
+    assert_eq!(reconcile(&mk("2026-12-20T10:59:59Z")).unwrap().findings[0].category, Category::Matched);
+    assert_eq!(reconcile(&mk("2026-12-20T09:00:00Z")).unwrap().findings[0].category, Category::Matched);
+    assert_eq!(reconcile(&mk("2026-12-20T11:00:01Z")).unwrap().findings[0].category, Category::ConfirmedMismatch);
+    // A tolerance in another unit is a rule error.
+    let mut wrong = mk("2026-12-20T10:30:00Z");
+    wrong.rules.invariants[0].statement =
+        serde_json::from_value(json!({"op": "within", "args": [{"field": "at", "source": "a"}, {"field": "at", "source": "b"}, {"lit": {"t": "dec", "v": "1", "unit": "h"}}]})).unwrap();
+    assert_eq!(reconcile(&wrong).unwrap().findings[0].category, Category::UnknownRule);
+}
+
+/// SF-FR-13 / §8.2: sets compare without order, lists in order; `in` over a set is a subset
+/// test and `contains` tests membership. A list never equals a set.
+#[test]
+fn set_and_list_values_follow_the_contract() {
+    let rules = |stmt: serde_json::Value| -> RuleSpec {
+        serde_json::from_value(json!({"invariants": [{"id": "tags", "version": 1, "entityType": "order_line", "status": "approved", "statement": stmt, "requires": ["a", "b"]}]})).unwrap()
+    };
+    let eq = json!({"op": "eq", "args": [{"field": "tags", "source": "a"}, {"field": "tags", "source": "b"}]});
+    let set = |xs: &[&str]| Value::set_of(xs.iter().map(|x| Value::str(*x)).collect());
+    let list = |xs: &[&str]| Value::List { v: xs.iter().map(|x| Value::str(*x)).collect() };
+    let cat = |r: RuleSpec, a: Value, b: Value| reconcile(&ab_input(r, vec![("tags", a)], vec![("tags", b)])).unwrap().findings[0].category;
+    assert_eq!(cat(rules(eq.clone()), set(&["b", "a"]), set(&["a", "b", "a"])), Category::Matched);
+    assert_eq!(cat(rules(eq.clone()), set(&["a"]), set(&["a", "b"])), Category::ConfirmedMismatch);
+    assert_eq!(cat(rules(eq.clone()), list(&["a", "b"]), list(&["a", "b"])), Category::Matched);
+    assert_eq!(cat(rules(eq.clone()), list(&["a", "b"]), list(&["b", "a"])), Category::ConfirmedMismatch);
+    assert_eq!(cat(rules(eq.clone()), list(&["a", "b"]), set(&["a", "b"])), Category::UnknownRule, "list vs set is a contract error");
+    // Text that happens to look like a set is not one.
+    assert_eq!(cat(rules(eq), set(&["a", "b"]), Value::str(r#"["a","b"]"#)), Category::UnknownRule);
+    // A set literal written out of order and with duplicates is the same set.
+    let lit = json!({"op": "eq", "args": [{"field": "tags", "source": "a"}, {"lit": {"t": "set", "v": [{"t": "str", "v": "b"}, {"t": "str", "v": "a"}, {"t": "str", "v": "b"}]}}]});
+    assert_eq!(cat(rules(lit), set(&["a", "b"]), set(&[])), Category::Matched);
+    let subset = json!({"op": "in", "args": [{"field": "tags", "source": "a"}], "set": [{"t": "str", "v": "a"}, {"t": "str", "v": "b"}, {"t": "str", "v": "c"}]});
+    assert_eq!(cat(rules(subset.clone()), set(&["a", "c"]), set(&[])), Category::Matched);
+    assert_eq!(cat(rules(subset), set(&["a", "z"]), set(&[])), Category::ConfirmedMismatch);
+    let contains = json!({"op": "contains", "args": [{"field": "tags", "source": "a"}, {"field": "tag", "source": "b"}]});
+    let c = |a: Value, b: &str| reconcile(&ab_input(rules(contains.clone()), vec![("tags", a)], vec![("tag", Value::str(b))])).unwrap().findings[0].category;
+    assert_eq!(c(set(&["a", "b"]), "b"), Category::Matched);
+    assert_eq!(c(set(&["a", "b"]), "z"), Category::ConfirmedMismatch);
+    assert_eq!(c(Value::str("a"), "a"), Category::UnknownRule, "contains over a scalar is a type error");
+    let lt = json!({"op": "lt", "args": [{"field": "tags", "source": "a"}, {"field": "tags", "source": "b"}]});
+    assert_eq!(cat(rules(lt), set(&["a"]), set(&["b"])), Category::UnknownRule, "sets are not ordered");
+}
+
+/// SF-FR-17 / SF-NFR-05: finding ids are keyed by the finding scope (rule set), so two
+/// scopes never share or revise a chain; the empty scope keeps the established ids.
+#[test]
+fn finding_scope_separates_chains() {
+    use sf_diff::reconcile::{ReconcileOptions, reconcile_with};
+    let input = s1_input("2026-12-20T00:05:00Z", "8");
+    let legacy = reconcile(&input).unwrap();
+    let a = reconcile_with(&input, &ReconcileOptions { finding_scope: "rules-a".into() }).unwrap();
+    let b = reconcile_with(&input, &ReconcileOptions { finding_scope: "rules-b".into() }).unwrap();
+    assert_eq!(reconcile_with(&input, &ReconcileOptions::default()).unwrap().findings[0].finding_id, legacy.findings[0].finding_id);
+    assert_ne!(a.findings[0].finding_id, b.findings[0].finding_id);
+    assert_ne!(a.findings[0].finding_id, legacy.findings[0].finding_id);
+    // Same evaluation, same result digest whatever the scope; ids differ only in lineage.
+    assert_eq!(a.digest, b.digest);
+    assert_ne!(a.lineage_digest, b.lineage_digest);
+    // A finding of another scope passed as previous is re-keyed: a new revision of this
+    // scope's chain that records what it supersedes.
+    let mut moved = input.clone();
+    moved.previous = legacy.findings.clone();
+    let out = reconcile_with(&moved, &ReconcileOptions { finding_scope: "rules-a".into() }).unwrap();
+    assert_eq!(out.findings[0].supersedes.as_deref(), Some(legacy.findings[0].finding_id.as_str()));
+    assert!(out.findings[0].finding_id.starts_with(&a.findings[0].finding_id[..a.findings[0].finding_id.len() - 3]));
+}
+
+/// SF-NFR-05 / SF-T-16: the result digest does not depend on history (earlier findings,
+/// revision numbers) or on whether MATCHED results are emitted.
+#[test]
+fn result_digest_is_independent_of_history_and_emission() {
+    let fresh = reconcile(&s1_input("2026-12-20T00:05:00Z", "8")).unwrap();
+    let pending = reconcile(&s1_input("2026-12-20T00:01:00Z", "8")).unwrap();
+    let mut with_history = s1_input("2026-12-20T00:05:00Z", "8");
+    with_history.previous = pending.findings.clone();
+    let revised = reconcile(&with_history).unwrap();
+    assert_eq!(revised.findings[0].revision, 2);
+    assert_ne!(revised.findings[0].finding_id, fresh.findings[0].finding_id);
+    assert_eq!(revised.digest, fresh.digest, "same evaluation, same digest");
+    assert_ne!(revised.lineage_digest, fresh.lineage_digest);
+    assert_ne!(revised.previous_digest, fresh.previous_digest);
+    let mut matched = s1_input("2026-12-20T00:05:00Z", "10");
+    let all = reconcile(&matched).unwrap();
+    matched.include_matched = false;
+    let none = reconcile(&matched).unwrap();
+    assert!(none.findings.is_empty());
+    assert_eq!(all.digest, none.digest);
+    // A different evaluation is a different digest.
+    assert_ne!(all.digest, fresh.digest);
+}
+
+fn with_evidence(mut input: ReconcileInput, ids: &[&str]) -> ReconcileInput {
+    for (s, st) in input.entities[0].sources.iter_mut() {
+        st.evidence = ids.iter().map(|id| ev(s, id)).collect();
+    }
+    input
+}
+
+/// SF-T-22 / SF-FR-23: re-observing the same evidence adds no occurrence; new evidence for
+/// the same signature appends one; two rules or two entities with the same evidence stay
+/// separate findings.
+#[test]
+fn occurrences_dedup_and_distinct_findings_are_kept() {
+    let first = reconcile(&with_evidence(s1_input("2026-12-20T00:05:00Z", "8"), &["e1"])).unwrap();
+    assert_eq!(first.findings[0].occurrences.len(), 1);
+    let mut again = with_evidence(s1_input("2026-12-20T00:06:00Z", "8"), &["e1"]);
+    again.previous = first.findings.clone();
+    let same = reconcile(&again).unwrap();
+    assert_eq!(same.findings[0].finding_id, first.findings[0].finding_id);
+    assert_eq!(same.findings[0].occurrences, first.findings[0].occurrences, "same evidence: no new occurrence");
+    let mut newer = with_evidence(s1_input("2026-12-20T00:07:00Z", "8"), &["e1", "e2"]);
+    newer.previous = same.findings.clone();
+    let grown = reconcile(&newer).unwrap();
+    assert_eq!(grown.findings[0].finding_id, first.findings[0].finding_id);
+    assert_eq!(grown.findings[0].occurrences.len(), 2);
+    assert_eq!(grown.findings[0].occurrences[0], first.findings[0].occurrences[0], "earlier occurrence kept as is");
+    assert_eq!(grown.findings[0].occurrences[1].cutoff, "2026-12-20T00:07:00.000Z");
+    // Two rules over the same entity and evidence: two findings.
+    let mut two_rules = with_evidence(s1_input("2026-12-20T00:05:00Z", "8"), &["e1"]);
+    let mut other = two_rules.rules.invariants[0].clone();
+    other.id = "warehouse-reserved-eq-erp-qty-copy".into();
+    two_rules.rules.invariants.push(other);
+    let out = reconcile(&two_rules).unwrap();
+    assert_eq!(out.findings.len(), 2);
+    assert_ne!(out.findings[0].finding_id, out.findings[1].finding_id);
+    // Two entities with identical payloads and evidence: two findings.
+    let mut two_entities = with_evidence(s1_input("2026-12-20T00:05:00Z", "8"), &["e1"]);
+    let mut twin = two_entities.entities[0].clone();
+    twin.logical_id = "order_line:10482|2".into();
+    two_entities.entities.push(twin);
+    let out = reconcile(&two_entities).unwrap();
+    assert_eq!(out.findings.len(), 2);
+    assert_ne!(out.findings[0].finding_id, out.findings[1].finding_id);
+    assert_eq!(out.findings[0].occurrences[0].evidence_digest, out.findings[1].occurrences[0].evidence_digest);
+}
+
+proptest::proptest! {
+    /// SF-NFR-19 (equality/hash): the digest, signatures and finding ids do not depend on the
+    /// order of entities in the input or on field insertion order.
+    #[test]
+    fn digest_stable_under_input_order(n in 1usize..6, rot in 0usize..6, reserved in 0u32..12) {
+        let mut input = s1_input("2026-12-20T00:05:00Z", &reserved.to_string());
+        let base = input.entities[0].clone();
+        input.entities = (0..n).map(|i| { let mut v = base.clone(); v.logical_id = format!("order_line:{i}|1"); v }).collect();
+        let a = reconcile(&input).unwrap();
+        let mut shuffled = input.clone();
+        shuffled.entities.rotate_left(rot % n);
+        shuffled.entities.reverse();
+        // Rebuild every field map in reverse insertion order.
+        for v in &mut shuffled.entities {
+            for st in v.sources.values_mut() {
+                let rev: Vec<(String, Value)> = st.fields.clone().into_iter().rev().collect();
+                st.fields = rev.into_iter().collect();
+            }
+        }
+        let b = reconcile(&shuffled).unwrap();
+        proptest::prop_assert_eq!(&a.digest, &b.digest);
+        proptest::prop_assert_eq!(serde_json::to_string(&a.findings).unwrap(), serde_json::to_string(&b.findings).unwrap());
+    }
+}

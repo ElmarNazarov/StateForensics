@@ -131,6 +131,8 @@ type FieldDef struct {
 	Scale      *int     `json:"scale,omitempty"`
 	Source     string   `json:"source,omitempty"`
 	NullTokens []string `json:"nullTokens,omitempty"`
+	// Items is the element type of a list or set field (a scalar type).
+	Items *FieldDef `json:"items,omitempty"`
 }
 
 type TimeSpec struct {
@@ -407,6 +409,9 @@ type RuleSet struct {
 	ApprovedBy string          `json:"approved_by,omitempty"`
 	ApprovedAt *time.Time      `json:"approved_at,omitempty"`
 	Errors     []string        `json:"errors,omitempty"`
+	// Warnings are accepted findings of rule validation worth a reviewer's attention (e.g.
+	// lifecycle-gated authorities on different records that may both apply).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type CrosswalkEntry struct {
@@ -484,8 +489,29 @@ type Reconciliation struct {
 	CreatedAt         time.Time         `json:"created_at"`
 	FinishedAt        *time.Time        `json:"finished_at,omitempty"`
 	Parameters        map[string]string `json:"parameters,omitempty"`
+	// FindingScope is the finding chain scope of the run: the rule set name for a live run,
+	// "<name>@<cutoff>" for a historical run (a cutoff before a completed live run of the
+	// same rule set), so a historical run never revises newer findings.
+	FindingScope string `json:"finding_scope,omitempty"`
+	// Frozen inputs (a case of this run is rebuilt from exactly these, never from the
+	// current ledger): the ledger high-water sequence streamed to the engine, the digest of
+	// the streamed events, and the CAS digest of the snapshot-absent keys passed with them.
+	// CrosswalkRevision, RuleSetID and Completeness complete the set.
+	LedgerSeq              int64  `json:"ledger_seq,omitempty"`
+	EventsDigest           string `json:"events_digest,omitempty"`
+	SnapshotAbsentArtifact string `json:"snapshot_absent_artifact,omitempty"`
+	// ResultDigest is the engine's evaluation digest (independent of history and revision
+	// numbers); LineageDigest covers the emitted finding ids and supersedes links;
+	// PreviousDigest the earlier findings passed in.
+	ResultDigest   string `json:"result_digest,omitempty"`
+	LineageDigest  string `json:"lineage_digest,omitempty"`
+	PreviousDigest string `json:"previous_digest,omitempty"`
 }
 
+// FindingRecord is one finding revision (a chain node). Its identity and Finding (the body
+// first reported) are immutable; Superseded/SupersededBy, Review and the Last*/Latest
+// fields track the chain's later history. What a reconciliation reported is kept in
+// FindingOccurrence records, which are never rewritten.
 type FindingRecord struct {
 	ID               string          `json:"id"`
 	ProjectID        string          `json:"project_id"`
@@ -503,6 +529,38 @@ type FindingRecord struct {
 	SupersededBy     string          `json:"superseded_by,omitempty"`
 	Review           string          `json:"review,omitempty"`
 	ReviewedBy       string          `json:"reviewed_by,omitempty"`
+	Finding          json.RawMessage `json:"finding"`
+	CreatedAt        time.Time       `json:"created_at"`
+	// Scope is the finding chain scope; Cutoff the cutoff it was first reported at; Sources
+	// the sources the rule reads and the evidence comes from.
+	Scope   string   `json:"scope,omitempty"`
+	Cutoff  string   `json:"cutoff,omitempty"`
+	Sources []string `json:"sources,omitempty"`
+	// Latest is the body of the most recent report of this revision (it carries the
+	// occurrence list the next run continues from); LastReconciliationID that report.
+	Latest               json.RawMessage `json:"latest,omitempty"`
+	LastReconciliationID string          `json:"last_reconciliation_id,omitempty"`
+}
+
+// FindingOccurrence is what one reconciliation reported for one finding revision. It is
+// written once per run and never changed: listing a reconciliation's findings reads these.
+type FindingOccurrence struct {
+	ID               string          `json:"id"`
+	ProjectID        string          `json:"project_id"`
+	ReconciliationID string          `json:"reconciliation_id"`
+	FindingID        string          `json:"finding_id"`
+	Scope            string          `json:"scope,omitempty"`
+	Category         string          `json:"category"`
+	Status           string          `json:"status"`
+	LogicalID        string          `json:"logical_id"`
+	EntityType       string          `json:"entity_type"`
+	RuleID           string          `json:"rule_id"`
+	RuleVersion      int             `json:"rule_version"`
+	Revision         int             `json:"revision"`
+	Signature        string          `json:"signature"`
+	Severity         string          `json:"severity"`
+	Cutoff           string          `json:"cutoff"`
+	Sources          []string        `json:"sources,omitempty"`
 	Finding          json.RawMessage `json:"finding"`
 	CreatedAt        time.Time       `json:"created_at"`
 }
