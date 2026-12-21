@@ -1,19 +1,56 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { Controls, Handle, Position, ReactFlow, type Edge, type Node, type NodeProps, type NodeTypes } from "@xyflow/react";
+import "@xyflow/react/dist/base.css";
 import { layout, type GraphEdge, type GraphNode, type Strength, type TimelineNode } from "@/lib/timeline";
+import { EDGE_STYLE, toFlow, type EventData, type LaneData } from "@/lib/flow";
 import { fmtTime, useI18n } from "@/lib/i18n";
 
-const STYLE: Record<Strength, { dash?: string; width: number; cls: string }> = {
-  causal: { width: 2.25, cls: "e-causal" },
-  sequence: { width: 1.25, cls: "e-sequence" },
-  hypothesis: { dash: "2 4", width: 1.5, cls: "e-hypothesis" },
-  temporal: { dash: "6 5", width: 1, cls: "e-temporal" },
-};
+type EventFlowNode = Node<EventData & { onToggle: () => void; onClear: () => void; ariaLabel: string; title: string }, "event">;
+type LaneFlowNode = Node<LaneData, "lane">;
+
+function EventMark({ data }: NodeProps<EventFlowNode>) {
+  return (
+    <>
+      <Handle type="target" position={Position.Left} isConnectable={false} className="tnode-handle" />
+      <button
+        type="button"
+        className={`tnode${data.missing ? " is-missing" : ""}${data.evidence ? " is-hi" : ""}${data.dim ? " is-dim" : ""}`}
+        aria-pressed={data.pressed}
+        aria-label={data.ariaLabel}
+        title={data.title}
+        onClick={data.onToggle}
+        onKeyDown={(ev) => {
+          if (ev.key === "Escape") data.onClear();
+        }}
+      >
+        <span className="tnode-mark" aria-hidden="true" />
+        <span className="tnode-label" aria-hidden="true">
+          {data.short}
+        </span>
+      </button>
+      <Handle type="source" position={Position.Right} isConnectable={false} className="tnode-handle" />
+    </>
+  );
+}
+
+function Lane({ data }: NodeProps<LaneFlowNode>) {
+  return (
+    <div className={data.alt ? "lane lane-alt" : "lane"}>
+      <span className="lane-label">{data.label}</span>
+    </div>
+  );
+}
+
+const NODE_TYPES: NodeTypes = { event: EventMark, lane: Lane };
 
 /**
- * The case timeline: one lane per source, columns are causal layers. Line style encodes what
- * an edge proves (solid = causation, dashed = only "before"), so nothing depends on colour.
+ * The case evidence graph: one lane per source, columns are causal layers, drawn with
+ * @xyflow/react as a read-only view. Line style encodes what an edge proves (solid =
+ * causation, dashed = only "before") and node shape/text encodes evidence and missing
+ * events, so nothing depends on colour. Every node is a real button (Tab, Enter/Space to
+ * focus its neighbourhood, Escape to clear); the table below carries the same data.
  */
 export function Timeline({
   timeline,
@@ -27,8 +64,25 @@ export function Timeline({
   const { t, lang } = useI18n();
   const [focus, setFocus] = useState<string | null>(null);
   const L = useMemo(() => layout(timeline, graph), [timeline, graph]);
-  const hi = new Set(highlight);
-  const related = (id: string) => focus !== null && L.edges.some((e) => (e.src === focus && e.dst === id) || (e.dst === focus && e.src === id));
+  const flow = useMemo(() => {
+    const f = toFlow(L, { highlight, focus });
+    const nodes = f.nodes.map((n) =>
+      n.type === "event"
+        ? {
+            ...n,
+            data: {
+              ...n.data,
+              ariaLabel: [n.data.label, n.data.source, n.data.evidence ? t("legendEvidence") : "", n.data.missing ? t("legendMissing") : ""].filter(Boolean).join(", "),
+              title: `${n.id}\n${fmtTime(n.data.time, lang)}`,
+              onToggle: () => setFocus((cur) => (cur === n.id ? null : n.id)),
+              onClear: () => setFocus(null),
+            },
+          }
+        : n,
+    );
+    return { nodes: nodes as unknown as Node[], edges: f.edges as unknown as Edge[] };
+    // highlight is a fresh array on every render of the parent; compare its contents.
+  }, [L, focus, highlight.join("|"), t, lang]);
   const legend: [Strength | "missing" | "evidence", string][] = [
     ["evidence", t("legendEvidence")],
     ["causal", t("legendCausal")],
@@ -40,75 +94,33 @@ export function Timeline({
   return (
     <figure className="timeline">
       <figcaption className="dim">{t("timelineHelp")}</figcaption>
-      <div className="timeline-scroll" tabIndex={0} aria-label={t("timeline")}>
-        <svg width={L.width} height={L.height} role="img" aria-labelledby="tl-title" className="timeline-svg">
-          <title id="tl-title">{t("timeline")}</title>
-          <defs>
-            {(["causal", "sequence", "hypothesis", "temporal"] as Strength[]).map((s) => (
-              <marker key={s} id={`arr-${s}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M0,0 L10,5 L0,10 z" className={`m-${s}`} />
-              </marker>
-            ))}
-          </defs>
-          {L.lanes.map((l, i) => (
-            <g key={l.source}>
-              <rect x={0} y={l.y - 46} width={L.width} height={92} className={i % 2 ? "lane lane-alt" : "lane"} />
-              <text x={16} y={l.y + 5} className="lane-label">
-                {l.source}
-              </text>
-            </g>
-          ))}
-          {L.edges.map((e) => {
-            const s = STYLE[e.strength];
-            const dim = focus !== null && e.src !== focus && e.dst !== focus;
-            const sameLane = e.y1 === e.y2;
-            const mx = (e.x1 + e.x2) / 2;
-            const d = sameLane
-              ? `M${e.x1 + 14},${e.y1 - 10} Q${mx},${e.y1 - 40} ${e.x2 - 14},${e.y2 - 10}`
-              : `M${e.x1 + 12},${e.y1} C${mx},${e.y1} ${mx},${e.y2} ${e.x2 - 14},${e.y2}`;
-            return (
-              <path
-                key={`${e.src}-${e.dst}`}
-                d={d}
-                className={`edge ${s.cls}${dim ? " is-dim" : ""}${e.conflict ? " e-conflict" : ""}`}
-                strokeWidth={s.width}
-                strokeDasharray={s.dash}
-                markerEnd={`url(#arr-${e.strength})`}
-              >
-                <title>{`${e.kind}${e.method ? ": " + e.method : ""}`}</title>
-              </path>
-            );
-          })}
-          {L.nodes.map((n) => {
-            const isHi = hi.has(n.node);
-            const dim = focus !== null && focus !== n.node && !related(n.node);
-            return (
-              <g
-                key={n.node}
-                transform={`translate(${n.x},${n.y})`}
-                className={`tnode${n.missing ? " is-missing" : ""}${isHi ? " is-hi" : ""}${dim ? " is-dim" : ""}`}
-                tabIndex={0}
-                role="button"
-                aria-pressed={focus === n.node}
-                aria-label={`${n.label ?? n.node}${n.missing ? ", " + t("legendMissing") : ""}`}
-                onClick={() => setFocus(focus === n.node ? null : n.node)}
-                onKeyDown={(ev) => {
-                  if (ev.key === "Enter" || ev.key === " ") {
-                    ev.preventDefault();
-                    setFocus(focus === n.node ? null : n.node);
-                  }
-                  if (ev.key === "Escape") setFocus(null);
-                }}
-              >
-                <rect x={-12} y={-12} width={24} height={24} rx={n.missing ? 2 : 12} className="tnode-mark" />
-                <text y={30} textAnchor="middle" className="tnode-label">
-                  {(n.label ?? n.node).replace(`${n.source} `, "")}
-                </text>
-                <title>{`${n.node}\n${fmtTime(n.time, lang)}`}</title>
-              </g>
-            );
-          })}
-        </svg>
+      <div className="timeline-flow" role="group" aria-label={t("timeline")} style={{ height: L.height + 48 }}>
+        <ReactFlow
+          nodes={flow.nodes}
+          edges={flow.edges}
+          nodeTypes={NODE_TYPES}
+          nodesDraggable={false}
+          nodesConnectable={false}
+          nodesFocusable={false}
+          edgesFocusable={false}
+          elementsSelectable={false}
+          disableKeyboardA11y
+          zoomOnScroll={false}
+          zoomOnDoubleClick={false}
+          preventScrolling={false}
+          panOnDrag
+          minZoom={0.4}
+          maxZoom={1.5}
+          defaultViewport={{ x: 0, y: 0, zoom: 1 }}
+          ariaLabelConfig={{
+            "controls.ariaLabel": t("graphControls"),
+            "controls.zoomIn.ariaLabel": t("zoomIn"),
+            "controls.zoomOut.ariaLabel": t("zoomOut"),
+            "controls.fitView.ariaLabel": t("fitView"),
+          }}
+        >
+          <Controls showInteractive={false} position="top-right" />
+        </ReactFlow>
       </div>
       <ul className="legend">
         {legend.map(([k, label]) => (
@@ -119,7 +131,7 @@ export function Timeline({
               ) : k === "missing" ? (
                 <rect x="16" y="1" width="10" height="10" rx="1" className="legend-missing" />
               ) : (
-                <line x1="2" y1="6" x2="42" y2="6" className={`edge ${STYLE[k].cls}`} strokeWidth={STYLE[k].width} strokeDasharray={STYLE[k].dash} />
+                <line x1="2" y1="6" x2="42" y2="6" className={`edge ${EDGE_STYLE[k].cls}`} strokeWidth={EDGE_STYLE[k].width} strokeDasharray={EDGE_STYLE[k].dash} />
               )}
             </svg>
             {label}

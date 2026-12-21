@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { ApiError, BASE, fetchBlob, problem } from "./http";
+import { ApiError, BASE, fetchBlob, problem, queryKeyOf } from "./http";
+import { queryClient } from "./query";
 
 export { ApiError };
 const KEY = "sf_token";
@@ -15,6 +17,8 @@ export function getToken(): string {
 export function setToken(t: string) {
   if (t) window.sessionStorage.setItem(KEY, t);
   else window.sessionStorage.removeItem(KEY);
+  // Cached responses belong to the previous principal: never show them to the next one.
+  queryClient.clear();
   window.dispatchEvent(new Event("sf-token"));
 }
 
@@ -45,30 +49,47 @@ export interface Loaded<T> {
   cancel: () => void;
 }
 
-/** GET with abort on unmount / change and an explicit cancel for slow requests. */
+/**
+ * GET through TanStack Query: cached per path (see queryKeyOf), aborted on unmount or path
+ * change, with an explicit cancel for slow requests and reload for retry.
+ */
 export function useGet<T>(path: string | null): Loaded<T> {
-  const [state, setState] = useState<{ data?: T; error?: ApiError; loading: boolean }>({ loading: !!path });
-  const [n, setN] = useState(0);
-  const ctl = useRef<AbortController | null>(null);
-  useEffect(() => {
+  const qc = useQueryClient();
+  const [cancelled, setCancelled] = useState(false);
+  const key = path ? queryKeyOf(path) : ["disabled"];
+  const q = useQuery<T, Error>({
+    queryKey: key,
+    queryFn: ({ signal }) => call<T>("GET", path!, undefined, signal),
+    enabled: !!path,
+    // Paging or filtering the same resource keeps the previous rows on screen while loading.
+    placeholderData: (prev, prevQuery) => (prevQuery && samePathBase(prevQuery.queryKey, key) ? prev : undefined),
+  });
+  useEffect(() => setCancelled(false), [path]);
+  const { refetch } = q;
+  const reload = useCallback(() => {
+    setCancelled(false);
+    void refetch();
+  }, [refetch]);
+  const cancel = useCallback(() => {
     if (!path) return;
-    const c = new AbortController();
-    ctl.current = c;
-    setState((s) => ({ data: s.data, loading: true }));
-    call<T>("GET", path, undefined, c.signal)
-      .then((data) => setState({ data, loading: false }))
-      .catch((e: unknown) => {
-        if (c.signal.aborted) {
-          setState((s) => ({ data: s.data, loading: false, error: new ApiError(0, "CANCELLED", "request cancelled") }));
-          return;
-        }
-        setState({ loading: false, error: e instanceof ApiError ? e : new ApiError(0, "NETWORK", String(e)) });
-      });
-    return () => c.abort();
-  }, [path, n]);
-  const reload = useCallback(() => setN((x) => x + 1), []);
-  const cancel = useCallback(() => ctl.current?.abort(), []);
-  return { ...state, reload, cancel };
+    setCancelled(true);
+    void qc.cancelQueries({ queryKey: queryKeyOf(path), exact: true });
+  }, [qc, path]);
+  let error: ApiError | undefined;
+  if (q.error) error = q.error instanceof ApiError ? q.error : new ApiError(0, "NETWORK", String(q.error));
+  else if (cancelled && q.data === undefined && !q.isFetching) error = new ApiError(0, "CANCELLED", "request cancelled");
+  return { data: q.data, error, loading: !!path && q.isFetching, reload, cancel };
+}
+
+function samePathBase(a: readonly unknown[], b: readonly unknown[]): boolean {
+  const strip = (k: readonly unknown[]) => k.filter((x) => typeof x === "string").join("/");
+  return strip(a) === strip(b);
+}
+
+/** Marks a resource and everything below it stale (e.g. a finding and its graph). */
+export function useInvalidate(): (path: string) => Promise<void> {
+  const qc = useQueryClient();
+  return useCallback((path: string) => qc.invalidateQueries({ queryKey: queryKeyOf(path) }), [qc]);
 }
 
 export interface Job {
@@ -91,6 +112,4 @@ export async function waitJob(id: string, onUpdate: (j: Job) => void, signal: Ab
   }
 }
 
-export function idempotencyKey(): string {
-  return "web-" + crypto.randomUUID();
-}
+export { idempotencyKey } from "./http";

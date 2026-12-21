@@ -58,6 +58,8 @@ export function Shell({ children, title }: { children: ReactNode; title?: string
   const sp = useSearchParams();
   const path = usePathname();
   const p = sp.get("p") ?? "";
+  // Project navigation only for a signed-in user; after sign-out nothing of the project stays.
+  const nav = !!tok && !!p;
   const project = useGet<{ id: string; name: string }>(tok && p ? proj(p) : null);
   useEffect(() => {
     document.title = [title, project.data?.name, t("appName")].filter(Boolean).join(" – ");
@@ -86,8 +88,8 @@ export function Shell({ children, title }: { children: ReactNode; title?: string
           ) : null}
         </div>
       </header>
-      <div className={p ? "frame" : "frame frame-single"}>
-        {p ? (
+      <div className={nav ? "frame" : "frame frame-single"}>
+        {nav ? (
           <nav className="sidenav" aria-label={t("project")}>
             <ol>
               {SECTIONS.map(([href, key]) => (

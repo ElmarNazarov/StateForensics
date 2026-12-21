@@ -618,25 +618,43 @@ input.mono {
   font-size: var(--t-s);
   margin-bottom: 8px;
 }
-.timeline-scroll {
-  overflow-x: auto;
+.timeline-flow {
   border: 1px solid var(--rule);
   border-radius: 6px;
   background: var(--surface);
-}
-.timeline-svg {
-  display: block;
   font-family: var(--font);
+  --xy-background-color: var(--surface);
+  --xy-edge-stroke: var(--ink-2);
+  --xy-controls-button-background-color: var(--surface);
+  --xy-controls-button-background-color-hover: var(--sunk);
+  --xy-controls-button-color: var(--ink);
+  --xy-controls-button-border-color: var(--rule);
+  --xy-attribution-background-color: var(--surface);
+}
+.timeline-flow .react-flow__attribution a {
+  color: var(--ink-2);
+}
+.timeline-flow .react-flow__controls-button svg {
+  fill: var(--ink);
+}
+.timeline-flow .react-flow__controls-button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
 }
 .lane {
-  fill: var(--lane);
+  width: 100%;
+  height: 100%;
+  background: var(--lane);
+  display: flex;
+  align-items: center;
+  padding-left: 16px;
 }
 .lane-alt {
-  fill: var(--lane-alt);
+  background: var(--lane-alt);
 }
 .lane-label {
   font: 600 13px var(--font);
-  fill: var(--ink-2);
+  color: var(--ink-2);
 }
 .edge {
   fill: none;
@@ -659,46 +677,78 @@ input.mono {
 .e-conflict {
   stroke: var(--bad);
 }
-.m-causal {
-  fill: var(--accent);
+.react-flow__edge.edge .react-flow__edge-path {
+  stroke: var(--ink-2);
 }
-.m-sequence {
-  fill: var(--ink);
+.react-flow__edge.e-causal .react-flow__edge-path {
+  stroke: var(--accent);
 }
-.m-hypothesis {
-  fill: var(--warn);
+.react-flow__edge.e-sequence .react-flow__edge-path {
+  stroke: var(--ink);
 }
-.m-temporal {
-  fill: var(--ink-2);
+.react-flow__edge.e-hypothesis .react-flow__edge-path {
+  stroke: var(--warn);
 }
+.react-flow__edge.e-conflict .react-flow__edge-path {
+  stroke: var(--bad);
+}
+.react-flow__edge.is-dim,
 .is-dim {
   opacity: 0.18;
 }
+.tnode-handle {
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  pointer-events: none;
+}
 .tnode {
+  position: relative;
+  display: block;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
   cursor: pointer;
+  font: inherit;
+  color: var(--ink);
+}
+.tnode:focus-visible {
   outline: none;
 }
 .tnode-mark {
-  fill: var(--surface);
-  stroke: var(--ink);
-  stroke-width: 1.5;
+  display: block;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1.5px solid var(--ink);
 }
 .tnode.is-hi .tnode-mark {
-  fill: var(--ink);
+  background: var(--ink);
 }
 .tnode.is-missing .tnode-mark {
-  fill: none;
-  stroke: var(--bad);
-  stroke-dasharray: 3 3;
+  border-radius: 2px;
+  background: transparent;
+  border: 1.5px dashed var(--bad);
 }
 .tnode:focus-visible .tnode-mark,
 .tnode[aria-pressed="true"] .tnode-mark {
-  stroke: var(--accent);
-  stroke-width: 3;
+  border: 3px solid var(--accent);
+  box-shadow: var(--focus);
 }
 .tnode-label {
+  position: absolute;
+  top: 28px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
   font: 400 11.5px var(--mono);
-  fill: var(--ink);
+  color: var(--ink);
 }
 .legend {
   list-style: none;

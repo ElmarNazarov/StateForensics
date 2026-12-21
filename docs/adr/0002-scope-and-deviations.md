@@ -17,7 +17,8 @@ surface end to end on a single Docker host (ADR-0001), with no external clusters
 - The Rust engine is the only analytic path: JSON lines over stdin/stdout, decimals as
   exact strings. ClickHouse, DuckDB and Arrow are deferred; the specification lists them
   as derived, rebuildable indexes, not sources of truth.
-- The web UI uses React state, fetch and SVG.
+- The web UI fetches through TanStack Query and draws the case evidence graph with
+  @xyflow/react (see "Update 2026-12-21" below).
 - Plugins: registry and approval now, execution later.
 
 ## Consequences
@@ -25,3 +26,31 @@ surface end to end on a single Docker host (ADR-0001), with no external clusters
 Correctness and safety properties are unaffected and are tested. Scale targets (SF-NFR-01,
 03, 04, 16) are unmeasured, and a team profile with Kafka and ClickHouse (SF-FR-39) remains
 open. Both are tracked in `docs/specifications/traceability.yaml`.
+
+## Update 2026-12-21: web stack aligned with the specification
+
+The web deviation is closed; the specification's TanStack Query, graph library and
+Playwright are now used.
+
+- **TanStack Query** (`@tanstack/react-query`, MIT) backs every GET in `apps/web` through
+  `useGet` (`apps/web/lib/api.ts`). Query keys follow the resource path
+  (`queryKeyOf`, `apps/web/lib/http.ts`), so invalidating a finding or a recovery plan
+  refreshes its graph, timeline, hypotheses, trials and effects. Requests are aborted on
+  unmount, cancellable by the user, not retried silently, not refetched on window focus, and
+  the cache is cleared on sign-in and sign-out so one principal never sees another's data.
+- **@xyflow/react** (React Flow, MIT) renders the evidence graph (`apps/web/components/Timeline.tsx`)
+  as a read-only view: no dragging, connecting or selection. The lane layout stays in
+  `apps/web/lib/timeline.ts` and is converted by the framework-free `apps/web/lib/flow.ts`.
+  Accessibility rules are unchanged: edge strength is line style and width (solid causation,
+  thin partition order, dotted hypothesis, dashed "before"), evidence and missing events are
+  shape plus text in the node's accessible name, every node is a button reachable with Tab,
+  and the table view carries the same data. Cytoscape was not chosen because it draws on a
+  canvas, which hides nodes from the keyboard and screen readers.
+- **Playwright** (`apps/web-e2e`, `just web-e2e`, CI job `web-e2e`) drives the exported UI
+  against the real API, engine and lab fixture from the release image, keyboard only, with
+  axe-core WCAG 2.1 A/AA checks on every screen (SF-T-31). The browser and the services run
+  on a Docker network marked `--internal`, so the test cannot reach anything outside it.
+  `@axe-core/playwright` is MPL-2.0; it is a test-only dependency and is not shipped.
+
+The remaining deviations above (lease queue instead of Temporal; ClickHouse, DuckDB and
+Arrow deferred; plugin execution) are unchanged by this update.
