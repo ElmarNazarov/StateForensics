@@ -20,8 +20,10 @@ import (
 type objKey struct{ kind, project, id string }
 
 // FileStore is an embedded store: in-memory indexes with write-through persistence to a
-// directory (objects.json rewritten atomically, events/audit as append-only JSONL).
-// Dir == "" keeps everything in memory (tests).
+// directory. Object, lease and idempotency writes are appended to a journal (objects.log,
+// fsynced per write) that is compacted into objects.json (rewritten atomically) once it
+// outgrows the snapshot, so a write costs O(record), not O(all objects). Events and audit
+// are append-only JSONL. Dir == "" keeps everything in memory (tests).
 type FileStore struct {
 	mu       sync.RWMutex
 	dir      string
@@ -34,6 +36,27 @@ type FileStore struct {
 	leases   map[string]lease
 	idem     map[string][2]string
 	lock     *os.File // exclusive inter-process lock on dir (nil in memory mode)
+	// epoch is the generation of objects.json; journal records of another generation are
+	// leftovers of a compaction interrupted after the snapshot was replaced and are ignored.
+	epoch     int64
+	snapBytes int64 // size of the last objects.json
+	logBytes  int64 // size of objects.log
+}
+
+// journalCompactFloor: the journal is compacted once it is larger than both this and the
+// last snapshot (amortised O(1) per write).
+const journalCompactFloor = 16 << 20
+
+// journalRec is one object, lease or idempotency write.
+type journalRec struct {
+	Epoch   int64           `json:"epoch"`
+	Op      string          `json:"op"` // put | del | lease | unlease | idem
+	Kind    string          `json:"kind,omitempty"`
+	Project string          `json:"project,omitempty"`
+	ID      string          `json:"id,omitempty"`
+	Doc     json.RawMessage `json:"doc,omitempty"`
+	Lease   *lease          `json:"lease,omitempty"`
+	Idem    *[2]string      `json:"idem,omitempty"`
 }
 
 type lease struct {
@@ -65,6 +88,7 @@ func NewFileStore(dir string) (*FileStore, error) {
 }
 
 type snapshot struct {
+	Epoch   int64                `json:"epoch,omitempty"`
 	Objects []snapObj            `json:"objects"`
 	Leases  map[string]lease     `json:"leases"`
 	Idem    map[string][2]string `json:"idempotency"`
@@ -93,8 +117,25 @@ func (s *FileStore) load() error {
 		if sn.Idem != nil {
 			s.idem = sn.Idem
 		}
+		s.epoch, s.snapBytes = sn.Epoch, int64(len(b))
 	} else if !os.IsNotExist(err) {
 		return err
+	}
+	logPath := filepath.Join(s.dir, "objects.log")
+	if err := readJSONL(logPath, func(raw []byte) error {
+		var r journalRec
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return err
+		}
+		if r.Epoch == s.epoch {
+			s.apply(r)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(logPath); err == nil {
+		s.logBytes = fi.Size()
 	}
 	if err := readJSONL(filepath.Join(s.dir, "events.jsonl"), func(raw []byte) error {
 		var e domain.LedgerEvent
@@ -192,11 +233,84 @@ func (s *FileStore) indexEvent(e domain.LedgerEvent) {
 	}
 }
 
+// apply replays one journal record onto the in-memory state.
+func (s *FileStore) apply(r journalRec) {
+	switch r.Op {
+	case "put":
+		s.objects[objKey{r.Kind, r.Project, r.ID}] = r.Doc
+	case "del":
+		delete(s.objects, objKey{r.Kind, r.Project, r.ID})
+	case "lease":
+		if r.Lease != nil {
+			s.leases[r.ID] = *r.Lease
+		}
+	case "unlease":
+		delete(s.leases, r.ID)
+	case "idem":
+		if r.Idem != nil {
+			s.idem[r.ID] = *r.Idem
+		}
+	}
+}
+
+// journal appends write records (already applied in memory) durably, and compacts the
+// journal into a new snapshot once it outgrows the last one.
+func (s *FileStore) journal(recs ...journalRec) error {
+	if s.dir == "" {
+		return nil
+	}
+	var buf []byte
+	for _, r := range recs {
+		r.Epoch = s.epoch
+		b, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		buf = append(append(buf, b...), '\n')
+	}
+	path := filepath.Join(s.dir, "objects.log")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(buf); err != nil {
+		_ = f.Truncate(st.Size())
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Truncate(st.Size())
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	s.logBytes = st.Size() + int64(len(buf))
+	if s.logBytes > max(journalCompactFloor, s.snapBytes) {
+		return s.persist()
+	}
+	return nil
+}
+
+func putRec(k objKey, doc json.RawMessage) journalRec {
+	return journalRec{Op: "put", Kind: k.kind, Project: k.project, ID: k.id, Doc: doc}
+}
+
+// persist compacts: it writes the whole state as a new generation of objects.json and then
+// empties the journal. Records left in the journal by a crash in between belong to the
+// previous generation and are ignored on load.
 func (s *FileStore) persist() error {
 	if s.dir == "" {
 		return nil
 	}
-	sn := snapshot{Leases: s.leases, Idem: s.idem}
+	next := s.epoch + 1
+	sn := snapshot{Epoch: next, Leases: s.leases, Idem: s.idem}
 	for k, v := range s.objects {
 		sn.Objects = append(sn.Objects, snapObj{k.kind, k.project, k.id, v})
 	}
@@ -208,10 +322,18 @@ func (s *FileStore) persist() error {
 	if err != nil {
 		return err
 	}
-	return replaceFile(filepath.Join(s.dir, "objects.json"), func(f *os.File) error {
+	if err := replaceFile(filepath.Join(s.dir, "objects.json"), func(f *os.File) error {
 		_, err := f.Write(b)
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	s.epoch, s.snapBytes = next, int64(len(b))
+	if err := os.Truncate(filepath.Join(s.dir, "objects.log"), 0); err != nil && !os.IsNotExist(err) {
+		return nil // the snapshot is durable; stale records of the old generation are ignored
+	}
+	s.logBytes = 0
+	return nil
 }
 
 // replaceFile atomically replaces path: write to a temp file, fsync it, rename it over path
@@ -296,7 +418,7 @@ func (s *FileStore) Create(_ context.Context, kind, project, id string, v any) e
 		return ErrConflict
 	}
 	s.objects[k] = b
-	return s.persist()
+	return s.journal(putRec(k, b))
 }
 
 func (s *FileStore) Put(_ context.Context, kind, project, id string, v any) error {
@@ -306,8 +428,9 @@ func (s *FileStore) Put(_ context.Context, kind, project, id string, v any) erro
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.objects[objKey{kind, project, id}] = b
-	return s.persist()
+	k := objKey{kind, project, id}
+	s.objects[k] = b
+	return s.journal(putRec(k, b))
 }
 
 func (s *FileStore) Update(_ context.Context, kind, project, id string, out any, fn func() error) error {
@@ -329,7 +452,7 @@ func (s *FileStore) Update(_ context.Context, kind, project, id string, out any,
 		return err
 	}
 	s.objects[k] = b
-	return s.persist()
+	return s.journal(putRec(k, b))
 }
 
 func (s *FileStore) Get(_ context.Context, kind, project, id string, out any) error {
@@ -425,7 +548,7 @@ func (s *FileStore) Delete(_ context.Context, kind, project, id string) error {
 		return ErrNotFound
 	}
 	delete(s.objects, k)
-	return s.persist()
+	return s.journal(journalRec{Op: "del", Kind: kind, Project: project, ID: id})
 }
 
 func (s *FileStore) DeleteProject(_ context.Context, project string) error {
@@ -593,7 +716,7 @@ func (s *FileStore) CommitCheckpoint(_ context.Context, project string, cp domai
 	cp.Seq = expectedSeq + 1
 	b, _ := json.Marshal(cp)
 	s.objects[k] = b
-	return s.persist()
+	return s.journal(putRec(k, b))
 }
 
 func (s *FileStore) AcquireLease(_ context.Context, name, owner string, ttl time.Duration) (bool, error) {
@@ -603,8 +726,9 @@ func (s *FileStore) AcquireLease(_ context.Context, name, owner string, ttl time
 	if l, ok := s.leases[name]; ok && l.Owner != owner && l.Expires.After(now) {
 		return false, nil
 	}
-	s.leases[name] = lease{Owner: owner, Expires: now.Add(ttl)}
-	return true, s.persist()
+	l := lease{Owner: owner, Expires: now.Add(ttl)}
+	s.leases[name] = l
+	return true, s.journal(journalRec{Op: "lease", ID: name, Lease: &l})
 }
 
 func (s *FileStore) ReleaseLease(_ context.Context, name, owner string) error {
@@ -612,8 +736,9 @@ func (s *FileStore) ReleaseLease(_ context.Context, name, owner string) error {
 	defer s.mu.Unlock()
 	if l, ok := s.leases[name]; ok && l.Owner == owner {
 		delete(s.leases, name)
+		return s.journal(journalRec{Op: "unlease", ID: name})
 	}
-	return s.persist()
+	return nil
 }
 
 func (s *FileStore) AppendAudit(_ context.Context, e domain.AuditEvent) (domain.AuditEvent, error) {
@@ -665,8 +790,9 @@ func (s *FileStore) ClaimIdempotency(_ context.Context, scope, key, inputHash, j
 		}
 		return cur[1], nil
 	}
-	s.idem[k] = [2]string{inputHash, jobID}
-	return jobID, s.persist()
+	v := [2]string{inputHash, jobID}
+	s.idem[k] = v
+	return jobID, s.journal(journalRec{Op: "idem", ID: k, Idem: &v})
 }
 
 type backupDoc struct {
