@@ -2440,6 +2440,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
@@ -2494,6 +2509,21 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
       responses:
         "200":
           description: "OK"
