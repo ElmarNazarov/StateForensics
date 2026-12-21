@@ -5,8 +5,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any, Iterator
+from typing import Any
 
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED"}
 
@@ -16,7 +17,13 @@ class APIError(Exception):
 
     def __init__(self, status: int, code: str, detail: str, request_id: str = "", fields: dict[str, str] | None = None):
         super().__init__(f"{code}: {detail}")
-        self.status, self.code, self.detail, self.request_id, self.fields = status, code, detail, request_id, fields or {}
+        self.status, self.code, self.detail, self.request_id, self.fields = (
+            status,
+            code,
+            detail,
+            request_id,
+            fields or {},
+        )
 
 
 @dataclass
@@ -29,9 +36,15 @@ class Job:
     error_code: str = ""
 
     @classmethod
-    def from_json(cls, d: dict[str, Any]) -> "Job":
-        return cls(id=d["id"], state=d.get("state", ""), kind=d.get("kind", ""), result=d.get("result") or {}, error=d.get("error", ""),
-                   error_code=d.get("error_code", ""))
+    def from_json(cls, d: dict[str, Any]) -> Job:
+        return cls(
+            id=d["id"],
+            state=d.get("state", ""),
+            kind=d.get("kind", ""),
+            result=d.get("result") or {},
+            error=d.get("error", ""),
+            error_code=d.get("error_code", ""),
+        )
 
     @property
     def done(self) -> bool:
@@ -43,14 +56,18 @@ def _q(s: str) -> str:
 
 
 class Client:
-    def __init__(self, base_url: str, token: str, timeout: float = 60.0, opener: urllib.request.OpenerDirector | None = None):
+    def __init__(
+        self, base_url: str, token: str, timeout: float = 60.0, opener: urllib.request.OpenerDirector | None = None
+    ):
         self.base = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
         self._open = (opener or urllib.request.build_opener()).open
 
     # -- transport ---------------------------------------------------------------
-    def request(self, method: str, path: str, body: Any = None, headers: dict[str, str] | None = None, raw: bool = False) -> Any:
+    def request(
+        self, method: str, path: str, body: Any = None, headers: dict[str, str] | None = None, raw: bool = False
+    ) -> Any:
         data = None
         h = {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
         if isinstance(body, (bytes, bytearray)):
@@ -58,7 +75,8 @@ class Client:
         elif body is not None:
             data, h["Content-Type"] = json.dumps(body).encode(), "application/json"
         h.update(headers or {})
-        req = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
+        # base_url is chosen by the caller of the SDK; paths are built from quoted segments.
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=h)  # noqa: S310
         try:
             with self._open(req, timeout=self.timeout) as resp:
                 payload = resp.read()
@@ -67,7 +85,13 @@ class Client:
                 p = json.loads(e.read() or b"{}")
             except ValueError:
                 p = {}
-            raise APIError(e.code, p.get("code", "INTERNAL_ERROR"), p.get("detail", str(e)), p.get("request_id", ""), p.get("fields")) from None
+            raise APIError(
+                e.code,
+                p.get("code", "INTERNAL_ERROR"),
+                p.get("detail", str(e)),
+                p.get("request_id", ""),
+                p.get("fields"),
+            ) from None
         if raw:
             return payload
         return json.loads(payload) if payload else None
@@ -137,7 +161,9 @@ class Client:
 
     def snapshot(self, project: str, source: str, idempotency_key: str = "", max_pages: int = 0) -> Job:
         h = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
-        return Job.from_json(self.request("POST", self._p(project, "sources", source, "snapshot"), {"max_pages": max_pages}, h))
+        return Job.from_json(
+            self.request("POST", self._p(project, "sources", source, "snapshot"), {"max_pages": max_pages}, h)
+        )
 
     # -- rules & reconciliation --------------------------------------------------------
     def create_ruleset(self, project: str, doc: dict[str, Any]) -> dict[str, Any]:
@@ -148,13 +174,17 @@ class Client:
 
     def reconcile(self, project: str, ruleset_id: str, cutoff: str = "", idempotency_key: str = "") -> Job:
         h = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
-        return Job.from_json(self.request("POST", self._p(project, "reconciliations"), {"ruleset_id": ruleset_id, "cutoff": cutoff}, h))
+        return Job.from_json(
+            self.request("POST", self._p(project, "reconciliations"), {"ruleset_id": ruleset_id, "cutoff": cutoff}, h)
+        )
 
     def reconciliation(self, project: str, rec: str) -> dict[str, Any]:
         return self.request("GET", self._p(project, "reconciliations", rec))
 
     def findings(self, project: str, category: str = "", reconciliation_id: str = "") -> Iterator[dict[str, Any]]:
-        q = urllib.parse.urlencode({k: v for k, v in {"category": category, "reconciliation_id": reconciliation_id}.items() if v})
+        q = urllib.parse.urlencode(
+            {k: v for k, v in {"category": category, "reconciliation_id": reconciliation_id}.items() if v}
+        )
         return self.paginate(self._p(project, "findings") + (f"?{q}" if q else ""))
 
     def finding(self, project: str, finding: str) -> dict[str, Any]:
@@ -167,13 +197,25 @@ class Client:
     def propose_plan(self, project: str, finding: str) -> dict[str, Any]:
         return self.request("POST", self._p(project, "findings", finding, "recovery-plans"))
 
-    def approve_plan(self, project: str, plan: str, scope: str = "lab_rehearsal", comment: str = "", reject: bool = False) -> dict[str, Any]:
-        return self.request("POST", self._p(project, "recovery-plans", plan, "approvals"),
-                            {"decision": "reject" if reject else "approve", "scope": scope, "comment": comment})
+    def approve_plan(
+        self, project: str, plan: str, scope: str = "lab_rehearsal", comment: str = "", reject: bool = False
+    ) -> dict[str, Any]:
+        return self.request(
+            "POST",
+            self._p(project, "recovery-plans", plan, "approvals"),
+            {"decision": "reject" if reject else "approve", "scope": scope, "comment": comment},
+        )
 
     def rehearse(self, project: str, plan: str, profile: str = "", idempotency_key: str = "") -> Job:
         h = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
-        return Job.from_json(self.request("POST", self._p(project, "recovery-plans", plan, "lab-rehearse"), {"profile": profile} if profile else {}, h))
+        return Job.from_json(
+            self.request(
+                "POST",
+                self._p(project, "recovery-plans", plan, "lab-rehearse"),
+                {"profile": profile} if profile else {},
+                h,
+            )
+        )
 
     def trials(self, project: str, plan: str) -> list[dict[str, Any]]:
         return self.request("GET", self._p(project, "recovery-plans", plan, "trials"))["items"]

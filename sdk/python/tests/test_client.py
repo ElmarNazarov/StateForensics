@@ -1,6 +1,7 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any, ClassVar
 
 import pytest
 
@@ -8,7 +9,7 @@ from stateforensics import APIError, Client
 
 
 class Fake(BaseHTTPRequestHandler):
-    calls = []
+    calls: ClassVar[list[Any]] = []
 
     def log_message(self, *a):
         pass
@@ -33,8 +34,18 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(200, {"items": [{"id": "f1"}], "next": "c2"})
         if self.path == "/v1/projects/p%2F1/findings?category=CONFIRMED_MISMATCH&cursor=c2":
             return self._send(200, {"items": [{"id": "f2"}]})
-        self._send(404, {"type": "x", "title": "Not Found", "status": 404, "code": "NOT_FOUND", "detail": "not found", "request_id": "req_1"},
-                   "application/problem+json")
+        self._send(
+            404,
+            {
+                "type": "x",
+                "title": "Not Found",
+                "status": 404,
+                "code": "NOT_FOUND",
+                "detail": "not found",
+                "request_id": "req_1",
+            },
+            "application/problem+json",
+        )
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -47,7 +58,11 @@ class Fake(BaseHTTPRequestHandler):
         if self.path == "/v1/tokens/tok_1/revoke":
             return self._send(200, {"id": "tok_1", "revoked_at": "2026-12-20T00:00:00Z", "revoked_by": "alice"})
         if self.path.endswith("/approvals"):
-            return self._send(403, {"code": "POLICY_DENIED", "detail": "author cannot approve", "status": 403, "request_id": "req_2"}, "application/problem+json")
+            return self._send(
+                403,
+                {"code": "POLICY_DENIED", "detail": "author cannot approve", "status": 403, "request_id": "req_2"},
+                "application/problem+json",
+            )
         self._send(404, {"code": "NOT_FOUND", "detail": "nope"})
 
 

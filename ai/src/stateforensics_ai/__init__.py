@@ -6,9 +6,9 @@ the deterministic engine, which caps their evidence class at CORRELATED. AI neve
 unredacted payloads, never decides findings, never approves or executes anything.
 """
 
-from .schema import AIRequest, Hypothesis, ProposalResponse
-from .redact import redact_request
 from .propose import propose
+from .redact import redact_request
+from .schema import AIRequest, Hypothesis, ProposalResponse
 
-__all__ = ["AIRequest", "Hypothesis", "ProposalResponse", "redact_request", "propose"]
+__all__ = ["AIRequest", "Hypothesis", "ProposalResponse", "propose", "redact_request"]
 __version__ = "0.9.0"
