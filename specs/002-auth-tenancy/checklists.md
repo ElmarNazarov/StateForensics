@@ -1,4 +1,4 @@
-# Checklists — auth-security work package
+# Checklists — access and security
 
 ## Security review
 
@@ -14,6 +14,6 @@
 - [x] OIDC: issuer, audience, expiry, signature, max lifetime, `email_verified`, namespacing.
 - [x] Vault token from a file, never logged; project-relative paths only.
 - [x] IDOR: foreign ids are 404 without detail on every object route and the job SSE stream.
-- [ ] Full OIDC login flow in the web console (later UI work package).
+- [ ] Full OIDC login flow in the web console (not implemented yet).
 - [ ] Bootstrap admin token lifetime (90 d) unchanged; rotation is now possible with
       `token revoke` and documented.

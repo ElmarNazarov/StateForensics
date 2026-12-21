@@ -3,11 +3,11 @@
 Checked = implemented and verified by the tests listed in the test plan.
 
 - [x] SF-FR-01 — verified
-- [x] SF-NFR-14 — verified (Canary leak test not yet automated.)
+- [x] SF-NFR-14 — verified (canary leak test automated: `internal/api/canary_test.go`)
 - [x] SF-NFR-15 — verified
 - [x] SF-T-01 — verified
 
-## auth-security work package
+## Access and security
 
 - [x] Token list and revoke: service, API, CLI, Python and TypeScript SDKs; cascade; audit.
 - [x] Browser sessions (cookie + CSRF); admin tokens refused for sessions and from browsers.

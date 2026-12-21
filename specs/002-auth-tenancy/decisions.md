@@ -1,6 +1,6 @@
-# Decisions — Projects, roles and isolation (auth-security work package)
+# Decisions — Projects, roles and isolation
 
-No ADR number was assigned to this work package, so its decisions are recorded here.
+The access and security decisions of this feature are recorded here rather than in an ADR.
 
 ## D1 Sessions are API tokens of kind `session`
 
