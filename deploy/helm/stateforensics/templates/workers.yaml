@@ -16,7 +16,13 @@ spec:
     metadata:
       labels: {{- include "sf.labels" $ | nindent 8 }}
         app.kubernetes.io/component: {{ $c }}
+      {{- include "sf.scrapeAnnotations" (dict "root" $ "port" $.Values.metrics.port) | nindent 6 }}
     spec:
+      {{- if $.Values.metrics.enabled }}
+      {{- $env := list (dict "name" "SF_METRICS_LISTEN" "value" (printf "0.0.0.0:%v" $.Values.metrics.port)) }}
+      {{- include "sf.pod" (dict "root" $ "name" $c "resources" $v.resources "extraEnv" $env "ports" (list (dict "name" "metrics" "containerPort" $.Values.metrics.port))) | nindent 6 }}
+      {{- else }}
       {{- include "sf.pod" (dict "root" $ "name" $c "resources" $v.resources) | nindent 6 }}
+      {{- end }}
 {{- end }}
 {{- end }}

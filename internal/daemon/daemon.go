@@ -17,6 +17,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/service"
 	"github.com/stateforensics/stateforensics/internal/storage"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 func Env(k, def string) string {
@@ -88,6 +89,9 @@ func pollStreaming(ctx context.Context, svc *service.Service, interval time.Dura
 				key := fmt.Sprintf("stream-%s-%d", src.ID, bucket)
 				if _, err := svc.Jobs.Submit(actor, src.ProjectID, "ingest", map[string]any{"source_id": src.ID, "max_pages": 16}, key); err != nil {
 					slog.Warn("stream poll", "source", src.ID, "err", service.AsError(err).Message)
+					svc.Metrics.Inc(telemetry.MConnectorPolls, "error")
+				} else {
+					svc.Metrics.Inc(telemetry.MConnectorPolls, "submitted")
 				}
 			}
 			if next == "" {

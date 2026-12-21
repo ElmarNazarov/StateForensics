@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 // ---------------------------------------------------------------- schedules
@@ -241,10 +241,14 @@ func (s *Service) PurgeExpired(ctx context.Context) map[string]int {
 				n, err := s.purgeSupersededEvents(ctx, pr.ID, src, cut)
 				if err != nil {
 					s.audit(ctx, pr.ID, "retention.error", src.ID, map[string]string{"source": src.Spec.SourceID, "error": err.Error()})
+					s.Metrics.Inc(telemetry.MCleanupFailures, "retention")
 				}
 				out["events"] += n
 			}
 		}
+	}
+	for kind, n := range out {
+		s.Metrics.Add(telemetry.MRetentionPurged, float64(n), kind)
 	}
 	return out
 }
@@ -258,7 +262,9 @@ func (s *Service) deleteUnreferencedObject(ctx context.Context, class, digest st
 	if err := listAll(ctx, s.Store, storage.KArtifact, "*", map[string]any{"classification": class, "digest": digest}, &refs); err != nil || len(refs) > 0 {
 		return
 	}
-	_ = s.CAS.Delete(ctx, class, digest)
+	if err := s.CAS.Delete(ctx, class, digest); err != nil && !errors.Is(err, cas.ErrNotFound) {
+		s.Metrics.Inc(telemetry.MCleanupFailures, "cas")
+	}
 }
 
 // ---------------------------------------------------------------- ops / capabilities
@@ -290,6 +296,10 @@ type CapabilityLimits struct {
 
 var Version = "0.9.0"
 
+// APIContractVersion is the version of the REST contract (api/openapi.yaml info.version)
+// this build serves; doctor reports it and a test keeps the two in sync.
+const APIContractVersion = "1.0.0"
+
 func (s *Service) Capabilities(ctx context.Context) Capabilities {
 	ev, _ := s.Engine.Version(ctx)
 	var labs []string
@@ -303,45 +313,6 @@ func (s *Service) Capabilities(ctx context.Context) Capabilities {
 		ErrorCodes:    []string{CodeInvalidInput, CodePolicyDenied, CodeApprovalRequired, CodeConflict, CodeResourceLimit, CodeUnsupported, CodeInconclusive, CodeInternal},
 		BundleVersion: BundleVersion,
 		Limits:        CapabilityLimits{ReconcileEventBudget: s.Cfg.MaxEvents, ReconcileEventBudgetMax: s.Cfg.MaxEvents, ProjectOverride: "PUT /v1/projects/{project}/limits"}}
-}
-
-type DoctorCheck struct {
-	Name   string `json:"name"`
-	OK     bool   `json:"ok"`
-	Detail string `json:"detail"`
-}
-
-// Doctor checks versions, store, CAS, engine, lab and runtime resources.
-func (s *Service) Doctor(ctx context.Context) []DoctorCheck {
-	var out []DoctorCheck
-	add := func(n string, ok bool, d string) { out = append(out, DoctorCheck{n, ok, d}) }
-	add("go-runtime", true, runtime.Version()+" "+runtime.GOOS+"/"+runtime.GOARCH)
-	if v, err := s.Engine.Version(ctx); err != nil {
-		add("engine", false, "sf-engine not callable: "+err.Error()+" (set SF_ENGINE_BIN)")
-	} else {
-		add("engine", true, "sf-engine "+v)
-	}
-	if err := s.Store.Ping(ctx); err != nil {
-		add("metadata-store", false, err.Error())
-	} else {
-		add("metadata-store", true, "reachable")
-	}
-	if d, err := s.CAS.Put(ctx, "sanitized", []byte("doctor")); err != nil {
-		add("cas", false, err.Error())
-	} else {
-		add("cas", true, "write/read ok "+d[:19])
-	}
-	if s.Lab == nil {
-		add("lab", false, "no lab runner configured (rehearsal unavailable)")
-	} else {
-		add("lab", true, strings.Join(s.Lab.Profiles(), ","))
-	}
-	add(s.sourceSecretsCheck(ctx))
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	add("memory", true, "heap "+itoa(int(ms.HeapAlloc>>20))+" MiB")
-	add("live-execution", true, "disabled by design (no production write path)")
-	return out
 }
 
 // sourceSecretsCheck lists stored sources whose secretRef cannot resolve: env:// names
@@ -401,7 +372,12 @@ func (s *Service) Backup(ctx context.Context, w io.Writer) error {
 	if err := s.requireAdmin(ctx); err != nil {
 		return err
 	}
-	return s.Store.Backup(ctx, w)
+	if err := s.Store.Backup(ctx, w); err != nil {
+		return err
+	}
+	// Feeds the backup-age gauge and alert (shared across replicas through the store).
+	_ = s.RecordBackupSuccess(context.WithoutCancel(ctx), s.Now())
+	return nil
 }
 
 // Restore replaces the metadata store with a backup. The backup must be well-formed and its

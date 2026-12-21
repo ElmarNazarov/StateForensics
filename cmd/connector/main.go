@@ -13,10 +13,11 @@ import (
 
 	"github.com/stateforensics/stateforensics/internal/daemon"
 	sfrt "github.com/stateforensics/stateforensics/internal/runtime"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	slog.SetDefault(telemetry.NewJSONLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	rt, err := sfrt.Open(ctx, sfrt.Options{})
@@ -25,6 +26,16 @@ func main() {
 		os.Exit(1)
 	}
 	defer rt.Close()
+	flush, err := daemon.Observe(ctx, "connector", rt.Svc, true)
+	if err != nil {
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+	defer flush()
+	if err := daemon.ServeProcessMetrics(ctx, rt.Svc); err != nil {
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
+	}
 	iv := time.Duration(daemon.EnvInt("SF_STREAM_INTERVAL_SECONDS", 30)) * time.Second
 	slog.Info("connector started", "interval", iv.String())
 	daemon.Connector(ctx, rt.Svc, iv)
