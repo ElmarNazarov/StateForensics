@@ -390,3 +390,56 @@ service account token. The lab Deployment gets a NetworkPolicy that allows ingre
 from the API and worker, and no egress at all. The chart passes `helm lint` and
 `helm template` checks (`scripts/dev/deploy-check.sh`); it has not been installed on a real
 cluster in this repository.
+
+## Team profile
+
+The team profile (spec SF-FR-39) adds worker pools, quotas, Kafka stream sources and an
+optional ClickHouse index on top of the PostgreSQL deployment. The job queue is still the
+lease-based queue on the metadata store; nothing here replaces it.
+
+**Worker pools.** Every job belongs to a pool fixed at submission: `rehearse` and `experiment` to `lab`,
+everything else (ingest, reconciliation) to `core`. `SF_WORKER_POOLS` (`core`, `lab`,
+`core,lab`; empty or `all` = every pool) selects what a worker or the API's embedded worker
+runs. A worker listing `lab` refuses to start without a lab profile (`SF_LAB_PROFILES`).
+Run core workers without a lab profile and off the lab network, and lab workers as the only
+role attached to it.
+
+**Quotas.** Enforced by the scheduler across all workers that share the database; give every
+process the same values. `SF_QUOTA_PROJECT_RUNNING` bounds running jobs per project,
+`SF_QUOTA_POOL_RUNNING` (`core=8,lab=2`) running jobs per pool; both use lease-backed slots,
+so a crashed worker's slot frees itself after the lease TTL (30 s) and a job at quota simply
+stays queued. `SF_QUOTA_PROJECT_QUEUED` refuses a submission beyond that many queued jobs of
+the project with `RESOURCE_LIMIT` (HTTP 429); the refused request leaves no idempotency key
+behind and can be retried unchanged. Zero or unset means unlimited.
+
+**Kafka.** `kafka-v1` and Debezium sources read the approved topics by direct partition
+assignment: no consumer group is joined, no offset is committed and nothing is produced. Each
+read starts every partition at its StateForensics checkpoint (new partitions at the earliest
+record), and an offset jump after retention is reported as a gap. Brokers must be listed in
+`SF_ALLOW_HOSTS`. The connector does not submit another ingest job for a source while the
+previous one is queued or running. `just go-test-kafka` runs the read-only checks against a
+throwaway local Redpanda broker.
+
+**ClickHouse.** With `SF_CLICKHOUSE_URL` (and `SF_CLICKHOUSE_USER`, `SF_CLICKHOUSE_PASSWORD`,
+`SF_CLICKHOUSE_DATABASE`, default `stateforensics`), one core worker at a time (lease
+`analytics:clickhouse`) appends new ledger events and the current finding states to
+`sf_events` and `sf_findings` every `SF_CLICKHOUSE_SYNC_SECONDS` (60), and rebuilds each
+project from PostgreSQL every `SF_CLICKHOUSE_REBUILD_HOURS` (24), which carries retention
+purges and deleted projects into the index. The index is derived and rebuildable; PostgreSQL
+stays the source of truth. Every row carries its project id and every query binds it as a
+parameter. Credentials go in headers, never in the URL. `just go-test-clickhouse` runs the
+live checks against a throwaway local server.
+
+**Compose.** `docker compose -f deploy/compose/docker-compose.yml -f
+deploy/compose/docker-compose.team.yml up --build -d` starts a core worker, a lab worker,
+example quotas, a local Redpanda broker for synthetic topics and a local ClickHouse.
+
+**Helm.** `labWorker.enabled=true` adds a `lab-worker` Deployment (pool `lab`); the
+`worker` Deployment and the API's embedded worker then serve only `core`, core workers and
+the connector get no lab profile, and the lab NetworkPolicy admits only the API and lab
+workers. `quotas.*`, `clickhouse.*` (credentials from `clickhouse.existingSecret`) and
+`kafka.allowHosts` set the variables above. Rendering fails when `labWorker.enabled` is set
+without `lab.enabled`.
+
+**Throughput.** `benchmarks/stream/run.sh` measures SF-NFR-03 with three worker containers on
+one Docker host; see `benchmarks/stream/README.md` for the result and its limits.

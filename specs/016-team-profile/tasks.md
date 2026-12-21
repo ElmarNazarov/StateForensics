@@ -1,0 +1,13 @@
+# Tasks — Team profile
+
+Checked = implemented and verified by the tests listed in the test plan.
+
+- [x] Worker pools (core, lab) and `SF_WORKER_POOLS`
+- [x] Per-project and per-pool running quotas, per-project queued quota
+- [x] Kafka resume from checkpoint by partition, read-only checks on a live broker
+- [x] No overlapping ingest jobs per source
+- [x] Page-level PostgreSQL ledger append
+- [x] Optional ClickHouse index with rebuild and tenant scoping
+- [x] Compose team overlay, Helm lab worker / quotas / ClickHouse values, deploy-check
+- [x] SF-NFR-03 measurement harness and a measured single-host artifact
+- [ ] SF-NFR-03 on a real 3-node reference cluster
