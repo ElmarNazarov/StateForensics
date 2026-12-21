@@ -13,7 +13,7 @@
 - `internal/storage/store_test.go`
 - `internal/sources/file.go`, `internal/sources/sql.go`, `internal/sources/connector.go` (routing, encodings, limits, privileges)
 - `internal/service/source_lifecycle.go`, `internal/service/source_schema.go`, `internal/service/snapshot_dedup.go`, `internal/service/quarantine.go`, `internal/service/source_profile.go`, `internal/service/limits.go`
-- `internal/sources/sql_live_test.go` (run with `just go-test-sql`)
+- `internal/sources/sql_live_test.go` (run with `just go-test-sql-live`)
 
 ## Contracts
 

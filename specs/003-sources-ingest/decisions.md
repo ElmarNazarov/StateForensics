@@ -1,10 +1,10 @@
-# Decisions — Read-only sources and ingestion ledger (work package sources-breadth)
+# Decisions — Read-only sources and ingestion ledger
 
-Each decision names the gap it closes, what was chosen and why, and what was left out.
+Each decision names the requirement or limit it addresses, what was chosen and why, and what was left out.
 
 ## D-01 Entity type routing is declared, never guessed
 
-Gap: entity-type-single-and-nondeterministic (SF-FR-02, SF-FR-04, SF-NFR-05).
+Requirements: SF-FR-02, SF-FR-04, SF-NFR-05.
 
 - The entity type of a record comes from `scope.entityTypeMap` for its table (SQL, XLSX sheet), topic
   (Debezium, Kafka) or entity set (REST, OData), else `scope.entityType`, else the only key type.
@@ -18,7 +18,7 @@ Gap: entity-type-single-and-nondeterministic (SF-FR-02, SF-FR-04, SF-NFR-05).
 
 ## D-02 Source lifecycle is a table with a guard
 
-Gap: source-campaign-lifecycle-incomplete (source part; the campaign part belongs to a later WP).
+Scope: the source lifecycle (campaign lifecycle states are out of scope here).
 
 - `domain.SourceTransitions` is the transition table and `CanTransitionSource` is its guard. Every state
   change is audited as `source.state` with `from` and `to`.
@@ -34,7 +34,7 @@ Gap: source-campaign-lifecycle-incomplete (source part; the campaign part belong
 
 ## D-03 SQL snapshot dedup without DELETE events
 
-Gap: sql-snapshot-ledger-growth.
+Limit addressed: the SQL ledger grew by one event per row on every read.
 
 - Baseline: the newest ledger event per entity key. A row whose state digest equals the baseline is not
   appended; `batch.unchanged` counts it.
@@ -57,7 +57,7 @@ Gap: sql-snapshot-ledger-growth.
 
 ## D-04 Schema history: immutable versions, four-eyes revisions, policy of the current spec
 
-Gap: schema-version-history-missing (SF-FR-10).
+Requirement: SF-FR-10.
 
 - Source approval records the approved spec's version in `schema_version` (id `<source>|<version>`).
   Versions are immutable.
@@ -81,7 +81,7 @@ Gap: schema-version-history-missing (SF-FR-10).
 
 ## D-05 Quarantine raw buffer and reprocessing
 
-Gap: quarantine-dead-letter-not-reprocessable (SF-FR-10, SF-NFR-12).
+Requirements: SF-FR-10, SF-NFR-12.
 
 - What is buffered: when the project keeps raw data (`retention.raw_days > 0`), each quarantined input is
   stored in the restricted CAS namespace.
@@ -121,7 +121,7 @@ Admitted limit: fixed event budget.
 
 ## D-08 CSV encodings and uniform row limits
 
-Gap: csv-encoding-and-row-limits (SF-FR-03, SF-T-03).
+Requirements: SF-FR-03, SF-T-03.
 
 - Encodings: `format.encoding` declares `utf-8` (the default), `windows-1251` or `latin1` for `csv-v1`.
   - The file is decoded to UTF-8 with `golang.org/x/text` before parsing, and the batch boundary records
@@ -133,7 +133,7 @@ Gap: csv-encoding-and-row-limits (SF-FR-03, SF-T-03).
 
 ## D-09 MySQL least privilege and consistent snapshot
 
-Gaps: sql-discovery-not-preserved, t04-sql-readonly-live (SF-FR-04, SF-T-04, SF-NFR-13).
+Requirements: SF-FR-04, SF-T-04, SF-NFR-13.
 
 - MySQL privilege check: `SHOW GRANTS FOR CURRENT_USER()` is read, with the privileges of granted roles
   expanded through `USING`.
@@ -146,3 +146,27 @@ Gaps: sql-discovery-not-preserved, t04-sql-readonly-live (SF-FR-04, SF-T-04, SF-
 - Profile: validation profiles the approved tables (column types, nullability, exact row counts) inside a
   read-only transaction and keeps the profile. Every snapshot also records the per-table row counts and
   column types in its boundary.
+
+## D-10 Snapshot comparability is min(cutoff, snapshot time)
+
+Requirement: SF-FR-04 (with §8.3 comparable cutoff).
+
+- A complete snapshot (SQL `snapshot-boundary` or a `declared-complete` file) describes its source as
+  of the moment it was taken, not as of a later cutoff.
+- The snapshot time is the start of the ingest run that read the snapshot in full (the batch
+  `created_at` of the latest membership manifest). It precedes the read transaction, so it never
+  overstates what the snapshot covers.
+- At a cutoff after the snapshot time the service reports the source to the engine as `watermark` with
+  the snapshot time as watermark. The engine's comparable cutoff is then min(cutoff, snapshot time):
+  changes observed elsewhere after the snapshot stay PENDING_WINDOW instead of being compared with a
+  stale snapshot. At a cutoff at or before the snapshot time the source stays `complete`.
+- A source without a recorded complete snapshot keeps its previous completeness handling.
+
+## D-11 Live SQL tests run in CI
+
+Requirements: SF-FR-04, SF-T-04, SF-NFR-13.
+
+- `just go-test-sql-live` starts throwaway `postgres:17-alpine` and `mysql:8.4` containers and runs
+  the SQLLive tests with `SF_REQUIRE_LIVE_TESTS=1`.
+- The CI job `sql-live` runs the same tests against service containers of the same images, so the
+  READ ONLY transaction is checked on live PostgreSQL and MySQL for every pull request.
