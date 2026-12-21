@@ -34,6 +34,24 @@ Results committed on 2026-12-19 in the pinned `golang:1.27` container (linux/amd
   LAB_VERIFIED, 0 live side effects.
 * public (80): same gates, baseline produced 15 false confirmed mismatches.
 
+## sfops — persistence and recovery
+
+`go run ./benchmarks/sfops` (or `just bench-ops`) measures SF-NFR-17 and SF-NFR-18 on one
+machine: a worker that crashed right after renewing its job lease is replaced by a second
+worker running the production job loop and reaper (lease TTL 30 s, reaper every 15 s), and
+the time until the job has succeeded is recorded together with the number of handler runs
+(an accepted effect must happen once). A scheduled backup of a synthetic reference dataset
+is restored into an empty deployment and compared (documents, CAS objects, audit head,
+audit chain). The RPO figure is a bound (backup interval plus measured backup duration), not
+an end-to-end loss measurement.
+
+Committed artifact `results/sfops-20261221T192838Z.*` (pinned `golang:1.27` container,
+linux/amd64, file store and FS CAS): lease recovery 31.0–31.1 s in 3 trials (target 300 s),
+one handler run each; backup 3.9 s and restore 1.9 s for 3000 documents, 3000 audit events
+and 1000 × 4 KiB objects; restored state identical. The dataset is small (the file store
+persists on every write, so generating a large dataset through it is slow); PostgreSQL, S3
+and production-sized datasets have not been measured.
+
 ## Honest limitations
 
 * The public split was used during development; the first run on it found two real
