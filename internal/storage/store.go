@@ -54,6 +54,8 @@ const (
 	// KSnapshotMembers holds, per snapshot source, the entity keys of its latest complete snapshot.
 	KSnapshotMembers = "snapshot_members"
 	KBootstrap       = "bootstrap" // one-time installation markers (global project)
+	// KFindingOccurrence: one immutable record per (reconciliation, finding revision) reported.
+	KFindingOccurrence = "finding_occurrence"
 )
 
 // GlobalProject is the pseudo project for global objects (tokens, plugins).

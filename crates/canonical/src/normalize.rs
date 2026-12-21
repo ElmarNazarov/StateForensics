@@ -17,6 +17,11 @@ pub enum FieldType {
     Bool,
     Timestamp,
     Date,
+    /// Ordered list of scalar `items` (a JSON array in the source); order is significant.
+    List,
+    /// Unordered set of scalar `items` (a JSON array in the source); canonical order,
+    /// duplicates removed, so source order never makes a difference.
+    Set,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,6 +38,16 @@ pub struct FieldSpec {
     pub source: Option<String>,
     #[serde(default, rename = "nullTokens")]
     pub null_tokens: Vec<String>,
+    /// Element type of a `list` or `set` field (a scalar type; its unit, scale and null
+    /// tokens apply to each element).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Box<FieldSpec>>,
+}
+
+impl FieldSpec {
+    pub fn of(ty: FieldType) -> Self {
+        FieldSpec { ty, unit: None, scale: None, source: None, null_tokens: vec![], items: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -88,6 +103,8 @@ pub enum NormError {
     UnknownZone { zone: String },
     #[error("invalid date '{raw}'")]
     InvalidDate { raw: String },
+    #[error("invalid list or set '{raw}': {reason}")]
+    InvalidList { raw: String, reason: String },
 }
 
 fn is_plain_decimal(s: &str) -> bool {
@@ -142,7 +159,37 @@ pub fn normalize_field(raw: Option<&str>, spec: &FieldSpec, policy: &NormalizePo
         },
         FieldType::Timestamp => parse_timestamp(s, policy).map(|v| Value::Time { v }),
         FieldType::Date => NaiveDate::parse_from_str(s, "%Y-%m-%d").map(|d| Value::str(d.format("%Y-%m-%d").to_string())).map_err(|_| NormError::InvalidDate { raw: s.into() }),
+        FieldType::List | FieldType::Set => {
+            let items = normalize_items(s, spec, policy)?;
+            Ok(if spec.ty == FieldType::Set { Value::set_of(items) } else { Value::List { v: items } })
+        }
     }
+}
+
+/// Elements of a list or set: the raw value is a JSON array of scalars (strings, numbers
+/// with their exact text, booleans, null). Each element is normalised with the `items` spec.
+fn normalize_items(s: &str, spec: &FieldSpec, policy: &NormalizePolicy) -> Result<Vec<Value>, NormError> {
+    let bad = |reason: &str| NormError::InvalidList { raw: s.into(), reason: reason.into() };
+    let item = spec.items.as_deref().ok_or_else(|| bad("list/set field declares no items type"))?;
+    if matches!(item.ty, FieldType::List | FieldType::Set) {
+        return Err(bad("nested lists and sets are not supported"));
+    }
+    let raw: Vec<&serde_json::value::RawValue> = serde_json::from_str(s).map_err(|_| bad("not a JSON array"))?;
+    raw.into_iter()
+        .map(|r| {
+            let t = r.get().trim();
+            let text = match t.as_bytes().first() {
+                Some(b'"') => Some(serde_json::from_str::<String>(t).map_err(|_| bad("invalid string element"))?),
+                Some(b'[' | b'{') => return Err(bad("elements must be scalars")),
+                _ if t == "null" => None,
+                _ => Some(t.to_string()),
+            };
+            match text {
+                None => Ok(Value::Null),
+                Some(x) => normalize_field(Some(&x), item, policy),
+            }
+        })
+        .collect()
 }
 
 /// Parse a validity bound or evaluation instant: RFC 3339 with any offset, or a date-only
@@ -202,7 +249,7 @@ mod tests {
     use proptest::prelude::*;
 
     fn spec(ty: FieldType) -> FieldSpec {
-        FieldSpec { ty, unit: None, scale: None, source: None, null_tokens: vec![] }
+        FieldSpec { ty, unit: None, scale: None, source: None, null_tokens: vec![], items: None }
     }
 
     #[test]
@@ -254,7 +301,64 @@ mod tests {
         assert_eq!(undeclared_columns(&raw, &schema), vec!["other".to_string()]);
     }
 
+    fn coll(ty: FieldType, item: FieldType) -> FieldSpec {
+        FieldSpec { items: Some(Box::new(spec(item))), ..spec(ty) }
+    }
+
+    /// SF-FR-13 / §8.2: sets compare without order, lists keep the contract order; elements
+    /// are normalised with the scalar rules (exact decimals, leading zeros kept).
+    #[test]
+    fn set_and_list_fields_follow_the_contract() {
+        let p = NormalizePolicy::default();
+        let set = coll(FieldType::Set, FieldType::Id);
+        let a = normalize_field(Some(r#"["b","007","a","b"]"#), &set, &p).unwrap();
+        let b = normalize_field(Some(r#"["a","007","b"]"#), &set, &p).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a, Value::Set { v: vec![Value::id("007"), Value::id("a"), Value::id("b")] });
+        let list = coll(FieldType::List, FieldType::Id);
+        assert_ne!(normalize_field(Some(r#"["a","b"]"#), &list, &p).unwrap(), normalize_field(Some(r#"["b","a"]"#), &list, &p).unwrap());
+        let decs = coll(FieldType::Set, FieldType::Decimal);
+        let v = normalize_field(Some("[10.50, 2, null]"), &decs, &p).unwrap();
+        assert_eq!(v, Value::set_of(vec![Value::dec(Decimal::from_str("10.5").unwrap(), None), Value::dec(Decimal::from(2), None), Value::Null]));
+        assert_eq!(normalize_field(Some("[]"), &list, &p).unwrap(), Value::List { v: vec![] });
+        assert_eq!(normalize_field(Some(""), &list, &p).unwrap(), Value::Null);
+        for bad in ["a,b", "[[1]]", "[{\"a\":1}]", "{\"a\":1}"] {
+            assert!(matches!(normalize_field(Some(bad), &list, &p), Err(NormError::InvalidList { .. })), "{bad}");
+        }
+        // Elements follow the scalar rules: float notation is not a decimal.
+        assert!(matches!(normalize_field(Some("[1e3]"), &decs, &p), Err(NormError::InvalidDecimal { .. })));
+        // A list without an element type is refused.
+        assert!(matches!(normalize_field(Some("[1]"), &spec(FieldType::List), &p), Err(NormError::InvalidList { .. })));
+    }
+
     proptest! {
+        /// Set normalisation is independent of element order and duplication.
+        #[test]
+        fn set_normalisation_ignores_order_and_duplicates(items in proptest::collection::vec("[a-d0-9]{1,3}", 0..8), seed in 0usize..1000) {
+            let p = NormalizePolicy::default();
+            let set = coll(FieldType::Set, FieldType::Id);
+            let mut shuffled = items.clone();
+            if !shuffled.is_empty() {
+                let n = shuffled.len();
+                shuffled.rotate_left(seed % n);
+                shuffled.push(shuffled[0].clone());
+            }
+            let js = |v: &Vec<String>| serde_json::to_string(v).unwrap();
+            let a = normalize_field(Some(&js(&items)), &set, &p).unwrap();
+            let b = normalize_field(Some(&js(&shuffled)), &set, &p).unwrap();
+            prop_assert_eq!(&a, &b);
+            // Idempotent: re-normalising the canonical elements gives the same value.
+            if let Value::Set { v } = &a {
+                let again: Vec<String> = v.iter().map(|x| x.as_text().unwrap().to_string()).collect();
+                prop_assert_eq!(normalize_field(Some(&js(&again)), &set, &p).unwrap(), a.clone());
+            }
+            // A list keeps order: equal only when the sequences are equal.
+            let list = coll(FieldType::List, FieldType::Id);
+            let la = normalize_field(Some(&js(&items)), &list, &p).unwrap();
+            let lb = normalize_field(Some(&js(&shuffled)), &list, &p).unwrap();
+            prop_assert_eq!(la == lb, items == shuffled);
+        }
+
         #[test]
         fn decimal_parse_is_exact(int in -1_000_000_000i64..1_000_000_000, frac in 0u32..10_000) {
             let raw = format!("{int}.{frac:04}");

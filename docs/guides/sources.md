@@ -35,6 +35,14 @@ completeness: declared-complete       # declared-complete | snapshot-boundary | 
 Undeclared fields and unknown schema versions are quarantined. A new schema version is a
 new reviewed spec.
 
+Field types are `string`, `id`, `decimal`, `integer`, `bool`, `timestamp`, `date`, and the
+collections `list` and `set`, which read a JSON array of scalars (in CSV, a cell holding a
+JSON array). A collection names its element type in `items`, for example
+`tags: {type: set, items: {type: string}}`; the element's `unit`, `scale` and `nullTokens`
+apply to each element. A `list` keeps order; a `set` is stored in canonical order with
+duplicates removed, so `["b","a","a"]` and `["a","b"]` are the same value. Nested arrays,
+objects and collection elements are refused (quarantined), and key fields must be scalar.
+
 ## Files and the import root
 
 File adapters (`csv-v1`, `json-v1`, `jsonl-v1`, `xlsx-v1`, `otlp-json-v1`) read only below

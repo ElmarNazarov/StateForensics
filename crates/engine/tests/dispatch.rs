@@ -427,3 +427,142 @@ fn case_inputs_let_reconcile_reproduce_the_pipeline_category() {
     let (out, _) = call(req(json!({"include_views": false})));
     assert!(out["ok"].get("case_inputs").is_none(), "{out}");
 }
+
+fn validate_full(req: Value) -> (Vec<String>, Vec<String>) {
+    let mut r = req;
+    r["op"] = json!("validate_rules");
+    let (out, c) = call(r);
+    assert_eq!(c, 0, "{out}");
+    let list = |k: &str| out["ok"][k].as_array().unwrap().iter().map(|e| e.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    (list("errors"), list("warnings"))
+}
+
+/// SF-FR-14 / SF-T-14: two approved authorities for one (entity type, field) whose validity
+/// overlaps and whose lifecycles are not exclusive are refused; bounded windows or disjoint
+/// states of one lifecycle field are accepted; lifecycle gates on different records are
+/// accepted with a warning (both may apply: UNKNOWN_RULE at run time).
+#[test]
+fn validate_rules_rejects_overlapping_authorities() {
+    let with = |extra: Value| {
+        let mut r = s1_rules();
+        r["authorities"].as_array_mut().unwrap().push(extra);
+        r
+    };
+    let errs = validate(with(json!({"entityType": "order_line", "field": "quantity", "source": "warehouse", "version": 1})));
+    assert!(errs.iter().any(|e| e.contains("overlap") && e.contains("order_line.quantity@1 (erp)") && e.contains("(warehouse)")), "{errs:?}");
+    // A second version of the same authority overlapping in time is refused too.
+    let errs = validate(with(json!({"entityType": "order_line", "field": "quantity", "source": "erp", "version": 2, "lifecycle": {"field": "status", "in": ["APPROVED", "SHIPPED"]}})));
+    assert!(errs.iter().any(|e| e.contains("overlap")), "{errs:?}");
+    // Disjoint states of one lifecycle field of the same source: exclusive.
+    assert_eq!(validate(with(json!({"entityType": "order_line", "field": "quantity", "source": "erp", "version": 2, "lifecycle": {"field": "status", "in": ["DRAFT"]}}))), Vec::<String>::new());
+    // Successive validity windows: exclusive.
+    let mut seq = s1_rules();
+    seq["authorities"][0]["validTo"] = json!("2026-01-01");
+    seq["authorities"].as_array_mut().unwrap().push(json!({"entityType": "order_line", "field": "quantity", "source": "erp", "version": 2, "validFrom": "2026-01-01"}));
+    assert_eq!(validate(seq), Vec::<String>::new());
+    // A draft authority does not count.
+    assert_eq!(validate(with(json!({"entityType": "order_line", "field": "quantity", "source": "warehouse", "version": 1, "status": "draft"}))), Vec::<String>::new());
+    // Gates on different records: accepted, with a warning.
+    let (errs, warns) =
+        validate_full(json!({"rules": with(json!({"entityType": "order_line", "field": "quantity", "source": "warehouse", "version": 1, "lifecycle": {"field": "state", "in": ["BOOKED"]}}))}));
+    assert!(errs.is_empty(), "{errs:?}");
+    assert!(warns.iter().any(|w| w.contains("ambiguous")), "{warns:?}");
+}
+
+/// SF-FR-15 / SF-T-13: conversions, tolerances, severities and key normalisations are
+/// checked; unknown RuleSpec fields are an input error, not silently dropped.
+#[test]
+fn validate_rules_checks_conversions_tolerances_and_normalisation() {
+    let mut r = s1_rules();
+    r["conversions"] = json!([
+        {"from": "USD", "to": "EUR", "rate": "0.9", "version": 1, "status": "approved", "validFrom": "2026-01-01", "asOf": "2026-02-01"},
+        {"from": "USD", "to": "EUR", "rate": "0.8", "version": 1, "status": "approved", "validFrom": "2026-01-01"},
+        {"from": "GBP", "to": "EUR", "rate": "0", "version": 1, "status": "approved"},
+        {"from": "CHF", "to": "EUR", "rate": "1.05", "version": 1, "status": "approved", "validTo": "later"}
+    ]);
+    r["invariants"][0]["tolerance"] = json!({"abs": "-1", "scale": 40});
+    r["invariants"][0]["severity"] = json!("urgent");
+    r["entityTypes"]["order_line"]["sources"]["erp"]["normalize"] = json!({"order_no": "strip"});
+    let errs = validate(r);
+    for needle in
+        ["validFrom '2026-01-01' and asOf", "two approved rates", "GBP->EUR@1: rate '0'", "validTo 'later'", "tolerance.abs", "tolerance.scale", "severity 'urgent'", "normalize.order_no: 'strip'"]
+    {
+        assert!(errs.iter().any(|e| e.contains(needle)), "missing '{needle}' in {errs:?}");
+    }
+    let mut ok = s1_rules();
+    ok["conversions"] = json!([
+        {"from": "USD", "to": "EUR", "rate": "0.9", "version": 1, "status": "approved", "validFrom": "2026-01-01", "validTo": "2026-07-01"},
+        {"from": "USD", "to": "EUR", "rate": "0.8", "version": 1, "status": "approved", "validFrom": "2026-07-01"}
+    ]);
+    ok["invariants"][0]["tolerance"] = json!({"abs": "0.01", "scale": 2});
+    ok["entityTypes"]["order_line"]["sources"]["erp"]["normalize"] = json!({"order_no": "strip-leading-zeros-forbidden"});
+    assert_eq!(validate(ok), Vec::<String>::new());
+    // Unknown fields: the request is refused with an input error.
+    let mut unknown = s1_rules();
+    unknown["invariants"][0]["lagSecond"] = json!(5);
+    let (out, c) = call(json!({"op": "validate_rules", "rules": unknown}));
+    assert_eq!(c, 2, "{out}");
+    assert!(out["error"]["message"].as_str().unwrap().contains("lagSecond"), "{out}");
+    let mut unknown_binding = s1_rules();
+    unknown_binding["entityTypes"]["order_line"]["sources"]["erp"]["keyFields"] = json!(["x"]);
+    assert!(validate(unknown_binding.clone()).iter().any(|e| e.contains("keyFields")));
+    let (out, c) = call(json!({"op": "pipeline", "rules": unknown_binding, "events": [], "cutoff": "2026-12-20T00:00:00Z"}));
+    assert_eq!(c, 2, "{out}");
+}
+
+/// SF-FR-15: a negative control is evaluated at validation: the declared known-bad state
+/// must be flagged (CONFIRMED_MISMATCH), otherwise the rule set is refused.
+#[test]
+fn validate_rules_evaluates_negative_control() {
+    let control = |reserved: &str, status: &str| {
+        let mut r = s1_rules();
+        r["invariants"][0]["precondition"] = json!({"op": "eq", "args": [{"field": "status", "source": "erp"}, {"lit": {"t": "str", "v": "APPROVED"}}]});
+        r["invariants"][0]["negativeControl"] = json!({"description": "two items lost", "at": "2026-12-20T00:10:00Z", "sources": {
+            "erp": {"status": {"t": "str", "v": status}, "quantity": {"t": "dec", "v": "10"}},
+            "warehouse": {"reserved": {"t": "dec", "v": reserved}}}});
+        r
+    };
+    assert_eq!(validate(control("8", "APPROVED")), Vec::<String>::new());
+    let errs = validate(control("10", "APPROVED"));
+    assert!(errs.iter().any(|e| e.contains("negative control 'two items lost'") && e.contains("Matched")), "{errs:?}");
+    let errs = validate(control("8", "DRAFT"));
+    assert!(errs.iter().any(|e| e.contains("precondition does not hold")), "{errs:?}");
+    let mut bad = control("8", "APPROVED");
+    bad["invariants"][0]["negativeControl"]["at"] = json!("yesterday");
+    assert!(validate(bad).iter().any(|e| e.contains("RFC 3339")));
+    let mut missing = s1_rules();
+    missing["invariants"][0]["negativeControl"] = json!({});
+    assert_eq!(call(json!({"op": "validate_rules", "rules": missing})).1, 2, "a control without `at`/`sources` is malformed");
+}
+
+/// SF-NFR-02 / SF-FR-12: fuzzy matching without blocking keys (a global all-pairs block) is
+/// refused at validation; a valid policy passes.
+#[test]
+fn validate_rules_rejects_fuzzy_without_blocking_keys() {
+    let fz = |keys: Value| json!({"rules": s1_rules(), "matching": {"fuzzy": {"enabled": true, "blockingKeys": keys, "features": [{"field": "name", "kind": "jaro_winkler"}]}}});
+    let (errs, _) = validate_full(fz(json!([])));
+    assert!(errs.iter().any(|e| e.contains("blocking key")), "{errs:?}");
+    let (errs, _) = validate_full(fz(json!(["city"])));
+    assert!(errs.is_empty(), "{errs:?}");
+    let (errs, _) = validate_full(json!({"rules": s1_rules(), "matching": {"fuzzy": {"enabled": true, "blockingKeys": ["city"], "features": [{"field": "name", "kind": "soundex"}]}}}));
+    assert!(errs.iter().any(|e| e.contains("soundex")), "{errs:?}");
+}
+
+/// SF-FR-17: the pipeline keys finding ids by the finding scope it is given; the result
+/// digest is the same in every scope.
+#[test]
+fn pipeline_finding_scope_keys_finding_ids() {
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete"}});
+    let run = |scope: &str| {
+        let (out, c) =
+            call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": s1_events("2026-12-20T00:00:05Z"), "cutoff": "2026-12-20T00:10:00Z", "completeness": complete, "finding_scope": scope}));
+        assert_eq!(c, 0, "{out}");
+        out
+    };
+    let (a, b, none) = (run("rules-a"), run("rules-b"), run(""));
+    let id = |o: &Value| o["ok"]["reconcile"]["findings"][0]["finding_id"].as_str().unwrap().to_string();
+    assert_ne!(id(&a), id(&b));
+    assert_ne!(id(&a), id(&none));
+    assert_eq!(a["ok"]["digest"], b["ok"]["digest"]);
+    assert_eq!(a["ok"]["reconcile"]["digest"], none["ok"]["reconcile"]["digest"]);
+}

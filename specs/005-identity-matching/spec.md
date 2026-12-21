@@ -17,6 +17,20 @@ Composite logical keys, versioned crosswalk, bounded fuzzy candidates that never
 - **SF-T-11** — composite key identity and reviewed crosswalk multi-version (FR11)
 - **SF-T-12** — fuzzy collision/duplicate and many-to-one ambiguity never silent merge (FR12)
 
+## Semantics fixed by this feature
+
+- **Crosswalk revisions (SF-FR-11).** A new entry's logical id is `<entityType>:<key>`. When
+  the project has rule sets, the entity type must be declared by one of them and map the
+  entry's source. Validity bounds parse and are in order. Approved entries must not overlap
+  in validity when they map one `(source, namespace, externalId)` to two logical ids, or two
+  external ids of one source and namespace to one logical id.
+- **Bounded fuzzy candidates (SF-NFR-02).** Fuzzy matching requires blocking keys: there is no
+  global block. Every target in a record's block is scored before the best `maxCandidates`
+  are kept, so the cap never drops a better candidate. A block with more than
+  `maxBlockSize` targets is not scored: the record stays unmatched with reason
+  `fuzzy_block_over_limit`. Every cap, block limit and missing-blocking-key case is reported
+  in `fuzzy_limits` (part of the match digest).
+
 ## Out of scope
 
 - Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).

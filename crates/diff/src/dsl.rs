@@ -6,13 +6,15 @@ use crate::project::SourceState;
 use crate::rules::{Authority, RuleSpec};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
+use rust_decimal::RoundingStrategy;
 use serde::{Deserialize, Serialize};
-use sf_canonical::{Value, convert, parse_instant};
+use sf_canonical::{UnitError, Value, convert_at, parse_instant};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ChildRef {
     #[serde(rename = "entityType")]
     pub entity_type: String,
@@ -20,8 +22,10 @@ pub struct ChildRef {
     pub source: String,
 }
 
+/// Expression node. Unknown keys are rejected: a node with a key no variant models matches
+/// no variant and the rule fails to parse (nothing in a rule is silently ignored).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum Expr {
     Op {
         op: String,
@@ -51,11 +55,45 @@ pub enum Expr {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, PartialOrd, Ord)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Unknown {
-    MissingRecord { source: String },
-    MissingValue { source: String, field: String },
-    NoAuthority { field: String },
-    UnitMismatch { left: String, right: String },
-    TypeError { detail: String },
+    MissingRecord {
+        source: String,
+    },
+    MissingValue {
+        source: String,
+        field: String,
+    },
+    NoAuthority {
+        field: String,
+    },
+    /// More than one approved authority applies to the field at the cutoff: the expected
+    /// value is undefined (never an arbitrary pick). `sources`: `source@version`, sorted.
+    AmbiguousAuthority {
+        field: String,
+        sources: Vec<String>,
+    },
+    UnitMismatch {
+        left: String,
+        right: String,
+    },
+    /// Several approved rates of the highest version are valid at the cutoff.
+    AmbiguousRate {
+        left: String,
+        right: String,
+    },
+    TypeError {
+        detail: String,
+    },
+}
+
+impl Unknown {
+    /// Human-readable reason for rule-level unknowns that need more than the debug form.
+    pub fn describe(&self) -> String {
+        match self {
+            Unknown::AmbiguousAuthority { field, sources } => format!("ambiguous authority for {field}: {} applicable ({})", sources.len(), sources.join(", ")),
+            Unknown::AmbiguousRate { left, right } => format!("ambiguous conversion {right} -> {left}: several approved rates of one version are valid at the cutoff"),
+            other => format!("{other:?}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +120,8 @@ pub struct Ctx<'a> {
     pub children: &'a [ChildView<'a>],
     pub rules: &'a RuleSpec,
     pub tolerance: Option<Decimal>,
+    /// Comparison scale of `eq`/`ne` (round half to even before comparing).
+    pub scale: Option<u32>,
     pub cutoff: DateTime<Utc>,
     /// (source, version) of authorities consulted.
     pub used_authority: RefCell<Option<(String, u32)>>,
@@ -104,19 +144,30 @@ impl Ctx<'_> {
         }
     }
 
+    /// The value of the single applicable authority. None applicable → `NoAuthority`; more
+    /// than one (overlapping validity and lifecycle) → `AmbiguousAuthority`: exactly one
+    /// authority must apply for the expectation to be defined (SF-FR-14).
     fn authority(&self, field: &str) -> Ev {
-        if let Some(a) = applicable_authorities(self.rules, self.entity_type, field, self.sources, self.cutoff).into_iter().next() {
-            let st = &self.sources[&a.source];
-            *self.used_authority.borrow_mut() = Some((a.source.clone(), a.version));
-            return Ev::Val(st.fields.get(field).cloned().unwrap_or(Value::Absent), Some((a.source.clone(), field.into())));
+        let apps = applicable_authorities(self.rules, self.entity_type, field, self.sources, self.cutoff);
+        match apps.as_slice() {
+            [] => Ev::Unknown(Unknown::NoAuthority { field: field.into() }),
+            [a] => {
+                let st = &self.sources[&a.source];
+                *self.used_authority.borrow_mut() = Some((a.source.clone(), a.version));
+                Ev::Val(st.fields.get(field).cloned().unwrap_or(Value::Absent), Some((a.source.clone(), field.into())))
+            }
+            many => {
+                let mut sources: Vec<String> = many.iter().map(|a| format!("{}@{}", a.source, a.version)).collect();
+                sources.sort();
+                Ev::Unknown(Unknown::AmbiguousAuthority { field: field.into(), sources })
+            }
         }
-        Ev::Unknown(Unknown::NoAuthority { field: field.into() })
     }
 }
 
 /// Approved authorities for `field` of `entity_type` that are valid at `cutoff`, whose source
-/// has a present record and whose lifecycle condition (if any) holds, in rule order. The
-/// evaluator uses the first; more than one source here means the authority is ambiguous.
+/// has a present record and whose lifecycle condition (if any) holds, in rule order. More
+/// than one means the authority is ambiguous (the evaluator reports `AmbiguousAuthority`).
 pub fn applicable_authorities<'r>(rules: &'r RuleSpec, entity_type: &str, field: &str, sources: &BTreeMap<String, SourceState>, cutoff: DateTime<Utc>) -> Vec<&'r Authority> {
     rules
         .authorities
@@ -158,20 +209,31 @@ fn missing_reason(v: &Value, origin: &Option<(String, String)>) -> Unknown {
     Unknown::MissingValue { source, field }
 }
 
-/// Bring two decimals to a common unit using approved conversions only.
-fn align(a: (Decimal, Option<&str>), b: (Decimal, Option<&str>), rules: &RuleSpec) -> Result<(Decimal, Decimal, Option<String>), Unknown> {
+/// Bring two decimals to a common unit using approved conversions valid at the cutoff only.
+fn align(a: (Decimal, Option<&str>), b: (Decimal, Option<&str>), ctx: &Ctx) -> Result<(Decimal, Decimal, Option<String>), Unknown> {
     match (a.1, b.1) {
         (None, None) => Ok((a.0, b.0, None)),
         (Some(ua), Some(ub)) if ua == ub => Ok((a.0, b.0, Some(ua.into()))),
-        (Some(ua), Some(ub)) => convert(b.0, ub, ua, &rules.conversions).map(|bv| (a.0, bv, Some(ua.to_string()))).map_err(|_| Unknown::UnitMismatch { left: ua.into(), right: ub.into() }),
+        (Some(ua), Some(ub)) => match convert_at(b.0, ub, ua, &ctx.rules.conversions, Some(ctx.cutoff)) {
+            Ok(bv) => Ok((a.0, bv, Some(ua.to_string()))),
+            Err(UnitError::AmbiguousConversion { .. }) => Err(Unknown::AmbiguousRate { left: ua.into(), right: ub.into() }),
+            Err(_) => Err(Unknown::UnitMismatch { left: ua.into(), right: ub.into() }),
+        },
         (ua, ub) => Err(Unknown::UnitMismatch { left: ua.unwrap_or("-").into(), right: ub.unwrap_or("-").into() }),
     }
 }
 
+fn is_collection(v: &Value) -> bool {
+    matches!(v, Value::List { .. } | Value::Set { .. })
+}
+
 fn compare(a: &Value, b: &Value, ctx: &Ctx) -> Result<Ordering, Unknown> {
+    if is_collection(a) || is_collection(b) {
+        return Err(Unknown::TypeError { detail: format!("{} and {} are not ordered (lists and sets support eq, ne, in and contains)", a.type_name(), b.type_name()) });
+    }
     match (a, b) {
         (Value::Dec { .. }, Value::Dec { .. }) => {
-            let (x, y, _) = align(a.as_decimal().unwrap(), b.as_decimal().unwrap(), ctx.rules)?;
+            let (x, y, _) = align(a.as_decimal().unwrap(), b.as_decimal().unwrap(), ctx)?;
             Ok(x.cmp(&y))
         }
         (Value::Time { v: x }, Value::Time { v: y }) => Ok(x.cmp(y)),
@@ -185,9 +247,28 @@ fn compare(a: &Value, b: &Value, ctx: &Ctx) -> Result<Ordering, Unknown> {
 
 fn eq_tol(a: &Value, b: &Value, ctx: &Ctx) -> Result<bool, Unknown> {
     if let (Some(x), Some(y)) = (a.as_decimal(), b.as_decimal()) {
-        let (x, y, _) = align(x, y, ctx.rules)?;
+        let (mut x, mut y, _) = align(x, y, ctx)?;
+        if let Some(dp) = ctx.scale {
+            x = x.round_dp_with_strategy(dp, RoundingStrategy::MidpointNearestEven);
+            y = y.round_dp_with_strategy(dp, RoundingStrategy::MidpointNearestEven);
+        }
         let tol = ctx.tolerance.unwrap_or_default();
         return Ok((x - y).abs() <= tol);
+    }
+    // Lists compare element-wise in contract order; sets compare by their canonical element
+    // keys, so equal sets compare equal whatever the order or duplicates (also for a set
+    // literal written out of order). A list never equals a set: the contract declares one or
+    // the other.
+    match (a, b) {
+        (Value::List { v: x }, Value::List { v: y }) => return Ok(x == y),
+        (Value::Set { v: x }, Value::Set { v: y }) => {
+            let keys = |v: &[Value]| v.iter().map(Value::canonical_key).collect::<BTreeSet<_>>();
+            return Ok(keys(x) == keys(y));
+        }
+        (Value::List { .. }, Value::Set { .. }) | (Value::Set { .. }, Value::List { .. }) => {
+            return Err(Unknown::TypeError { detail: "cannot compare a list with a set".into() });
+        }
+        _ => {}
     }
     compare(a, b, ctx).map(|o| o == Ordering::Equal)
 }
@@ -223,7 +304,7 @@ fn eval_children(c: &ChildRef, agg: &str, ctx: &Ctx) -> Ev {
         };
         sum = Some(match sum {
             None => (d, u.map(str::to_string)),
-            Some((acc, au)) => match align((acc, au.as_deref()), (d, u), ctx.rules) {
+            Some((acc, au)) => match align((acc, au.as_deref()), (d, u), ctx) {
                 Ok((x, y, unit)) => match agg {
                     "min" => (x.min(y), unit),
                     "max" => (x.max(y), unit),
@@ -271,7 +352,7 @@ fn present_val(ev: Ev) -> Result<Value, Unknown> {
 /// Rule-level unknowns (no applicable authority, unit or type problems) mean the comparison
 /// itself is undefined; they take precedence over a missing observed record.
 fn rule_level(u: &Unknown) -> bool {
-    matches!(u, Unknown::NoAuthority { .. } | Unknown::UnitMismatch { .. } | Unknown::TypeError { .. })
+    matches!(u, Unknown::NoAuthority { .. } | Unknown::AmbiguousAuthority { .. } | Unknown::UnitMismatch { .. } | Unknown::AmbiguousRate { .. } | Unknown::TypeError { .. })
 }
 
 /// Evaluate both operands of a binary comparison before reporting any unknown.
@@ -337,16 +418,39 @@ fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(St
         "within" => {
             let (a, b) = operands(args, ctx)?;
             let t = present_val(eval(arg(args, 2)?, ctx))?;
-            let (Some(x), Some(y), Some((tol, _))) = (a.as_decimal(), b.as_decimal(), t.as_decimal()) else {
-                return Err(Unknown::TypeError { detail: "within expects decimals".into() });
+            let Some((tol, tol_unit)) = t.as_decimal() else {
+                return Err(Unknown::TypeError { detail: "within expects a decimal tolerance".into() });
             };
-            let (x, y, _) = align(x, y, ctx.rules)?;
+            // Temporal window: two instants within `tol` seconds of each other.
+            if let (Value::Time { v: x }, Value::Time { v: y }) = (&a, &b) {
+                if tol_unit.is_some_and(|u| u != "s") {
+                    return Err(Unknown::TypeError { detail: format!("within over timestamps takes a tolerance in seconds, got unit {}", tol_unit.unwrap_or_default()) });
+                }
+                let ms = Decimal::from((*x - *y).num_milliseconds()).abs();
+                return Ok(Ev::Bool(ms <= tol * Decimal::from(1000)));
+            }
+            let (Some(x), Some(y)) = (a.as_decimal(), b.as_decimal()) else {
+                return Err(Unknown::TypeError { detail: "within expects two decimals or two timestamps".into() });
+            };
+            let (x, y, _) = align(x, y, ctx)?;
             Ok(Ev::Bool((x - y).abs() <= tol))
         }
         "in" => {
             let a = present_val(eval(arg(args, 0)?, ctx))?;
             let set = set.unwrap_or(&[]);
-            Ok(Ev::Bool(set.iter().any(|s| s == &a || (s.as_text().is_some() && s.as_text() == a.as_text()))))
+            let member = |a: &Value| set.iter().any(|s| s == a || (s.as_text().is_some() && s.as_text() == a.as_text()));
+            // A list or set is `in` the literal set when every element is (subset).
+            match &a {
+                Value::List { v } | Value::Set { v } => Ok(Ev::Bool(v.iter().all(member))),
+                _ => Ok(Ev::Bool(member(&a))),
+            }
+        }
+        "contains" => {
+            let (c, e) = operands(args, ctx)?;
+            match &c {
+                Value::List { v } | Value::Set { v } => Ok(Ev::Bool(v.iter().any(|x| x == &e))),
+                other => Err(Unknown::TypeError { detail: format!("contains expects a list or set, got {}", other.type_name()) }),
+            }
         }
         "add" | "sub" | "mul" => {
             let a = present_val(eval(arg(args, 0)?, ctx))?;
@@ -361,7 +465,7 @@ fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(St
                 }
                 return Ok(Ev::Val(Value::Dec { v: x.0 * y.0, unit }, None));
             }
-            let (x, y, unit) = align(x, y, ctx.rules)?;
+            let (x, y, unit) = align(x, y, ctx)?;
             Ok(Ev::Val(Value::Dec { v: if op == "add" { x + y } else { x - y }, unit }, None))
         }
         "transition" => {
@@ -420,7 +524,7 @@ pub fn collect_refs(e: &Expr, r: &mut Refs) {
 
 /// Static validation of an expression tree (used when a rule is submitted for review).
 pub fn validate(e: &Expr) -> Result<(), String> {
-    const OPS: &[&str] = &["eq", "ne", "lt", "le", "gt", "ge", "and", "or", "not", "present", "absent", "in", "add", "sub", "mul", "within", "transition"];
+    const OPS: &[&str] = &["eq", "ne", "lt", "le", "gt", "ge", "and", "or", "not", "present", "absent", "in", "contains", "add", "sub", "mul", "within", "transition"];
     match e {
         Expr::Op { op, args, .. } => {
             if !OPS.contains(&op.as_str()) {
