@@ -180,11 +180,14 @@ func TestCanarySecretNeverLeaves(t *testing.T) {
 	var seen []string
 	alice := recorder{t: t, base: srv.URL, token: mint("alice", nil), seen: &seen}
 	bob := recorder{t: t, base: srv.URL, token: mint("bob", nil), seen: &seen}
+	carol := recorder{t: t, base: srv.URL, token: mint("carol", nil), seen: &seen}
 	root := recorder{t: t, base: srv.URL, token: mint("root", []string{"admin"}), seen: &seen}
 	anon := recorder{t: t, base: srv.URL, seen: &seen}
 
 	pid := alice.do("POST", "/v1/projects", map[string]any{"name": "canary"}, 201)["id"].(string)
 	alice.do("POST", "/v1/projects/"+pid+"/members", map[string]any{"subject": "bob", "role": domain.RoleReviewer}, 201)
+	// Sources need four-eyes approval: a second member with source.approve.
+	alice.do("POST", "/v1/projects/"+pid+"/members", map[string]any{"subject": "carol", "role": domain.RoleAdmin}, 201)
 	secretEnv := sources.ProjectSecretEnvPrefix(pid) + "ERP_TOKEN"
 	t.Setenv(secretEnv, canary)
 
@@ -201,7 +204,7 @@ func TestCanarySecretNeverLeaves(t *testing.T) {
 		sid := alice.do("POST", "/v1/projects/"+pid+"/sources", spec, 201)["id"].(string)
 		sids = append(sids, sid)
 		alice.do("POST", "/v1/projects/"+pid+"/sources/"+sid+"/validate", nil, 200)
-		alice.do("POST", "/v1/projects/"+pid+"/sources/"+sid+"/approve", nil, 200)
+		carol.do("POST", "/v1/projects/"+pid+"/sources/"+sid+"/approve", nil, 200)
 		job := alice.do("POST", "/v1/projects/"+pid+"/sources/"+sid+"/snapshot", map[string]any{"max_pages": 0}, 202)
 		if job["state"] != string(domain.JobSucceeded) {
 			t.Fatalf("ingest %s: %v", spec.SourceID, job)
