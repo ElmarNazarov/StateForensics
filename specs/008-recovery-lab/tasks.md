@@ -17,7 +17,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SF-T-28 — verified
 - [x] SF-T-30 — verified
 
-## Recovery-lab work package (2026-12-20)
+## Recovery-lab extension (2026-12-20)
 
 - [x] Registry fields (preconditions, authority, resource, rollback) and `validate_catalog`;
       `max_entities` and preconditions enforced (`synthesis.rs`).
@@ -37,5 +37,8 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] verify-current-state statuses, reason, target before/after and unaffected re-check
       (`recovery_test.go`, `lab_evidence_test.go::TestVerifyCurrentStatePartialOnUnaffectedRegression`).
 - [ ] Catalog validation at rule-set creation (today at plan time only).
-- [ ] MCP / Python SDK tools for the manifest (later work package).
+- [x] Manifest in the Python / TypeScript SDKs and in MCP `get_recovery_evidence`
+      (`sdk/python/tests/test_client.py::test_experiments_and_manifest`,
+      `internal/mcpserver/mcpserver_test.go::TestEvidenceToolsIncludeExperimentsAndManifest`).
+- [x] Runtime lab network isolation check for Compose (`just lab-isolation-check`).
 - [ ] Helm deployment of the second lab profile (Compose only today).

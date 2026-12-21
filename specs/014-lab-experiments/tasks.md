@@ -13,5 +13,7 @@ Checked = implemented and covered by the tests in the test plan (statuses in
 - [x] End-to-end: EXPERIMENT_SUPPORTED reachable; non-reproducing fixture supports nothing
       (`lab_evidence_test.go::TestCauseInjectionExperimentEndToEnd`).
 - [x] REST routes, OpenAPI, CLI.
-- [ ] MCP tool and SDK methods (later work package).
+- [x] SDK methods (TypeScript, Python) and experiments in MCP `get_evidence_timeline`
+      (`sdk/typescript/test/client.test.ts`, `sdk/python/tests/test_client.py::test_experiments_and_manifest`,
+      `internal/mcpserver/mcpserver_test.go::TestEvidenceToolsIncludeExperimentsAndManifest`).
 - [ ] sfbench case for cause-injection experiments.

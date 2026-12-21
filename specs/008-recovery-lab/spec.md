@@ -30,7 +30,7 @@ Allowlisted typed actions, plan synthesis, reference model, isolated lab fixture
 - **SF-T-28** — lab recovery repeated idempotently; duplicate event bad alternative fails; unaffected rules pass (FR29/30)
 - **SF-T-30** — user independently changes synthetic source; fresh read-only verification confirms or unknown gap (FR32)
 
-## Behaviour (recovery-lab work package, 2026-12-20)
+## Behaviour (recovery-lab extension, 2026-12-20)
 
 Requirements touched elsewhere: SF-NFR-06 (006, no false LAB_VERIFIED where a control
 fails), SF-NFR-19 (012, plan property tests), SF-FR-22 / SF-T-21 (cause-injection

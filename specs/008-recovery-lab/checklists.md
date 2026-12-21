@@ -30,4 +30,12 @@
 - [x] OpenAPI regenerated (manifest route, statuses, job kind).
 - [x] CLI `manifest`; `verify-current-state` exit codes.
 - [x] Web and TypeScript SDK status vocabulary.
-- [ ] MCP / Python SDK manifest tools (later work package).
+- [x] Python / TypeScript SDK `plan_manifest`; MCP `get_recovery_evidence` returns the manifest.
+
+## Network isolation
+
+- [x] Compose lab network is internal and probed at runtime (`scripts/dev/lab-isolation-check.sh`,
+      CI job `lab-isolation`).
+- [x] Helm lab NetworkPolicy renders with no egress and ingress from api/worker only
+      (`scripts/dev/deploy-check.sh`).
+- [ ] Helm NetworkPolicy enforced on a live cluster (needs a policy-enforcing CNI).

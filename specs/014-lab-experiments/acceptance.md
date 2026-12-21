@@ -16,5 +16,4 @@ No item is `accepted` yet: acceptance needs an independent reviewer (SD-08).
 
 - Proposed traceability move: SF-FR-22 and SF-T-21 from `007-evidence-investigation` to
   `014-lab-experiments` (registry owner).
-- No MCP tool or SDK method yet; no benchmark case measures experiment precision (SF-NFR-08
-  is unchanged by this work).
+- No benchmark case measures experiment precision (SF-NFR-08 is unchanged by this work).
