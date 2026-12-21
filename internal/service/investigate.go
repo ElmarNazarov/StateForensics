@@ -275,20 +275,33 @@ func nonNil(v []json.RawMessage) []json.RawMessage {
 	return v
 }
 
-// experimentsFor reports lab trials of the finding's recovery plans as recovery evidence for
-// the hypotheses whose intervention they exercised (the selected candidate's action kinds
-// must be among the hypothesis' intervention candidates, frozen with the plan).
+// experimentsFor reports the evidence the explain step may use for the finding's hypotheses.
 //
-// A recovery trial never counts as a reproduction ("reproduced" is always false), so it
-// never raises a hypothesis to EXPERIMENT_SUPPORTED: a fix that works in the lab does not
-// show the hypothesised cause produced the mismatch (the fixture's replay adapter copies the
-// authority value whatever the cause). EXPERIMENT_SUPPORTED needs a lab intervention that
-// injects the hypothesised cause and reproduces the mismatch; the lab has no such cause-
-// injection trial yet, so no hypothesis reaches that class.
+// Controlled cause-injection experiments (SF-FR-22) whose finding signature still matches the
+// finding are reported with their outcome: a reproduced experiment — the approved typed lab
+// fault reproduced the same violation under matching synthetic preconditions while the
+// control run without it did not — raises the hypothesis to EXPERIMENT_SUPPORTED for that lab
+// profile and fixture version only (never a historical claim).
+//
+// Lab trials of the finding's recovery plans are recovery evidence, not cause evidence: they
+// stay reproduced=false (a fix that works in the lab does not show the hypothesised cause
+// produced the mismatch; the replay adapter copies the authority value whatever the cause).
 func (s *Service) experimentsFor(ctx context.Context, project, findingID string) []map[string]any {
+	out := []map[string]any{}
+	var f domain.FindingRecord
+	if s.Store.Get(ctx, storage.KFinding, project, findingID, &f) == nil {
+		var exps []domain.Experiment
+		_ = listAll(ctx, s.Store, storage.KExperiment, project, map[string]any{"finding_id": findingID}, &exps)
+		for _, e := range exps {
+			if e.Status != "COMPLETED" || e.FindingSignature != f.Signature {
+				continue
+			}
+			out = append(out, map[string]any{"hypothesis_kind": e.HypothesisKind, "trial_id": e.ID, "reproduced": e.Reproduced, "evidence": "cause_injection",
+				"profile": e.Profile, "fixture_version": e.FixtureVersion, "fault": e.Fault})
+		}
+	}
 	var plans []domain.RecoveryPlan
 	_ = listAll(ctx, s.Store, storage.KPlan, project, nil, &plans)
-	out := []map[string]any{}
 	for _, p := range plans {
 		hit := false
 		for _, f := range p.FindingIDs {

@@ -60,9 +60,8 @@ export const VERDICTS: Record<string, StatusMeta> = {
   UNKNOWN: { tone: "neutral", glyph: "?", verdict: false },
   POLICY_DENIED: { tone: "bad", glyph: "⊘", verdict: true },
   NEEDS_REVIEW: { tone: "warn", glyph: "◆", verdict: false },
-  RESOLVED: { tone: "ok", glyph: "✓", verdict: true },
-  STILL_MISMATCHED: { tone: "bad", glyph: "■", verdict: true },
-  INCONCLUSIVE: { tone: "neutral", glyph: "?", verdict: false },
+  VERIFIED_CURRENT_STATE: { tone: "ok", glyph: "✓", verdict: true },
+  PARTIAL: { tone: "warn", glyph: "◐", verdict: true },
 };
 
 const FALLBACK: StatusMeta = { tone: "neutral", glyph: "·", verdict: false };

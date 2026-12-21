@@ -181,6 +181,34 @@ class Client:
     def verify_current_state(self, project: str, plan: str) -> dict[str, Any]:
         return self.request("POST", self._p(project, "recovery-plans", plan, "verify-current-state"))
 
+    def plan_manifest(self, project: str, plan: str) -> dict[str, Any]:
+        """The ValidatedPlan manifest of a lab-verified plan (schemas/plan/validated-plan.v1)."""
+        return self.request("GET", self._p(project, "recovery-plans", plan, "manifest"))
+
+    # -- lab cause-injection experiments (lab only, never a historical claim) ------------
+    @staticmethod
+    def _experiment_body(hypothesis: str, fault: str, profile: str) -> dict[str, str]:
+        b = {"hypothesis_kind": hypothesis}
+        if fault:
+            b["fault"] = fault
+        if profile:
+            b["profile"] = profile
+        return b
+
+    def approve_experiment(self, project: str, finding: str, hypothesis: str, fault: str = "", profile: str = "",
+                           comment: str = "", reject: bool = False) -> dict[str, Any]:
+        body = {**self._experiment_body(hypothesis, fault, profile), "decision": "reject" if reject else "approve", "comment": comment}
+        return self.request("POST", self._p(project, "findings", finding, "experiments", "approvals"), body)
+
+    def run_experiment(self, project: str, finding: str, hypothesis: str, fault: str = "", profile: str = "",
+                       idempotency_key: str = "") -> Job:
+        h = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
+        return Job.from_json(self.request("POST", self._p(project, "findings", finding, "experiments"),
+                                          self._experiment_body(hypothesis, fault, profile), h))
+
+    def experiments(self, project: str, finding: str) -> list[dict[str, Any]]:
+        return self.request("GET", self._p(project, "findings", finding, "experiments"))["items"]
+
     # -- bundles -----------------------------------------------------------------------
     def export(self, project: str, plan: str = "", finding: str = "") -> dict[str, Any]:
         if plan:

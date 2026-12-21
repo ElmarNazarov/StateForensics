@@ -185,8 +185,8 @@ func TestS1EndToEnd(t *testing.T) {
 	}
 	// Nothing was changed outside the lab: the current state still mismatches.
 	vr := m(svc.VerifyCurrentState(alice, prj.ID, plan.ID))
-	if vr.Status != "STILL_MISMATCHED" {
-		t.Fatalf("verify-current-state = %s %s", vr.Status, vr.Details)
+	if vr.Status != service.StatusUnknown || vr.Reason != "STILL_MISMATCHED" {
+		t.Fatalf("verify-current-state = %s/%s %s", vr.Status, vr.Reason, vr.Details)
 	}
 
 	if _, err := svc.ExportBundle(alice, prj.ID, service.ExportRequest{PlanID: plan.ID}); code(err) != service.CodeApprovalRequired {

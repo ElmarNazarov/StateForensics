@@ -146,10 +146,13 @@ type AIProviderSupport interface {
 	Supports(provider string) bool
 }
 
-// LabRunner executes typed recovery actions against an isolated lab profile.
+// LabRunner executes typed recovery actions and cause-injection experiments against an
+// isolated lab profile.
 type LabRunner interface {
 	Profiles() []string
+	Describe(ctx context.Context, profile string) (LabProfileInfo, error)
 	Rehearse(ctx context.Context, req LabRequest) (LabResult, error)
+	Experiment(ctx context.Context, req LabExperimentRequest) (LabExperimentResult, error)
 }
 
 type Config struct {
@@ -163,6 +166,10 @@ type Config struct {
 	ApprovalTTL time.Duration
 	BundleTTL   time.Duration
 	LabProfile  string
+	// LabTimeout bounds one lab trial or experiment (wall clock, default 30 min, §8.5);
+	// MaxLabs bounds concurrent lab trials (default 2).
+	LabTimeout time.Duration
+	MaxLabs    int
 	// AllowSelfApproval permits an author to approve their own rules/plans (local personal
 	// mode only; always audited). Team profiles keep four-eyes review. It is the deployment's
 	// upper bound: a project policy can forbid self-approval but never enable it beyond this.
@@ -198,6 +205,8 @@ type Service struct {
 	keyLoaded  bool
 	signingKey string
 	publicKey  string
+
+	labSlots chan struct{}
 }
 
 func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service {
@@ -213,6 +222,12 @@ func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service
 	if cfg.LabProfile == "" {
 		cfg.LabProfile = "compose-demo@1"
 	}
+	if cfg.LabTimeout <= 0 || cfg.LabTimeout > 30*time.Minute {
+		cfg.LabTimeout = 30 * time.Minute
+	}
+	if cfg.MaxLabs <= 0 || cfg.MaxLabs > 2 {
+		cfg.MaxLabs = 2
+	}
 	if cfg.TokenDefaultTTL <= 0 {
 		cfg.TokenDefaultTTL = 7 * 24 * time.Hour
 	}
@@ -223,7 +238,7 @@ func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service
 	if cfg.SessionTTL <= 0 {
 		cfg.SessionTTL = 8 * time.Hour
 	}
-	s := &Service{Store: st, CAS: c, Engine: eng, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }, Metrics: telemetry.NewMetrics()}
+	s := &Service{Store: st, CAS: c, Engine: eng, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }, Metrics: telemetry.NewMetrics(), labSlots: make(chan struct{}, cfg.MaxLabs)}
 	s.Authz = auth.Authorizer{Store: st, Now: func() time.Time { return s.Now() }}
 	s.Env = sources.Env{ImportRoot: cfg.ImportRoot, Protected: ProtectedDataPaths(cfg.DataDir), AllowHosts: cfg.AllowHosts, Now: func() time.Time { return s.Now() },
 		Secrets: sources.EnvSecrets{FileRoot: filepath.Join(cfg.DataDir, "secrets"), Vault: cfg.Vault}}
