@@ -87,9 +87,5 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: docker build -f deploy/docker/Dockerfile -t stateforensics:ci .
-      - name: helm lint
-        run: |
-          docker run --rm -v "$PWD/deploy/helm:/charts" -w /charts alpine/helm:3.19.0 lint stateforensics \
-            --set s3.enabled=true --set s3.endpoint=minio.example:9000 --set bundleSigning.existingSecret=sf-bundle-signing
-          # Without shared storage and a shared signing key the chart must refuse to render.
-          ! docker run --rm -v "$PWD/deploy/helm:/charts" -w /charts alpine/helm:3.19.0 template stateforensics
+      - name: helm and compose checks
+        run: sh scripts/dev/deploy-check.sh
