@@ -155,7 +155,7 @@ func TestIngestAppliesApprovedTransformPlugin(t *testing.T) {
 	spec.SourceID = "erp-mapped"
 	spec.Transform = &domain.SourceTransform{Plugin: plugins.ID(m), Digest: m.Digest}
 	src := m2(w.svc.CreateSource(w.alice, w.project, spec))
-	m2(w.svc.ApproveSource(w.alice, w.project, src.ID))
+	approveSrc(t, w.svc, w.alice, w.project, src.ID)
 	res, err := w.svc.Ingest(w.alice, w.project, src.ID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +182,7 @@ func TestIngestAppliesApprovedTransformPlugin(t *testing.T) {
 	spec2.SourceID = "erp-mispinned"
 	spec2.Transform = &domain.SourceTransform{Plugin: plugins.ID(m), Digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111"}
 	src2 := m2(w.svc.CreateSource(w.alice, w.project, spec2))
-	m2(w.svc.ApproveSource(w.alice, w.project, src2.ID))
+	m2(w.svc.ApproveSource(as(sourceApprover), w.project, src2.ID))
 	if _, err := w.svc.Ingest(w.alice, w.project, src2.ID, 0); code(err) != service.CodePolicyDenied {
 		t.Fatalf("mispinned transform: %v", err)
 	}
