@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use thiserror::Error;
 
+use crate::table::{jsonl_to_parquet, parquet_path, parquet_to_jsonl};
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum BundleError {
     #[error("restricted evidence '{0}' is not exportable")]
@@ -114,10 +116,18 @@ fn sign_manifest(m: &mut Manifest, secret_b64: &str) -> Result<(), BundleError> 
 }
 
 /// Build a signed bundle zip. Restricted files and secret-like content are refused.
-pub fn create_bundle(mut manifest: Manifest, files: &[BundleFile], signing_key_b64: &str) -> Result<Vec<u8>, BundleError> {
+pub fn create_bundle(manifest: Manifest, files: &[BundleFile], signing_key_b64: &str) -> Result<Vec<u8>, BundleError> {
+    create_bundle_with_tables(manifest, files, &[], signing_key_b64)
+}
+
+/// Build a signed bundle zip and add a Parquet copy (`<stem>.parquet`, same classification)
+/// of each JSONL member named in `tables`. Every member, Parquet included, is listed in the
+/// signed manifest by SHA-256.
+pub fn create_bundle_with_tables(mut manifest: Manifest, files: &[BundleFile], tables: &[String], signing_key_b64: &str) -> Result<Vec<u8>, BundleError> {
     let mut entries = Vec::new();
+    let mut members: Vec<(String, Vec<u8>)> = Vec::new();
     for f in files {
-        if !safe_path(&f.path) || f.path == "manifest.json" {
+        if !safe_path(&f.path) || f.path == "manifest.json" || f.path.ends_with(".parquet") {
             return Err(BundleError::UnsafePath(f.path.clone()));
         }
         if !matches!(f.classification.as_str(), "synthetic" | "sanitized" | "public") {
@@ -127,6 +137,17 @@ pub fn create_bundle(mut manifest: Manifest, files: &[BundleFile], signing_key_b
             return Err(BundleError::SecretDetected(f.path.clone()));
         }
         entries.push(ManifestFile { path: f.path.clone(), sha256: hex::encode(Sha256::digest(f.content.as_bytes())), bytes: f.content.len() as u64, classification: f.classification.clone() });
+        members.push((f.path.clone(), f.content.as_bytes().to_vec()));
+    }
+    for t in tables {
+        let src = files.iter().find(|f| &f.path == t).ok_or_else(|| BundleError::Format(format!("table {t} is not a bundle member")))?;
+        let path = parquet_path(t).ok_or_else(|| BundleError::Format(format!("table {t} is not a .jsonl member")))?;
+        if members.iter().any(|(p, _)| *p == path) {
+            return Err(BundleError::Format(format!("duplicate table {path}")));
+        }
+        let pq = jsonl_to_parquet(t, &src.content)?;
+        entries.push(ManifestFile { path: path.clone(), sha256: hex::encode(Sha256::digest(&pq)), bytes: pq.len() as u64, classification: src.classification.clone() });
+        members.push((path, pq));
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     manifest.files = entries;
@@ -138,11 +159,10 @@ pub fn create_bundle(mut manifest: Manifest, files: &[BundleFile], signing_key_b
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).unix_permissions(0o644);
         zw.start_file("manifest.json", opts).map_err(|e| BundleError::Format(e.to_string()))?;
         zw.write_all(serde_json::to_string_pretty(&manifest).unwrap().as_bytes()).map_err(|e| BundleError::Format(e.to_string()))?;
-        let mut sorted: Vec<&BundleFile> = files.iter().collect();
-        sorted.sort_by(|a, b| a.path.cmp(&b.path));
-        for f in sorted {
-            zw.start_file(f.path.as_str(), opts).map_err(|e| BundleError::Format(e.to_string()))?;
-            zw.write_all(f.content.as_bytes()).map_err(|e| BundleError::Format(e.to_string()))?;
+        members.sort_by(|a, b| a.0.cmp(&b.0));
+        for (path, content) in &members {
+            zw.start_file(path.as_str(), opts).map_err(|e| BundleError::Format(e.to_string()))?;
+            zw.write_all(content).map_err(|e| BundleError::Format(e.to_string()))?;
         }
         zw.finish().map_err(|e| BundleError::Format(e.to_string()))?;
     }
@@ -152,8 +172,26 @@ pub fn create_bundle(mut manifest: Manifest, files: &[BundleFile], signing_key_b
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifiedBundle {
     pub manifest: Manifest,
+    /// Text members by path (Parquet members are in `tables`).
     pub files: BTreeMap<String, String>,
     pub signer: String,
+    /// Parquet members read back, by path.
+    #[serde(default)]
+    pub tables: BTreeMap<String, TableReadback>,
+}
+
+/// A Parquet member read back as JSONL.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TableReadback {
+    /// The JSONL member this table copies (`events.parquet` → `events.jsonl`).
+    pub table: String,
+    pub rows: usize,
+    /// The rows as JSONL, exactly as the `record` column holds them.
+    pub jsonl: String,
+    /// SHA-256 of `jsonl`.
+    pub sha256: String,
+    /// `sha256` equals the manifest digest of the JSONL member.
+    pub digest_match: bool,
 }
 
 /// Validate a bundle: bounded extraction, safe paths, no symlinks, hashes and signature.
@@ -163,7 +201,7 @@ pub fn verify_bundle(bytes: &[u8], trusted_keys: &[String], limits: BundleLimits
         return Err(BundleError::Limit(format!("{} entries", za.len())));
     }
     let mut total = 0u64;
-    let mut contents: BTreeMap<String, String> = BTreeMap::new();
+    let mut contents: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for i in 0..za.len() {
         let mut f = za.by_index(i).map_err(|e| BundleError::Format(e.to_string()))?;
         let name = f.name().map_err(|e| BundleError::Format(e.to_string()))?.to_string();
@@ -177,8 +215,11 @@ pub fn verify_bundle(bytes: &[u8], trusted_keys: &[String], limits: BundleLimits
         if declared > limits.max_file_bytes || f.compressed_size() > 0 && declared / f.compressed_size().max(1) > limits.max_ratio {
             return Err(BundleError::Limit(format!("{name}: size {declared} / ratio")));
         }
-        let mut s = String::new();
-        (&mut f).take(limits.max_file_bytes + 1).read_to_string(&mut s).map_err(|e| BundleError::Format(e.to_string()))?;
+        let mut s = Vec::new();
+        (&mut f).take(limits.max_file_bytes + 1).read_to_end(&mut s).map_err(|e| BundleError::Format(e.to_string()))?;
+        if !name.ends_with(".parquet") && std::str::from_utf8(&s).is_err() {
+            return Err(BundleError::Format(format!("{name} is not UTF-8")));
+        }
         total += s.len() as u64;
         if s.len() as u64 > limits.max_file_bytes || total > limits.max_total_bytes {
             return Err(BundleError::Limit("total uncompressed size".into()));
@@ -187,7 +228,7 @@ pub fn verify_bundle(bytes: &[u8], trusted_keys: &[String], limits: BundleLimits
             return Err(BundleError::Format(format!("duplicate entry {name}")));
         }
     }
-    let manifest: Manifest = serde_json::from_str(contents.get("manifest.json").ok_or(BundleError::Format("manifest.json missing".into()))?).map_err(|e| BundleError::Format(e.to_string()))?;
+    let manifest: Manifest = serde_json::from_slice(contents.get("manifest.json").ok_or(BundleError::Format("manifest.json missing".into()))?).map_err(|e| BundleError::Format(e.to_string()))?;
     let sig = manifest.signature.clone().ok_or(BundleError::BadSignature)?;
     if sig.alg != "ed25519" {
         return Err(BundleError::BadSignature);
@@ -202,17 +243,30 @@ pub fn verify_bundle(bytes: &[u8], trusted_keys: &[String], limits: BundleLimits
     unsigned.signature = None;
     vk.verify(canonical_json(&unsigned).as_bytes(), &Signature::from_bytes(&sig_raw)).map_err(|_| BundleError::BadSignature)?;
     let mut files = BTreeMap::new();
+    let mut parquet = BTreeMap::new();
     for mf in &manifest.files {
         let c = contents.get(&mf.path).ok_or_else(|| BundleError::Integrity(format!("{} listed but missing", mf.path)))?;
-        if hex::encode(Sha256::digest(c.as_bytes())) != mf.sha256 {
+        if hex::encode(Sha256::digest(c)) != mf.sha256 {
             return Err(BundleError::Integrity(format!("{} hash mismatch", mf.path)));
         }
-        files.insert(mf.path.clone(), c.clone());
+        if mf.path.ends_with(".parquet") {
+            parquet.insert(mf.path.clone(), c.clone());
+        } else {
+            files.insert(mf.path.clone(), String::from_utf8(c.clone()).map_err(|_| BundleError::Format(format!("{} is not UTF-8", mf.path)))?);
+        }
     }
-    if let Some(extra) = contents.keys().find(|k| *k != "manifest.json" && !files.contains_key(*k)) {
+    if let Some(extra) = contents.keys().find(|k| *k != "manifest.json" && !files.contains_key(*k) && !parquet.contains_key(*k)) {
         return Err(BundleError::Integrity(format!("{extra} not listed in manifest")));
     }
-    Ok(VerifiedBundle { manifest, files, signer: sig.public_key })
+    let mut tables = BTreeMap::new();
+    for (path, bytes) in parquet {
+        let table = format!("{}.jsonl", path.trim_end_matches(".parquet"));
+        let (jsonl, rows) = parquet_to_jsonl(&bytes)?;
+        let sha256 = hex::encode(Sha256::digest(jsonl.as_bytes()));
+        let digest_match = manifest.files.iter().any(|m| m.path == table && m.sha256 == sha256);
+        tables.insert(path, TableReadback { table, rows, jsonl, sha256, digest_match });
+    }
+    Ok(VerifiedBundle { manifest, files, signer: sig.public_key, tables })
 }
 
 #[cfg(test)]
@@ -274,6 +328,44 @@ mod tests {
             zw.finish().unwrap();
         }
         assert_eq!(verify_bundle(&buf.into_inner(), &[], BundleLimits::default()).unwrap_err(), BundleError::BadSignature);
+    }
+
+    #[test]
+    fn parquet_tables_round_trip_with_identical_digests() {
+        let (sk, pk) = generate_keypair();
+        let events = "{\"event_id\":\"e1\",\"source\":\"erp\"}\n{\"event_id\":\"e2\",\"source\":\"wms\"}\n";
+        let z = create_bundle_with_tables(manifest(), &[file("events.jsonl", events), file("views.jsonl", "")], &["events.jsonl".into(), "views.jsonl".into()], &sk).unwrap();
+        let v = verify_bundle(&z, std::slice::from_ref(&pk), BundleLimits::default()).unwrap();
+        assert!(v.manifest.files.iter().any(|f| f.path == "events.parquet" && f.classification == "synthetic"));
+        let t = &v.tables["events.parquet"];
+        assert_eq!((t.table.as_str(), t.rows, t.jsonl.as_str()), ("events.jsonl", 2, events));
+        assert!(t.digest_match && v.tables["views.parquet"].digest_match);
+        assert!(!v.files.contains_key("events.parquet"));
+        // A table must be a listed JSONL member; callers cannot inject their own Parquet.
+        assert!(create_bundle_with_tables(manifest(), &[file("events.jsonl", events)], &["views.jsonl".into()], &sk).is_err());
+        assert!(matches!(create_bundle(manifest(), &[file("x.parquet", "PAR1")], &sk), Err(BundleError::UnsafePath(_))));
+        // Tampering with the Parquet member is caught by its manifest digest.
+        let mut za = zip::ZipArchive::new(Cursor::new(z.clone())).unwrap();
+        let mut ents: Vec<(String, Vec<u8>)> = (0..za.len())
+            .map(|i| {
+                let mut f = za.by_index(i).unwrap();
+                let mut b = Vec::new();
+                f.read_to_end(&mut b).unwrap();
+                (f.name().unwrap().to_string(), b)
+            })
+            .collect();
+        let pq = jsonl_to_parquet("events.jsonl", "{\"event_id\":\"e9\"}\n").unwrap();
+        ents.iter_mut().find(|(n, _)| n == "events.parquet").unwrap().1 = pq;
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            for (n, b) in &ents {
+                zw.start_file(n.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+                zw.write_all(b).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        assert!(matches!(verify_bundle(&buf.into_inner(), &[], BundleLimits::default()), Err(BundleError::Integrity(_))));
     }
 
     #[test]

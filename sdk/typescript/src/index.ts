@@ -84,7 +84,11 @@ export interface TokenRequest { subject?: string; scopes?: string[]; projects?: 
 export interface ReplayResult {
   case_id: string; valid: boolean; signer: string; trusted: boolean; signer_matches_supplied_key?: boolean;
   finding_reproduced: boolean; reproduced_category: string; graph_digest_match: boolean; files: string[] | null; notes: string[] | null;
+  /** Parquet tables the replay read its events and views from, and whether they read back to the JSONL members' exact bytes. */
+  tables_read?: string[]; table_digest_match?: boolean;
 }
+/** Identifier tokens (idt_...) of the project's bundles reversed with the project key. */
+export interface DetokenizeResult { identifiers: Record<string, string>; unresolved: string[] }
 
 export class APIError extends Error {
   constructor(public status: number, public code: ErrorCode, public detail: string, public requestId = "", public fields: Record<string, string> = {}) {
@@ -231,6 +235,15 @@ export class Client {
   }
   async experiments(project: string, finding: string) {
     return (await this.request<Page<Experiment>>("GET", this.p(project, "findings", finding, "experiments"))).items;
+  }
+  /** Reviewer export approval on a finding (any category that describes a case); another person exports. */
+  approveFindingExport(project: string, finding: string, opts: { comment?: string; reject?: boolean } = {}) {
+    return this.request<Record<string, unknown>>("POST", this.p(project, "findings", finding, "approvals"),
+      { decision: opts.reject ? "reject" : "approve", scope: "export", comment: opts.comment ?? "" });
+  }
+  exportFinding(project: string, finding: string) { return this.request<Record<string, unknown>>("POST", this.p(project, "findings", finding, "export")); }
+  detokenize(project: string, tokens: string[]) {
+    return this.request<DetokenizeResult>("POST", this.p(project, "bundles", "detokenize"), { tokens });
   }
   exportPlan(project: string, plan: string) { return this.request<Record<string, unknown>>("POST", this.p(project, "recovery-plans", plan, "export")); }
   downloadBundle(project: string, bundle: string) { return this.request<Uint8Array>("GET", this.p(project, "bundles", bundle, "download")); }

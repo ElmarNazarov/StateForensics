@@ -62,6 +62,9 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(201, {"token": "sf_new", "id": "tok_3", "expires_at": "2026-12-27T00:00:00Z", "scopes": body.get("scopes"), "sources": body.get("sources")})
         if self.path == "/v1/tokens/tok_1/revoke":
             return self._send(200, {"id": "tok_1", "subject": "s", "revoked": True, "revoked_at": "2026-12-20T00:00:00Z", "revoked_by": "alice"})
+        if self.path.endswith("/bundles/detokenize"):
+            return self._send(200, {"identifiers": {t: "clear" for t in body["tokens"] if t.startswith("idt_")},
+                                    "unresolved": [t for t in body["tokens"] if not t.startswith("idt_")]})
         if self.path.endswith("/approvals"):
             return self._send(403, {"code": "POLICY_DENIED", "detail": "author cannot approve", "status": 403, "request_id": "req_2"}, "application/problem+json")
         self._send(404, {"code": "NOT_FOUND", "detail": "nope"})
@@ -135,3 +138,13 @@ def test_tokens_list_issue_and_revoke(client):
     with pytest.raises(APIError) as e:
         client.revoke_token("tok_other")
     assert e.value.code == "NOT_FOUND"
+
+
+def test_finding_export_approval_and_detokenize(client):
+    with pytest.raises(APIError):
+        client.approve_finding_export("p", "f1", comment="ok")
+    post = [c for c in Fake.calls if c[0] == "POST"][-1]
+    assert post[1] == "/v1/projects/p/findings/f1/approvals"
+    assert post[3] == {"decision": "approve", "scope": "export", "comment": "ok"}
+    r = client.detokenize("p", ["idt_abc", "x"])
+    assert r["identifiers"] == {"idt_abc": "clear"} and r["unresolved"] == ["x"]

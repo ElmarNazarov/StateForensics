@@ -331,6 +331,13 @@ function Case({ p, id }: { p: string; id: string }) {
                   </button>
                 ) : null}
                 {findingExportable(f.category) ? (
+                  <button type="button" className="btn btn-quiet" disabled={busy} title={t("approveExportHelp")} onClick={() => act(async () => {
+                    await call("POST", proj(p, "findings", id, "approvals"), { decision: "approve", scope: "export" });
+                  })}>
+                    {t("approveExport")}
+                  </button>
+                ) : null}
+                {findingExportable(f.category) ? (
                   <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => act(async () => {
                     await call("POST", proj(p, "findings", id, "export"));
                   })}>
