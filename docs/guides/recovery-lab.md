@@ -73,6 +73,15 @@ other lab call is signed for its project and trial with `SF_LAB_SECRET` (HMAC-SH
 lab refuses unsigned calls and runs of another project. Set the same secret on the control
 plane and the lab (Helm: key `SF_LAB_SECRET` of `existingSecret`).
 
+The lab services have no network route out. In Compose they sit alone on the `lab` network
+(`internal: true`), which only the api and worker also join; in Helm a NetworkPolicy denies
+all lab egress and admits ingress from the api and worker only. `just lab-isolation-check`
+starts the Compose lab services and probes from inside the running lab containers: no default
+route, no public name resolution, no outbound connection and no access to the core network,
+while a runner-side probe reaches both lab profiles and an unsigned call is refused (CI job
+`lab-isolation`). The Helm policy is checked as rendered by `just deploy-check`; enforcing
+it needs a cluster CNI that implements NetworkPolicy.
+
 The lab never receives case data. Logical ids become `<type>:lab-<token>`, restricted
 (pii/secret) and identifier values become tokens of the same value class, source evidence
 is dropped and event references are tokenized. If a real value would still reach the lab,

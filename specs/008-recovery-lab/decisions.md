@@ -1,6 +1,6 @@
 # Decisions — Recovery planning and lab rehearsal
 
-No ADR number was assigned for this work package; the decisions are recorded here.
+No ADR number was assigned for these decisions; they are recorded here.
 
 ## D-008-1: The lab receives tokenized state, not case data
 

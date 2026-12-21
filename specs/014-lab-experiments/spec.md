@@ -54,6 +54,9 @@ only; it is never a historical claim.
 - REST: `POST/GET /v1/projects/{project}/findings/{finding}/experiments`,
   `POST /v1/projects/{project}/findings/{finding}/experiments/approvals`
   (`contracts/experiments-api.md`).
+- SDK: TypeScript `approveExperiment`, `runExperiment`, `experiments`; Python
+  `approve_experiment`, `run_experiment`, `experiments`.
+- MCP: `get_evidence_timeline` includes the finding's experiments (read-only).
 - CLI: `stateforensics experiment approve|run|list FINDING_ID --hypothesis K [--fault F]
   [--profile P]`.
 - Lab: `POST /v1/lab/{run}/reset` with `pre_fault`, `POST /v1/lab/{run}/deliver/{lab id}`
@@ -64,4 +67,5 @@ only; it is never a historical claim.
 - Any write to a production source, publication to a live topic, or free-form SQL/commands
   (constitution). Faults exist only in lab fixtures.
 - Counterfactual claims about what happened in production.
-- MCP and SDK methods for experiments (later work package).
+- New MCP tools: the §9 tool list is fixed. Experiments are returned by the read-only
+  `get_evidence_timeline`; approving or starting one stays a human/REST/CLI/SDK action.

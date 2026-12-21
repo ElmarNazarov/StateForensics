@@ -8,4 +8,4 @@
 - [x] A control run without the fault is required.
 - [x] The record names profile and fixture version; the note disclaims any historical claim.
 - [x] Experiments of an older finding signature are ignored.
-- [ ] MCP / SDK wiring.
+- [x] SDK wiring (TypeScript, Python); MCP shows experiments read-only, no new tool.
