@@ -94,3 +94,31 @@ func TestConnectorKeepsPollingFailedStreamingSources(t *testing.T) {
 		t.Fatalf("polled %v, want exactly the failed kafka and gap debezium sources", got)
 	}
 }
+
+// SF-FR-38: the connector counts its polls, so a connector that stops submitting is visible.
+func TestConnectorCountsPolls(t *testing.T) {
+	svc := newSvc(t)
+	ctx := context.Background()
+	src := domain.Source{ID: "src_01jabcdefghjkmnpqrstvwxyz0", ProjectID: "prj_01jabcdefghjkmnpqrstvwxyz0", State: domain.SrcStreaming, Approved: true}
+	if err := svc.Store.Put(ctx, storage.KSource, src.ProjectID, src.ID, src); err != nil {
+		t.Fatal(err)
+	}
+	pollStreaming(ctx, svc, time.Minute)
+	mfs, err := svc.Metrics.Registry().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var submitted float64
+	for _, mf := range mfs {
+		if mf.GetName() == "sf_connector_polls_total" {
+			for _, m := range mf.GetMetric() {
+				if m.GetLabel()[0].GetValue() == "submitted" {
+					submitted = m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	if submitted != 1 {
+		t.Fatalf("connector polls submitted = %v, want 1", submitted)
+	}
+}

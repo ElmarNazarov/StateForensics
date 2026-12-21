@@ -23,6 +23,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/engine"
 	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 // Stable error codes (§17.1).
@@ -46,6 +47,10 @@ type Error struct {
 	Message string            `json:"message"`
 	Fields  map[string]string `json:"fields,omitempty"`
 	Status  int               `json:"-"`
+	// RequestID and CorrelationRef (trace id) come from a server's problem+json, so a client
+	// can quote both when reporting an error (§17.1, SF-FR-34).
+	RequestID      string `json:"request_id,omitempty"`
+	CorrelationRef string `json:"correlation_ref,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -175,6 +180,8 @@ type Service struct {
 	Nonces sources.NonceStore
 	Now    func() time.Time
 	Jobs   *Jobs
+	// Metrics are the process's catalogued Prometheus metrics (§11): sanitized labels only.
+	Metrics *telemetry.Metrics
 
 	keyMu      sync.Mutex
 	keyLoaded  bool
@@ -195,7 +202,7 @@ func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service
 	if cfg.LabProfile == "" {
 		cfg.LabProfile = "compose-demo@1"
 	}
-	s := &Service{Store: st, CAS: c, Engine: eng, Authz: auth.Authorizer{Store: st}, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }}
+	s := &Service{Store: st, CAS: c, Engine: eng, Authz: auth.Authorizer{Store: st}, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }, Metrics: telemetry.NewMetrics()}
 	s.Env = sources.Env{ImportRoot: cfg.ImportRoot, Protected: ProtectedDataPaths(cfg.DataDir), AllowHosts: cfg.AllowHosts, Now: func() time.Time { return s.Now() },
 		Secrets: sources.EnvSecrets{FileRoot: filepath.Join(cfg.DataDir, "secrets")}}
 	s.Jobs = NewJobs(s)
@@ -269,16 +276,13 @@ func (s *Service) audit(ctx context.Context, project, action, object string, det
 	_, _ = s.Store.AppendAudit(ctx, domain.AuditEvent{ProjectID: project, Actor: actor, Action: action, Object: object, Detail: raw, RequestID: RequestID(ctx), Time: s.Now()})
 }
 
-type reqIDKey struct{}
-
+// WithRequestID stores the request id (shared with the log handler, which adds it to every
+// record logged with the context).
 func WithRequestID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, reqIDKey{}, id)
+	return telemetry.WithRequestID(ctx, id)
 }
 
-func RequestID(ctx context.Context) string {
-	v, _ := ctx.Value(reqIDKey{}).(string)
-	return v
-}
+func RequestID(ctx context.Context) string { return telemetry.RequestID(ctx) }
 
 func hashJSON(v any) string {
 	b, _ := json.Marshal(v)
@@ -566,7 +570,11 @@ func (s *Service) putArtifact(ctx context.Context, project, kind, class string, 
 		return domain.Artifact{}, err
 	}
 	a := domain.Artifact{ID: domain.NewID("art"), ProjectID: project, Digest: d, Classification: class, Bytes: len(b), Kind: kind, CreatedAt: s.Now(), ExpiresAt: s.Now().Add(ttl)}
-	return a, s.Store.Create(ctx, storage.KArtifact, project, a.ID, a)
+	if err := s.Store.Create(ctx, storage.KArtifact, project, a.ID, a); err != nil {
+		return a, err
+	}
+	s.Metrics.Add(telemetry.MArtifactBytes, float64(len(b)), class)
+	return a, nil
 }
 
 func (s *Service) tempDir() (string, error) {

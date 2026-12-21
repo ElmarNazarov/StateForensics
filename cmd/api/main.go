@@ -16,10 +16,11 @@ import (
 	"github.com/stateforensics/stateforensics/internal/auth"
 	"github.com/stateforensics/stateforensics/internal/daemon"
 	sfrt "github.com/stateforensics/stateforensics/internal/runtime"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	slog.SetDefault(telemetry.NewJSONLogger(os.Stdout))
 	if err := run(); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
@@ -35,11 +36,19 @@ func run() error {
 	}
 	defer rt.Close()
 	svc := rt.Svc
+	flush, err := daemon.Observe(ctx, "api", svc, false)
+	if err != nil {
+		return err
+	}
+	defer flush()
 	if err := daemon.BootstrapAdmin(ctx, svc, sfrt.DefaultDataDir(), os.Getenv("SF_BOOTSTRAP_ADMIN")); err != nil {
 		return err
 	}
 	srv := api.New(svc)
 	srv.WebDir = os.Getenv("SF_WEB_DIR")
+	if srv.MetricsToken, err = telemetry.MetricsToken(); err != nil {
+		return err
+	}
 	if iss := os.Getenv("SF_OIDC_ISSUER"); iss != "" {
 		v, err := auth.NewOIDCVerifier(ctx, iss, os.Getenv("SF_OIDC_CLIENT_ID"), daemon.Env("SF_OIDC_SUBJECT_CLAIM", "sub"))
 		if err != nil {
