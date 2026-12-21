@@ -46,7 +46,34 @@ func Worker(ctx context.Context, svc *service.Service, owner string, concurrency
 		}
 	})
 	go every(ctx, time.Hour, func() { slog.Info("retention purge", "removed", svc.PurgeExpired(ctx)) })
+	if svc.Cfg.BackupDir != "" {
+		go every(ctx, backupInterval(svc), func() { scheduledBackup(ctx, svc, owner) })
+	}
 	svc.Jobs.Run(ctx, owner, concurrency)
+}
+
+func backupInterval(svc *service.Service) time.Duration {
+	if svc.Cfg.BackupInterval > 0 {
+		return svc.Cfg.BackupInterval
+	}
+	return service.DefaultBackupInterval
+}
+
+// scheduledBackup writes one scheduled backup. Several workers may share a backup directory:
+// a lease held for most of the interval lets one of them back up per interval.
+func scheduledBackup(ctx context.Context, svc *service.Service, owner string) {
+	iv := backupInterval(svc)
+	ok, err := svc.Store.AcquireLease(ctx, "ops:scheduled-backup", owner, iv-iv/10)
+	if err != nil || !ok {
+		return
+	}
+	start := time.Now()
+	info, err := svc.ScheduledBackup(ctx)
+	if err != nil {
+		slog.Error("scheduled backup failed", "err", err)
+		return
+	}
+	slog.Info("scheduled backup written", "path", info.Path, "bytes", info.Bytes, "objects", info.Objects, "copied", info.Copied, "rotated", info.Removed, "duration", time.Since(start))
 }
 
 // Connector submits an ingest job for every streaming source each interval (see pollStreaming).
