@@ -85,7 +85,7 @@ go-lint:
     docker run --rm -v '{{root}}:/src' -v sf-gomod:/go/pkg/mod -v sf-golangci:/root/.cache -e GOFLAGS=-buildvcs=false -w /src {{golangci_image}} golangci-lint run {{go_pkgs}}
 
 go-build:
-    {{go_run}} sh -c "mkdir -p bin && for c in cli api worker connector mcp labsvc; do CGO_ENABLED=0 go build -o bin/linux/$c ./cmd/$c || exit 1; done && GOOS=windows CGO_ENABLED=0 go build -o bin/windows/stateforensics.exe ./cmd/cli"
+    {{go_run}} sh -c 'mkdir -p bin/linux bin/windows && CGO_ENABLED=0 go build -buildvcs=false -o bin/linux/stateforensics ./cmd/cli && for c in api worker connector mcp labsvc; do CGO_ENABLED=0 go build -buildvcs=false -o bin/linux/stateforensics-$c ./cmd/$c || exit 1; done && GOOS=windows CGO_ENABLED=0 go build -buildvcs=false -o bin/windows/stateforensics.exe ./cmd/cli'
 
 # --- Python AI ----------------------------------------------------------------
 py-test:
