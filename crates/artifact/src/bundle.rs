@@ -315,7 +315,7 @@ mod tests {
             (0..za.len())
                 .map(|i| {
                     let mut f = za.by_index(i).unwrap();
-                    let name = f.name().to_string();
+                    let name = f.name().unwrap().to_string();
                     let mut s = String::new();
                     f.read_to_string(&mut s).unwrap();
                     (name, s)
