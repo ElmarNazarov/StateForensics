@@ -256,6 +256,7 @@ func (s *Server) routes(r chi.Router) {
 		r.Post("/sources/{source}/snapshot", s.snapshot)
 		r.Post("/sources/{source}/stream/{action}", s.stream)
 		r.Get("/sources/{source}/checkpoints", s.checkpoints)
+		r.Post("/sources/{source}/checkpoints/reset", s.resetCheckpoint)
 		r.Get("/sources/{source}/gaps", s.gaps)
 		r.Get("/sources/{source}/quarantine", s.quarantine)
 		r.Get("/sources/{source}/quarantine/{record}/raw", s.quarantineRaw)
@@ -268,6 +269,8 @@ func (s *Server) routes(r chi.Router) {
 		r.Get("/sources/{source}/batches", s.batches)
 		r.Get("/gaps", s.gaps)
 		r.Post("/gaps/{gap}/resolve", s.resolveGap)
+		r.Post("/gaps/{gap}/attest", s.attestGap)
+		r.Post("/gaps/{gap}/attest/approve", s.approveGapAttestation)
 
 		r.Post("/rulesets", s.createRuleSet)
 		r.Get("/rulesets", s.listRuleSets)

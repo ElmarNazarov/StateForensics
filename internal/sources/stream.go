@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/stateforensics/stateforensics/internal/domain"
 )
@@ -27,6 +30,12 @@ type streamConnector struct {
 	brokers  []string
 	fixture  []stream
 	client   *kgo.Client
+	// Read state, captured by the first ReadPage of a read (connector instance): the read
+	// start time and, per partition, the earliest retained offset and the end offset (last
+	// stable offset for Kafka). The read is caught up when every cursor reaches its end.
+	started   bool
+	readStart time.Time
+	low, high map[string]int64
 }
 
 type stream struct {
@@ -136,10 +145,99 @@ func (c *streamConnector) Discover(ctx context.Context) (Discovery, error) {
 	return d, nil
 }
 
-func (c *streamConnector) kafka(ctx context.Context, cursor map[string]string, limit int) ([]stream, error) {
+// kafkaOffsets returns the earliest retained and the end offset (read committed: the last
+// stable offset) of every partition of the approved topics, from a client that consumes
+// nothing (metadata and ListOffsets requests only).
+func (c *streamConnector) kafkaOffsets(ctx context.Context) (low, high map[string]int64, err error) {
+	admin, err := kgo.NewClient(kgo.SeedBrokers(c.brokers...), kgo.Dialer(egressDialer(c.env.AllowHosts)))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer admin.Close()
+	meta := kmsg.NewPtrMetadataRequest()
+	for _, t := range c.spec.Scope.Topics {
+		mt := kmsg.NewMetadataRequestTopic()
+		mt.Topic = kmsg.StringPtr(t)
+		meta.Topics = append(meta.Topics, mt)
+	}
+	mresp, err := meta.RequestWith(ctx, admin)
+	if err != nil {
+		return nil, nil, fmt.Errorf("kafka metadata: %w", err)
+	}
+	parts := map[string][]int32{}
+	for _, t := range mresp.Topics {
+		name := ""
+		if t.Topic != nil {
+			name = *t.Topic
+		}
+		if err := kerr.ErrorForCode(t.ErrorCode); err != nil {
+			return nil, nil, fmt.Errorf("kafka topic %s: %w", name, err)
+		}
+		for _, p := range t.Partitions {
+			parts[name] = append(parts[name], p.Partition)
+		}
+	}
+	list := func(ts int64) (map[string]int64, error) {
+		req := kmsg.NewPtrListOffsetsRequest()
+		req.ReplicaID = -1
+		req.IsolationLevel = 1
+		for topic, ps := range parts {
+			rt := kmsg.NewListOffsetsRequestTopic()
+			rt.Topic = topic
+			for _, p := range ps {
+				rp := kmsg.NewListOffsetsRequestTopicPartition()
+				rp.Partition, rp.Timestamp, rp.CurrentLeaderEpoch = p, ts, -1
+				rt.Partitions = append(rt.Partitions, rp)
+			}
+			req.Topics = append(req.Topics, rt)
+		}
+		resp, err := req.RequestWith(ctx, admin)
+		if err != nil {
+			return nil, fmt.Errorf("kafka list offsets: %w", err)
+		}
+		out := map[string]int64{}
+		for _, t := range resp.Topics {
+			for _, p := range t.Partitions {
+				if err := kerr.ErrorForCode(p.ErrorCode); err != nil {
+					return nil, fmt.Errorf("kafka %s/%d offsets: %w", t.Topic, p.Partition, err)
+				}
+				out[partKey(t.Topic, p.Partition)] = p.Offset
+			}
+		}
+		return out, nil
+	}
+	if low, err = list(-2); err != nil {
+		return nil, nil, err
+	}
+	if high, err = list(-1); err != nil {
+		return nil, nil, err
+	}
+	return low, high, nil
+}
+
+// kafka polls the next records of every partition that is not caught up, consuming each
+// partition from its exact cursor (no consumer group, no rescan from the start) with
+// read-committed isolation, so records of aborted transactions are never ingested.
+func (c *streamConnector) kafka(ctx context.Context, pos map[string]int64, limit int) ([]stream, error) {
 	if c.client == nil {
-		cl, err := kgo.NewClient(kgo.SeedBrokers(c.brokers...), kgo.ConsumeTopics(c.spec.Scope.Topics...),
-			kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.DisableAutoCommit(),
+		assign := map[string]map[int32]kgo.Offset{}
+		for pk, hi := range c.high {
+			i := strings.LastIndex(pk, ":")
+			t := pk[:i]
+			p, _ := strconv.Atoi(pk[i+1:])
+			if pos[pk] >= hi {
+				continue
+			}
+			if assign[t] == nil {
+				assign[t] = map[int32]kgo.Offset{}
+			}
+			assign[t][int32(p)] = kgo.NewOffset().At(pos[pk])
+		}
+		if len(assign) == 0 {
+			return nil, nil
+		}
+		cl, err := kgo.NewClient(kgo.SeedBrokers(c.brokers...), kgo.ConsumePartitions(assign),
+			kgo.FetchIsolationLevel(kgo.ReadCommitted()), kgo.DisableAutoCommit(),
 			kgo.Dialer(egressDialer(c.env.AllowHosts)))
 		if err != nil {
 			return nil, err
@@ -162,49 +260,120 @@ func (c *streamConnector) kafka(ctx context.Context, cursor map[string]string, l
 		n := 0
 		fs.EachRecord(func(r *kgo.Record) {
 			n++
-			if cur, ok := cursor[partKey(r.Topic, r.Partition)]; ok {
-				if next, _ := strconv.ParseInt(cur, 10, 64); r.Offset < next {
-					return
-				}
+			if r.Offset < pos[partKey(r.Topic, r.Partition)] {
+				return
 			}
 			out = append(out, stream{topic: r.Topic, partition: r.Partition, offset: r.Offset, key: r.Key, value: r.Value})
 		})
-		if n == 0 {
+		if n == 0 || c.caughtUp(pos, out) {
 			break
 		}
 	}
 	return out, nil
 }
 
+// caughtUp reports whether, after msgs, every partition reached its end offset.
+func (c *streamConnector) caughtUp(pos map[string]int64, msgs []stream) bool {
+	next := maps.Clone(pos)
+	for _, m := range msgs {
+		next[partKey(m.topic, m.partition)] = m.offset + 1
+	}
+	for pk, hi := range c.high {
+		if next[pk] < hi {
+			return false
+		}
+	}
+	return true
+}
+
+// begin captures the read state on the first page of a read.
+func (c *streamConnector) begin(ctx context.Context) error {
+	c.started, c.readStart = true, c.env.Now()
+	if c.brokers != nil {
+		low, high, err := c.kafkaOffsets(ctx)
+		if err != nil {
+			code := InfraCode(err)
+			if code == "" {
+				code = "network"
+			}
+			return &ReadError{Code: code, Msg: err.Error()}
+		}
+		c.low, c.high = low, high
+		return nil
+	}
+	c.low, c.high = map[string]int64{}, map[string]int64{}
+	for _, m := range c.fixture {
+		pk := partKey(m.topic, m.partition)
+		if lo, ok := c.low[pk]; !ok || m.offset < lo {
+			c.low[pk] = m.offset
+		}
+		c.high[pk] = max(c.high[pk], m.offset+1)
+	}
+	return nil
+}
+
 // ReadPage returns the next records after each partition cursor. Offsets that jump forward
-// (retention/compaction) are reported as gaps, never filled.
+// (retention/compaction), and offsets deleted before they were read, are reported as gaps,
+// never filled. The read is complete ("offset-watermark", watermark = read start) only when
+// every partition caught up with the end offset it had when the read started; until then the
+// page is partial and carries no watermark.
 func (c *streamConnector) ReadPage(ctx context.Context, cursor map[string]string, limit int) (Page, error) {
 	if limit <= 0 {
 		limit = 1000
 	}
+	firstPage := !c.started
+	if firstPage {
+		if err := c.begin(ctx); err != nil {
+			return Page{}, err
+		}
+	}
+	now := c.env.Now()
+	pg := Page{Next: map[string]string{}, Boundary: map[string]string{}, Completeness: "partial", Method: "partition-offsets", PartitionWatermarks: map[string]string{}}
+	for k, v := range cursor {
+		pg.Next[k] = v
+	}
+	pos := map[string]int64{}
+	for pk, lo := range c.low {
+		cur, ok := cursor[pk]
+		ok = ok && cur != "" // a checkpoint reset to the start
+		n, _ := strconv.ParseInt(cur, 10, 64)
+		switch {
+		case !ok && lo > 0:
+			pg.Gaps = append(pg.Gaps, domain.Gap{Source: c.spec.SourceID, Partition: pk, From: "0", To: strconv.FormatInt(lo, 10), Reason: "offsets deleted before the first read (retention)", DetectedAt: now})
+			n = lo
+		case ok && n < lo:
+			pg.Gaps = append(pg.Gaps, domain.Gap{Source: c.spec.SourceID, Partition: pk, From: cur, To: strconv.FormatInt(lo, 10), Reason: "offsets deleted by retention before they were read", DetectedAt: now})
+			n = lo
+		case !ok:
+			n = lo
+		}
+		pos[pk] = n
+		if n != 0 || ok {
+			pg.Next[pk] = strconv.FormatInt(n, 10)
+		}
+	}
+	// A read that starts every partition at offset 0 (first read, or after a checkpoint
+	// reset to the start) reads the whole stream: a full read if it also ends without gaps.
+	pg.Fresh = firstPage
+	for _, n := range pos {
+		pg.Fresh = pg.Fresh && n == 0
+	}
 	var msgs []stream
 	if c.brokers != nil {
 		var err error
-		if msgs, err = c.kafka(ctx, cursor, limit); err != nil {
+		if msgs, err = c.kafka(ctx, pos, limit); err != nil {
 			return Page{}, err
 		}
 	} else {
 		for _, m := range c.fixture {
-			if cur, ok := cursor[partKey(m.topic, m.partition)]; ok {
-				if next, _ := strconv.ParseInt(cur, 10, 64); m.offset < next {
-					continue
-				}
+			if m.offset < pos[partKey(m.topic, m.partition)] {
+				continue
 			}
 			if len(msgs) >= limit {
 				break
 			}
 			msgs = append(msgs, m)
 		}
-	}
-	now := c.env.Now()
-	pg := Page{Next: map[string]string{}, Boundary: map[string]string{}, Completeness: "offset-watermark", Method: "partition-offsets"}
-	for k, v := range cursor {
-		pg.Next[k] = v
 	}
 	for i, m := range msgs {
 		pk := partKey(m.topic, m.partition)
@@ -214,7 +383,6 @@ func (c *streamConnector) ReadPage(ctx context.Context, cursor map[string]string
 			}
 		}
 		pg.Next[pk] = strconv.FormatInt(m.offset+1, 10)
-		pg.Watermark = now.UTC().Format(time.RFC3339Nano)
 		off := strconv.FormatInt(m.offset, 10)
 		if len(bytes.TrimSpace(m.value)) == 0 || string(bytes.TrimSpace(m.value)) == "null" {
 			continue // Kafka tombstone: compaction marker, not a business event
@@ -229,7 +397,21 @@ func (c *streamConnector) ReadPage(ctx context.Context, cursor map[string]string
 		}
 		pg.Records = append(pg.Records, rec)
 	}
-	pg.Done = len(msgs) < limit
+	all := true
+	bound := c.readStart.UTC().Format(time.RFC3339Nano)
+	for pk, hi := range c.high {
+		n, _ := strconv.ParseInt(pg.Next[pk], 10, 64)
+		if n >= hi {
+			pg.PartitionWatermarks[pk] = bound
+		} else {
+			pg.PartitionWatermarks[pk], all = "", false
+		}
+	}
+	if all {
+		pg.Completeness, pg.Watermark = "offset-watermark", bound
+	}
+	// Stop when caught up, or when no further record arrived (the read stays partial).
+	pg.Done = all || len(msgs) == 0
 	return pg, nil
 }
 

@@ -59,7 +59,8 @@ func Connector(ctx context.Context, svc *service.Service, interval time.Duration
 // paging through the whole source list. It returns the ids of the sources it polled. A
 // source is polled in the STREAMING state, and a streaming adapter (CDC, Kafka, RabbitMQ) also
 // when its last run failed or found a gap: one transient error or quarantined record must not
-// end ingestion, and the next good read recovers the source.
+// end ingestion, and the next good read recovers the source. A source whose reads keep
+// failing is polled with exponential backoff (StreamBackoff) instead of every interval.
 func pollStreaming(ctx context.Context, svc *service.Service, interval time.Duration) []string {
 	var polled []string
 	bucket := time.Now().Unix() / int64(interval.Seconds())
@@ -79,6 +80,9 @@ func pollStreaming(ctx context.Context, svc *service.Service, interval time.Dura
 				if state != domain.SrcStreaming && !service.IsStreamingAdapter(src.Spec.Adapter) {
 					continue
 				}
+				if wait := StreamBackoff(interval, src.ConsecutiveFailures); src.LastFailedAt != nil && svc.Now().Before(src.LastFailedAt.Add(wait)) {
+					continue // backing off a source whose reads keep failing
+				}
 				polled = append(polled, src.ID)
 				actor := auth.With(ctx, &auth.Principal{Subject: orDefault(src.ApprovedBy, "svc:connector"), Kind: "service"})
 				key := fmt.Sprintf("stream-%s-%d", src.ID, bucket)
@@ -93,6 +97,25 @@ func pollStreaming(ctx context.Context, svc *service.Service, interval time.Dura
 		}
 	}
 	return polled
+}
+
+// maxStreamBackoff caps the delay between polls of a streaming source that keeps failing.
+const maxStreamBackoff = 30 * time.Minute
+
+// StreamBackoff is how long after its latest failed read a streaming source is polled
+// again: one poll interval after the first failure, then doubling with every further
+// consecutive failure, capped at maxStreamBackoff (or the interval, when that is longer).
+// A successful read resets the count, so a source that recovers is polled every interval.
+func StreamBackoff(interval time.Duration, failures int) time.Duration {
+	if failures <= 0 {
+		return 0
+	}
+	limit := max(maxStreamBackoff, interval)
+	d := interval
+	for i := 1; i < failures && d < limit; i++ {
+		d *= 2
+	}
+	return min(d, limit)
 }
 
 func orDefault(s, d string) string {

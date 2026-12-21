@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -18,16 +19,21 @@ import (
 	"github.com/stateforensics/stateforensics/internal/domain"
 )
 
-// httpConnector reads REST (JSON) and OData v3/v4 collections with scoped pagination,
-// bounded retries (GET only, idempotent), and explicit gaps for pages that cannot be read.
+// httpConnector reads REST (JSON) and OData v3/v4 collections with server-driven
+// pagination, bounded retries (GET only, idempotent; Retry-After honoured), delta links
+// (OData v4, and REST deltaLink/delta_link URLs) and explicit gaps for pages that cannot be read. It authenticates with a
+// bearer token, HTTP Basic or OAuth2 client credentials (spec.auth).
 type httpConnector struct {
-	spec     domain.SourceSpec
-	env      Env
-	token    string
-	tokenRef string
+	spec   domain.SourceSpec
+	env    Env
+	secret string // resolved secretRef: token, user:password or client_id:client_secret
+	token  string // bearer token in use (oauth2: fetched from the token URL)
 	// started is set after the first ReadPage: a new read (connector instance) re-reads
-	// collections that an earlier read finished instead of skipping them forever.
+	// collections that an earlier read finished (or follows their delta link) and restarts
+	// collections an earlier read could not finish, instead of skipping them forever.
 	started bool
+	// delta records, per entity set, whether this read follows a delta link.
+	delta map[string]bool
 }
 
 func newHTTPConnector(spec domain.SourceSpec, env Env) (*httpConnector, error) {
@@ -38,11 +44,107 @@ func newHTTPConnector(spec domain.SourceSpec, env Env) (*httpConnector, error) {
 	if !hostAllowed(u.Host, env.AllowHosts) {
 		return nil, fmt.Errorf("host %q is not in the approved egress allowlist", u.Host)
 	}
-	tok, err := env.Secrets.Resolve(spec.SecretRef)
+	secret, err := env.Secrets.Resolve(spec.SecretRef)
 	if err != nil {
 		return nil, err
 	}
-	return &httpConnector{spec: spec, env: env, token: tok, tokenRef: spec.SecretRef}, nil
+	c := &httpConnector{spec: spec, env: env, secret: secret, delta: map[string]bool{}}
+	switch c.authType() {
+	case "bearer":
+		c.token = secret
+	case "basic", "oauth2-client-credentials":
+		if !strings.Contains(secret, ":") {
+			return nil, fmt.Errorf("auth %s needs a secret of the form id:secret", c.authType())
+		}
+		if c.authType() == "oauth2-client-credentials" {
+			tu, err := url.Parse(spec.Auth.TokenURL)
+			if err != nil || !strings.EqualFold(tu.Scheme, u.Scheme) || tu.Host == "" {
+				return nil, errors.New("auth tokenUrl must be an absolute URL with the scheme of the approved location")
+			}
+			if !hostAllowed(tu.Host, env.AllowHosts) {
+				return nil, fmt.Errorf("token URL host %q is not in the approved egress allowlist", tu.Host)
+			}
+		}
+	default:
+		return nil, fmt.Errorf("unsupported auth type %q (bearer, basic, oauth2-client-credentials)", spec.Auth.Type)
+	}
+	return c, nil
+}
+
+func (c *httpConnector) authType() string {
+	if c.spec.Auth == nil || c.spec.Auth.Type == "" {
+		return "bearer"
+	}
+	return c.spec.Auth.Type
+}
+
+// redact removes every credential (secret, its parts, the current token) from a message.
+func (c *httpConnector) redact(msg string) string {
+	parts := []string{c.secret, c.token}
+	if id, sec, ok := strings.Cut(c.secret, ":"); ok {
+		parts = append(parts, id, sec)
+	}
+	for _, p := range parts {
+		if len(p) >= 4 {
+			msg = strings.ReplaceAll(msg, p, "[REDACTED]")
+		}
+	}
+	return msg
+}
+
+// fetchToken exchanges the client credentials for an access token (OAuth2 client
+// credentials grant, RFC 6749 §4.4). The token request is authentication, not a write to
+// the source; the token is kept in memory only and never logged.
+func (c *httpConnector) fetchToken(ctx context.Context) error {
+	id, sec, _ := strings.Cut(c.secret, ":")
+	form := url.Values{"grant_type": {"client_credentials"}}
+	if len(c.spec.Auth.Scopes) > 0 {
+		form.Set("scope", strings.Join(c.spec.Auth.Scopes, " "))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.spec.Auth.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return errors.New("token request could not be built")
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	req.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(sec))
+	resp, err := c.env.HTTP.Do(req)
+	if err != nil {
+		return errors.New("token request failed: " + c.redact(err.Error()))
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("token request refused (status %d)", resp.StatusCode)
+	}
+	var tok struct {
+		AccessToken string `json:"access_token"`
+	}
+	if json.Unmarshal(b, &tok) != nil || tok.AccessToken == "" {
+		return errors.New("token response without access_token")
+	}
+	c.token = tok.AccessToken
+	return nil
+}
+
+func (c *httpConnector) authorize(ctx context.Context, req *http.Request) error {
+	switch c.authType() {
+	case "basic":
+		user, pass, _ := strings.Cut(c.secret, ":")
+		req.SetBasicAuth(user, pass)
+	case "oauth2-client-credentials":
+		if c.token == "" {
+			if err := c.fetchToken(ctx); err != nil {
+				return err
+			}
+		}
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	default:
+		if c.token != "" {
+			req.Header.Set("Authorization", "Bearer "+c.token)
+		}
+	}
+	return nil
 }
 
 func hostAllowed(host string, allow []string) bool {
@@ -50,53 +152,91 @@ func hostAllowed(host string, allow []string) bool {
 	return slices.ContainsFunc(allow, func(a string) bool { return strings.EqualFold(a, h) || a == "*" })
 }
 
+// collectionURL is the approved location with the entity set appended to its path; a query
+// the location carries (e.g. $filter) is kept.
 func (c *httpConnector) collectionURL(entitySet string) string {
-	base := strings.TrimRight(c.spec.Location, "/")
-	if entitySet != "" {
-		base += "/" + url.PathEscape(entitySet)
+	u, err := url.Parse(c.spec.Location)
+	if err != nil {
+		return c.spec.Location
 	}
-	return base
+	if entitySet != "" {
+		u.Path = strings.TrimRight(u.Path, "/") + "/" + entitySet
+		u.RawPath = ""
+	}
+	return u.String()
 }
 
-func (c *httpConnector) get(ctx context.Context, u string) ([]byte, int, error) {
+// retryAfter parses a Retry-After header (seconds or HTTP date), capped at 60 s.
+func retryAfter(h string, now time.Time) time.Duration {
+	if h == "" {
+		return 0
+	}
+	var d time.Duration
+	if n, err := strconv.Atoi(strings.TrimSpace(h)); err == nil {
+		d = time.Duration(n) * time.Second
+	} else if t, err := http.ParseTime(h); err == nil {
+		d = t.Sub(now)
+	}
+	return min(max(d, 0), time.Minute)
+}
+
+// get issues a GET with bounded retries. pageSize > 0 asks an OData service for server-driven
+// pages of that size (Prefer: odata.maxpagesize); $top is never sent, it caps the total.
+func (c *httpConnector) get(ctx context.Context, u string, pageSize int) ([]byte, int, error) {
 	pu, err := url.Parse(u)
 	if err != nil || !hostAllowed(pu.Host, c.env.AllowHosts) {
 		return nil, 0, fmt.Errorf("next link host not allowed")
 	}
 	// A next link keeps the scheme of the approved location: https never drops to http, so
-	// the bearer token is never sent in clear.
+	// credentials are never sent in clear.
 	if base, err := url.Parse(c.spec.Location); err != nil || !strings.EqualFold(pu.Scheme, base.Scheme) {
 		return nil, 0, fmt.Errorf("next link scheme %q differs from the approved location", pu.Scheme)
 	}
 	var lastErr error
 	var status int
+	var wait time.Duration
+	refreshed := false
 	for attempt := 0; attempt < 4; attempt++ {
 		if attempt > 0 {
 			backoff := time.Duration(1<<attempt)*100*time.Millisecond + time.Duration(rand.IntN(100))*time.Millisecond
+			if wait > 0 {
+				backoff = wait
+			}
 			select {
 			case <-ctx.Done():
 				return nil, 0, ctx.Err()
 			case <-time.After(backoff):
 			}
 		}
+		wait = 0
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		req.Header.Set("Accept", "application/json")
 		if c.spec.Adapter != "rest-v1" {
 			req.Header.Set("OData-MaxVersion", "4.0")
+			if pageSize > 0 {
+				req.Header.Set("Prefer", "odata.maxpagesize="+strconv.Itoa(pageSize))
+			}
 		}
-		if c.token != "" {
-			req.Header.Set("Authorization", "Bearer "+c.token)
+		if err := c.authorize(ctx, req); err != nil {
+			return nil, 0, err
 		}
 		resp, err := c.env.HTTP.Do(req)
 		if err != nil {
-			lastErr = errors.New("request failed: " + strings.ReplaceAll(err.Error(), c.token, "[REDACTED]"))
+			lastErr = errors.New("request failed: " + c.redact(err.Error()))
 			continue
 		}
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxBytes(c.spec)))
 		resp.Body.Close()
 		status = resp.StatusCode
+		if resp.StatusCode == 401 && c.authType() == "oauth2-client-credentials" && !refreshed {
+			// Expired or revoked token: fetch a new one once.
+			refreshed, c.token = true, ""
+			attempt--
+			continue
+		}
 		if resp.StatusCode == 429 || resp.StatusCode >= 500 {
 			lastErr = fmt.Errorf("status %d", resp.StatusCode)
+			wait = retryAfter(resp.Header.Get("Retry-After"), time.Now())
 			continue
 		}
 		if resp.StatusCode != 200 {
@@ -109,6 +249,7 @@ func (c *httpConnector) get(ctx context.Context, u string) ([]byte, int, error) 
 
 type collectionPage struct {
 	items     []map[string]any
+	removed   []bool // per item: a deleted-entity entry of a delta response
 	next      string
 	delta     string
 	totalHint int
@@ -155,16 +296,32 @@ func (c *httpConnector) parse(b []byte) (collectionPage, error) {
 		if s, ok := doc["delta_token"].(string); ok {
 			p.delta = s
 		}
+		// A delta link (a URL, not a bare token) is followed by the next read.
+		for _, k := range []string{"deltaLink", "delta_link", "@odata.deltaLink"} {
+			if s, ok := doc[k].(string); ok && s != "" {
+				p.delta = s
+			}
+		}
 	}
 	for _, it := range arr {
 		if m, ok := it.(map[string]any); ok {
 			delete(m, "__metadata")
+			_, r1 := m["@removed"]       // OData 4.01 JSON
+			_, r2 := m["@odata.removed"] // OData 4.0 JSON
+			ctxURL, _ := m["@odata.context"].(string)
+			deletedEntity := strings.HasSuffix(ctxURL, "$deletedEntity") // OData 4.0 JSON: {id, reason} only
+			removed := r1 || r2 || deletedEntity
 			for k := range m {
-				if strings.HasPrefix(k, "@odata.") {
+				if strings.HasPrefix(k, "@odata.") || (removed && strings.HasPrefix(k, "@")) {
 					delete(m, k)
 				}
 			}
+			if deletedEntity {
+				delete(m, "id")
+				delete(m, "reason")
+			}
 			p.items = append(p.items, m)
+			p.removed = append(p.removed, removed)
 		}
 	}
 	return p, nil
@@ -175,6 +332,12 @@ func (c *httpConnector) sets() []string {
 		return c.spec.Scope.EntitySets
 	}
 	return []string{""}
+}
+
+// isLink reports whether a REST delta value is a link (absolute, or relative to the root or
+// the current URL's query) rather than an opaque token, which cannot be followed safely.
+func isLink(s string) bool {
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "?")
 }
 
 func resolveNext(base, next string) string {
@@ -195,7 +358,7 @@ func resolveNext(base, next string) string {
 func (c *httpConnector) Discover(ctx context.Context) (Discovery, error) {
 	d := Discovery{Capabilities: SupportedAdapters[c.spec.Adapter], EntityTypes: EntityTypes(c.spec), Partitions: c.sets()}
 	set := c.sets()[0]
-	b, _, err := c.get(ctx, c.collectionURL(set))
+	b, _, err := c.get(ctx, c.collectionURL(set), 0)
 	if err != nil {
 		return d, err
 	}
@@ -222,24 +385,47 @@ func (c *httpConnector) Discover(ctx context.Context) (Discovery, error) {
 	return d, nil
 }
 
-// ReadPage reads one page per entity set. Cursor values are the next URL (or "done:<delta>").
-// A page that cannot be read after retries yields an explicit gap and stops that partition.
+// ReadPage reads one page per entity set. Cursor values are the next URL, "done:<delta
+// link>" for a finished collection, or "gap:<url>" for a page that could not be read. A new
+// read follows a collection's OData v4 delta link (falling back to a full re-read when the
+// link has expired) and restarts a collection whose earlier read ended in a gap.
+// Completeness is "declared-complete" only with an approved owner declaration
+// (spec.completeness); a paginated API without one is heuristic (§8.1).
 func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, limit int) (Page, error) {
-	pg := Page{Next: map[string]string{}, Completeness: "declared-complete", Method: "api-pagination", Boundary: map[string]string{}}
+	declared := "heuristic"
+	if c.spec.Completeness == "declared-complete" {
+		declared = "declared-complete"
+	}
+	pg := Page{Next: map[string]string{}, Completeness: declared, Method: "api-pagination", Boundary: map[string]string{}}
 	pg.Done = true
 	now := c.env.Now()
 	first := !c.started
 	c.started = true
 	pg.Fresh = first
+	pageSize := 0
+	if limit > 0 && c.spec.Adapter != "rest-v1" {
+		pageSize = limit
+	}
+	// A read whose every collection failed at its first request read nothing: that is a
+	// failed read (infrastructure or configuration), not a gap in the data.
+	attempted, failed, failCode, failMsg := 0, 0, "", ""
 	for _, set := range c.sets() {
 		part := "set:" + set
 		cur := cursor[part]
-		if first && strings.HasPrefix(cur, "done:") {
-			cur = "" // a finished collection is re-read from the start by a new read
+		if first {
+			c.delta[set] = false
+			switch {
+			case strings.HasPrefix(cur, "gap:"):
+				cur = "" // the collection an earlier read could not finish is read again in full
+			case strings.HasPrefix(cur, "done:"):
+				d := strings.TrimPrefix(cur, "done:")
+				cur = ""
+				if d != "" && (c.spec.Adapter == "odata-v4" || (c.spec.Adapter == "rest-v1" && isLink(d))) {
+					cur, c.delta[set] = resolveNext(c.collectionURL(set), d), true
+				}
+			}
 		}
-		if cur != "" {
-			pg.Fresh = false
-		}
+		fromStart := cur == ""
 		if strings.HasPrefix(cur, "done:") || strings.HasPrefix(cur, "gap:") {
 			pg.Next[part] = cur
 			if strings.HasPrefix(cur, "gap:") {
@@ -250,13 +436,26 @@ func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, 
 		u := cur
 		if u == "" {
 			u = c.collectionURL(set)
-			if limit > 0 && c.spec.Adapter != "rest-v1" {
-				u += "?$top=" + strconv.Itoa(limit)
-			}
 		}
-		b, status, err := c.get(ctx, u)
+		if first {
+			attempted++
+		}
+		b, status, err := c.get(ctx, u, pageSize)
+		if err != nil && first && c.delta[set] && status >= 400 && status < 500 && status != 401 && status != 403 && status != 429 {
+			// Expired or unknown delta link: read the whole collection again.
+			c.delta[set] = false
+			u, fromStart = c.collectionURL(set), true
+			b, status, err = c.get(ctx, u, pageSize)
+		}
+		// Fresh: every collection of this read starts at its beginning (not resumed, no delta).
+		pg.Fresh = pg.Fresh && fromStart
 		if err != nil {
-			pg.Gaps = append(pg.Gaps, domain.Gap{Source: c.spec.SourceID, Partition: part, From: u, To: "", Reason: fmt.Sprintf("page unreadable after retries (status %d): %v", status, err), DetectedAt: now})
+			reason := fmt.Sprintf("page unreadable after retries (status %d): %v", status, c.redact(err.Error()))
+			if first {
+				failed++
+				failCode, failMsg = httpStatusCode(status, err), reason
+			}
+			pg.Gaps = append(pg.Gaps, domain.Gap{Source: c.spec.SourceID, Partition: part, From: u, To: "", Reason: reason, DetectedAt: now})
 			pg.Next[part] = "gap:" + u
 			pg.Completeness = "partial"
 			continue
@@ -268,14 +467,32 @@ func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, 
 			pg.Completeness = "partial"
 			continue
 		}
+		keys := c.spec.Keys[entityTypeOf(c.spec)]
 		for i, it := range p.items {
 			f := map[string]*string{}
 			flatten("", it, f)
+			body, _ := json.Marshal(f)
+			if p.removed[i] {
+				// A deleted entity of a delta response is a deletion of the record with its
+				// key; without the key properties (only @id) it cannot be mapped to a record.
+				missing := len(keys) == 0
+				for _, k := range keys {
+					if f[k] == nil {
+						missing = true
+					}
+				}
+				if missing {
+					pg.Rejects = append(pg.Rejects, Reject{Index: i, Reason: "removed entity without its key properties (only @id): the deletion cannot be mapped to a record", RawDigest: digest(body), Partition: part})
+					continue
+				}
+			}
 			rec := buildRecordFor(c.spec, set, part, "", f, now)
+			if p.removed[i] {
+				rec.Op = sp("DELETE")
+			}
 			if rec.EventID == nil {
 				// Position plus content: an unchanged item re-read later is a duplicate, a
 				// changed one is a new observation (not a conflicting redelivery).
-				body, _ := json.Marshal(f)
 				rec.EventID = sp(fmt.Sprintf("%s:%s:%d:%s", part, digest([]byte(u))[7:19], i, digest(body)[7:19]))
 			}
 			pg.Records = append(pg.Records, rec)
@@ -289,6 +506,12 @@ func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, 
 				pg.Boundary["delta:"+set] = p.delta
 			}
 		}
+	}
+	if attempted > 0 && failed == attempted {
+		return Page{}, &ReadError{Code: failCode, Msg: "source unreadable: " + failMsg}
+	}
+	if len(c.delta) > 0 && !slices.Contains(slices.Collect(maps.Values(c.delta)), false) {
+		pg.Method = "api-delta"
 	}
 	return pg, nil
 }

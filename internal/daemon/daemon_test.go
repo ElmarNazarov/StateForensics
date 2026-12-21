@@ -94,3 +94,50 @@ func TestConnectorKeepsPollingFailedStreamingSources(t *testing.T) {
 		t.Fatalf("polled %v, want exactly the failed kafka and gap debezium sources", got)
 	}
 }
+
+// A streaming source whose reads keep failing is polled with exponential backoff, capped,
+// and polled every interval again once a read succeeds (the failure count is reset).
+func TestStreamBackoff(t *testing.T) {
+	cases := []struct {
+		interval time.Duration
+		failures int
+		want     time.Duration
+	}{
+		{time.Minute, 0, 0}, {time.Minute, 1, time.Minute}, {time.Minute, 2, 2 * time.Minute}, {time.Minute, 3, 4 * time.Minute},
+		{time.Minute, 10, maxStreamBackoff}, {time.Minute, 1000, maxStreamBackoff}, {time.Hour, 5, time.Hour},
+	}
+	for _, c := range cases {
+		if got := StreamBackoff(c.interval, c.failures); got != c.want {
+			t.Errorf("StreamBackoff(%s, %d) = %s, want %s", c.interval, c.failures, got, c.want)
+		}
+	}
+}
+
+func TestConnectorBacksOffFailingStreamingSources(t *testing.T) {
+	svc := newSvc(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	svc.Now = func() time.Time { return now }
+	ago := func(d time.Duration) *time.Time { t := now.Add(-d); return &t }
+	srcs := []domain.Source{
+		// Third failure in a row one minute ago: the next poll waits 4 minutes.
+		{ID: "src_backing_off", ProjectID: "p", State: domain.SrcStreaming, Approved: true, Spec: domain.SourceSpec{Adapter: "kafka-v1"}, ConsecutiveFailures: 3, LastFailedAt: ago(time.Minute)},
+		// Same failures, but the backoff has elapsed.
+		{ID: "src_backoff_elapsed", ProjectID: "p", State: domain.SrcFailed, Approved: true, Spec: domain.SourceSpec{Adapter: "kafka-v1"}, ConsecutiveFailures: 3, LastFailedAt: ago(5 * time.Minute)},
+		// One failure: polled at the normal interval.
+		{ID: "src_one_failure", ProjectID: "p", State: domain.SrcStreaming, Approved: true, Spec: domain.SourceSpec{Adapter: "kafka-v1"}, ConsecutiveFailures: 1, LastFailedAt: ago(time.Minute)},
+		{ID: "src_healthy", ProjectID: "p", State: domain.SrcStreaming, Approved: true, Spec: domain.SourceSpec{Adapter: "kafka-v1"}},
+	}
+	for _, src := range srcs {
+		if err := svc.Store.Put(ctx, storage.KSource, src.ProjectID, src.ID, src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[string]bool{}
+	for _, id := range pollStreaming(ctx, svc, time.Minute) {
+		got[id] = true
+	}
+	if got["src_backing_off"] || !got["src_backoff_elapsed"] || !got["src_one_failure"] || !got["src_healthy"] || len(got) != 3 {
+		t.Fatalf("polled %v, want all but the source still backing off", got)
+	}
+}

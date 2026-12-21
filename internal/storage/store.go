@@ -53,7 +53,9 @@ const (
 	KWebhookNonce   = "webhook_nonce"
 	// KSnapshotMembers holds, per snapshot source, the entity keys of its latest complete snapshot.
 	KSnapshotMembers = "snapshot_members"
-	KBootstrap       = "bootstrap" // one-time installation markers (global project)
+	// KCompletenessState is the per-source completeness history (domain.CompletenessState).
+	KCompletenessState = "completeness_state"
+	KBootstrap         = "bootstrap" // one-time installation markers (global project)
 	// KSchemaVersion holds the approved schema versions of a source (id "<source id>|<version>").
 	KSchemaVersion = "schema_version"
 	// KSourceRevision holds proposed and approved source spec revisions.

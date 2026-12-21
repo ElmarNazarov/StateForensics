@@ -428,6 +428,29 @@ fn case_inputs_let_reconcile_reproduce_the_pipeline_category() {
     assert!(out["ok"].get("case_inputs").is_none(), "{out}");
 }
 
+/// Knowledge time (ADR-0004): an event without an event time is known from when it was
+/// observed (read). Observed after the cutoff (beyond the clock uncertainty), it is not part
+/// of the state at the cutoff, so the record's state there is unknown, never "present".
+#[test]
+fn event_without_event_time_is_known_from_its_observed_time() {
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete", "clock_uncertainty_ms": 1000}});
+    let strip = |observed: &str| {
+        let mut evs = s1_events(observed);
+        for e in evs.iter_mut().filter(|e| e["source"] == "warehouse") {
+            e["event_time"] = Value::Null;
+            e["observed_time"] = json!(observed);
+        }
+        evs
+    };
+    let (out, c) = call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": strip("2026-12-20T09:00:00Z"), "cutoff": "2026-12-20T00:10:00Z", "completeness": complete}));
+    assert_eq!(c, 0, "{out}");
+    assert_eq!(out["ok"]["event_count"], 1, "{out}");
+    assert_eq!(out["ok"]["reconcile"]["findings"][0]["category"], "SOURCE_GAP");
+    // Observed before the cutoff (or within the clock uncertainty after it): projected.
+    let (out, _) = call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": strip("2026-12-20T00:10:00.500Z"), "cutoff": "2026-12-20T00:10:00Z", "completeness": complete}));
+    assert_eq!(out["ok"]["event_count"], 2, "{out}");
+}
+
 fn validate_full(req: Value) -> (Vec<String>, Vec<String>) {
     let mut r = req;
     r["op"] = json!("validate_rules");

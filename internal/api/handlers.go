@@ -247,6 +247,33 @@ func (s *Server) resolveGap(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, 200, v, err)
 }
 
+func (s *Server) attestGap(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.GapAttestRequest](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.AttestGap(r.Context(), pp(r, "project"), pp(r, "gap"), in)
+	s.respond(w, r, 200, v, err)
+}
+
+func (s *Server) approveGapAttestation(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[noteReq](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.ApproveGapAttestation(r.Context(), pp(r, "project"), pp(r, "gap"), in.Note)
+	s.respond(w, r, 200, v, err)
+}
+
+func (s *Server) resetCheckpoint(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.CheckpointResetRequest](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.ResetCheckpoint(r.Context(), pp(r, "project"), pp(r, "source"), in)
+	s.respond(w, r, 200, v, err)
+}
+
 func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
 	if err != nil {

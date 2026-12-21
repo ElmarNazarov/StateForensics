@@ -8,7 +8,7 @@ Every source is described by a **SourceSpec v1** document
 | `csv-v1`, `json-v1`, `jsonl-v1` | batch | numbers kept as text, duplicate headers rejected, malformed rows quarantined; CSV may declare `format.encoding` |
 | `xlsx-v1` | batch | every sheet in `scope.tables` is read, formulas quarantined, macro-enabled workbooks refused, zip-bomb limits |
 | `postgres-snapshot-v1`, `mysql-snapshot-v1` | snapshot | `READ ONLY` consistent-snapshot transaction, approved tables only, read-only role required, no free-form SQL; every pull is a new snapshot (see below) |
-| `rest-v1`, `odata-v3`, `odata-v4` | pull | GET only, pagination, retry; every pull re-reads each finished collection in full. A v4 `@odata.deltaLink` (or REST `delta_token`) is recorded in the batch boundary but is **not** followed |
+| `rest-v1`, `odata-v3`, `odata-v4` | pull | GET only, pagination, retry; the next pull follows a collection's OData v4 `@odata.deltaLink` or REST `deltaLink`/`delta_link` URL, and otherwise re-reads each finished collection in full. An opaque REST `delta_token` is recorded in the batch boundary but is not followed |
 | `debezium-postgres-v1`, `debezium-mysql-v1` | CDC | offsets and transaction metadata kept, snapshot→stream boundary explicit |
 | `kafka-v1` | stream | reads without a consumer group, so it never commits business offsets |
 | `rabbitmq-mirror-v1` | stream | only a mirror queue, never the business queue |
@@ -235,21 +235,86 @@ through roles) is refused; so is a login whose privileges cannot be read.
 ## Completeness decides what can be confirmed
 
 A record that is missing from a source counts as missing only if that source is complete
-for the evaluation. For a file, completeness is what the spec declares. For SQL, it is the
-snapshot boundary. For a stream, it is the watermark of contiguous offsets. Otherwise the
-finding is `SOURCE_GAP` or `PENDING_WINDOW`. In addition:
+for the evaluation. Completeness is recorded per read, so a reconciliation can be evaluated
+as of a knowledge time (see [rules](rules.md#cutoffs) and
+[ADR-0004](../adr/0004-knowledge-time-cutoffs.md)).
 
-- an offset gap (for example 1, 2, 4) and a page that cannot be read are recorded as gaps;
-- a quarantined record opens a gap for its source until someone with `source.approve`
-  resolves it, because the source has a record the ledger does not;
+| Source | Complete when | Bound (`as_of` or watermark) |
+|---|---|---|
+| file | the spec declares `declared-complete` or `snapshot-boundary` and the file was read from its start | start of the read |
+| SQL | every read (`READ ONLY` snapshot) | start of the read |
+| REST/OData | only with `completeness: declared-complete` in the approved spec; otherwise `heuristic` | start of the read |
+| Kafka / Debezium | every partition caught up with the end offset it had when a read started | start of the latest caught-up read, minimum over partitions |
+| Debezium snapshot in progress | never (`snapshot-in-progress`, treated as partial) | none |
+
+A complete source is complete **only as of its bound**. At a cutoff after the bound, a
+difference stays `PENDING_WINDOW` and an absence stays `SOURCE_GAP` until a later read
+covers the cutoff. The bound is lowered by the clock uncertainty and by
+`time.allowedLateSeconds`. In addition:
+
+- offset discontinuities (for example 1, 2, 4), offsets lost to retention before they were
+  read, and pages that cannot be read are recorded as gaps;
+- a quarantined record opens a gap for its source and entity type. A rule that does not read
+  that entity type of the source is not affected. A record whose type is unknown blocks the
+  whole source;
 - a run stopped by `max_pages` before the connector reported the end is `partial`;
-- a failed or interrupted read sets completeness to `unknown`;
-- the watermark is the one the connector reports (the read time when it reports none).
+- a read that failed for a data reason (missing file, bad page) records `unknown`. A read
+  that could not happen at all records `infra_error` with a sanitized cause (`network`,
+  `timeout`, `auth`, `tls`), and results that depend only on such sources are `INFRA_ERROR`.
+  Both count as not complete. The cause is also shown as `last_error_code` on the source;
+- gaps and quarantined records are stored before the checkpoints move. If they cannot be
+  stored, the read fails and the next read finds them again.
 
 A complete snapshot that was read in full by one run (a file read from its start, a SQL
 snapshot) also records which keys the source contained. Keys missing from it are absent for
 that source from that snapshot's ingest time on. At an earlier cutoff such a row was
-deleted at an unknown time, and results that depend on it are `SOURCE_GAP`.
+deleted at an unknown time, and results that depend on it are `SOURCE_GAP`. Only the latest
+snapshot's membership is kept: with a `known_at` before that snapshot, missing keys are
+unknown.
+
+### Closing a gap
+
+A gap is closed only by a **later full read** of the source. The start of that read is the
+gap's boundary: cutoffs from the boundary on are covered again, and earlier cutoffs keep the
+gap. A full read is one of these:
+
+- a file or SQL snapshot read from its start;
+- a REST/OData read of every collection without a failed page or a quarantined record;
+- a stream read from offset 0 of every partition (for example after a
+  [checkpoint reset](#checkpoint-reset) to `start`) that caught up without gaps;
+- for a Debezium source, a complete re-snapshot taken entirely after the gap.
+
+Closing is automatic at the end of the ingest that performs the full read.
+`POST /gaps/{gap}/resolve` only looks for such a read. Without one
+it returns `CONFLICT`: a note never closes a gap. Plain Kafka and RabbitMQ streams cannot
+re-read history lost to retention, so such a gap on them stays open.
+
+A loss that cannot be re-read can be **bounded** by a four-eyes accepted-loss attestation
+(API only; there is no CLI command):
+
+```sh
+# needs source.approve; evidence and the loss interval are required
+curl -X POST .../gaps/$GAP/attest -d '{"evidence":"broker log: offsets 3-4 were test traffic","loss_from":"2026-12-19T10:00:00Z","loss_to":"2026-12-19T10:10:00Z"}'
+# a different subject with source.approve
+curl -X POST .../gaps/$GAP/attest/approve -d '{"note":"checked"}'
+```
+
+An approved attestation does not close the gap. Cutoffs inside `[loss_from, loss_to]`
+stay incomplete, so no absence there is ever confirmed. Cutoffs outside the interval are no
+longer affected. Both steps are audited (`gap.attest.request`, `gap.attest.approve`).
+
+### Checkpoint reset
+
+`stateforensics source checkpoint reset SOURCE --partition P --to start|cursor [--cursor C]`
+(API `POST /sources/{source}/checkpoints/reset`) moves one checkpoint. It needs both
+`source.approve` and `ops.write`, is audited (`source.checkpoint.reset`), and does nothing
+when the checkpoint is already there. It is refused while a snapshot is being taken.
+
+- `--to start` re-reads the partition from the beginning: for a stream that re-reads
+  retained offsets (a changed record at an old offset becomes a ledger conflict); for an
+  OData collection it re-reads the collection.
+- `--to cursor` moving back re-reads data and opens no gap. Moving forward past unread data
+  opens a `checkpoint_skip` gap.
 
 A complete snapshot shows its source as of the time it was taken (the start of the run that
 read it), not as of a later cutoff. At a cutoff after that time the source is comparable only
@@ -283,35 +348,80 @@ count. Read large tables less often, or lower `sanitized_days`. The checkpoint k
 is `snapshot`. Between reads, a SQL source counts as complete up to the time of its last
 successful read (see above); a failed read makes it `unknown`.
 
-## OData (including 1C) limitations
+## REST and OData (including 1C)
 
-- Only `GET` is ever issued. Entity sets must be listed in `scope.entitySets`.
-- `$skiptoken` and `__next` pagination are followed. A page that fails after retries is
-  recorded as a gap and the collection is marked as a gap in its checkpoint. Later pulls
-  skip that collection and report `partial`, and the API has no checkpoint reset, so such a
-  collection is not read again in this build.
-- Delta links are not followed: each pull re-reads finished collections in full. Without
-  `eventId.field`, generated event ids include a content digest, so an unchanged item
-  re-read later is a duplicate and a changed one is a new observation.
+- Only `GET` is ever issued (plus the OAuth2 token request below). Entity sets must be
+  listed in `scope.entitySets`. A query in `location` (for example a published filter) is
+  kept on every collection request.
+- `$top` is never sent, because in OData it caps the total. The connector asks for
+  server-driven pages with `Prefer: odata.maxpagesize` and follows `$skiptoken`,
+  `@odata.nextLink` and `__next` links only. `429` and `503` responses are retried, and
+  `Retry-After` is honoured (capped at 60 seconds).
+- A page that still fails is recorded as an `unreadable_page` gap. The next pull reads that
+  collection again from its start, and a read without failures closes the gap.
+- OData v4 delta links (`@odata.deltaLink`) are followed by the next pull. Removed entries
+  (`@removed`, `@odata.removed`, `$deletedEntity`) that carry the key properties become
+  deletions, and removed entries with only an `@id` are quarantined. A delta link the server
+  rejects with a `4xx` (other than `401`/`403`/`429`) falls back to a full read. A `rest-v1`
+  response that carries a `deltaLink` or `delta_link` URL (absolute, root-relative or a
+  `?query`) is followed the same way; an opaque `delta_token` is not, and such sources
+  re-read collections in full. Without `eventId.field`, generated event ids include
+  a content digest, so an unchanged item re-read later is a duplicate and a changed one is a
+  new observation.
+- Completeness is `heuristic` unless the approved spec declares
+  `completeness: declared-complete`: page-based reads can shift rows between pages.
+- If every first request of a pull fails (connection refused, `401`/`403`, `5xx` after
+  retries, failed token request), the pull fails with an `infra_error` instead of recording
+  gaps.
 - For large 1C databases, pull a narrow entity set or a filtered published view.
 - Cyrillic field names are supported. Declare them in `fields` exactly as published.
 - See [examples/1c-odata-mock](../../examples/1c-odata-mock), which uses a project-scoped
   `env://SF_SECRET_<PROJECT>__ONEC_TOKEN`.
 
+### Authentication
+
+`secretRef` resolves the credential, and `auth.type` says how it is used:
+
+| `auth.type` | Secret value | Request |
+|---|---|---|
+| `bearer` (default) | token | `Authorization: Bearer <token>` |
+| `basic` | `user:password` (split at the first `:`) | HTTP Basic, as 1C publications use |
+| `oauth2-client-credentials` | `client_id:client_secret` | `POST auth.tokenUrl` with `grant_type=client_credentials` and `auth.scopes`. The access token is kept in memory only and fetched again once on `401` |
+
+```yaml
+auth: {type: oauth2-client-credentials, tokenUrl: "https://idp.example/token", scopes: [orders.read]}
+```
+
+The token URL must be on the egress allowlist and use the scheme of `location`. Credentials
+and tokens are redacted from errors and gaps.
+
 ## Streaming sources stay polled
+
+Kafka and Debezium reads take, at their start, each partition's earliest retained offset
+and its end offset (the last stable offset: transactions are read committed). Each partition
+is consumed from its checkpoint without a consumer group, and nothing is committed to the
+broker. A read stops when every partition reaches the end offset it had at the start. It also
+stops when a poll returns nothing, and then stays `partial`. The watermark is the start of
+the latest read that caught up, and the source watermark is the minimum over partitions.
+Offsets deleted by retention before they were read are a `retention` gap. A topic whose last
+records are transaction markers may stay `partial` until a newer record arrives.
 
 Sources with a streaming adapter (`debezium-*`, `kafka-v1`, `rabbitmq-mirror-v1`) and
 sources set to `STREAMING` stay `STREAMING` whatever one run finds. A failed run (including
 a cancelled job or a lost lease) records `last_error` and sets completeness to `unknown`; a
 quarantined record opens a gap. `stateforensics-connector` polls every approved streaming
 source every `SF_STREAM_INTERVAL_SECONDS` (default 30), including streaming sources in
-`FAILED` or `GAP_DETECTED`. The next good read clears the error. There is no backoff: a
-stream that keeps failing is re-polled every interval. A snapshot or file source whose
+`FAILED` or `GAP_DETECTED`. The next good read clears the error. A source records
+`consecutive_failures` and `last_failed_at`; while its reads keep failing, it is polled again
+only one interval after the first failure, then after twice as long with every further
+failure, up to 30 minutes (or the interval, if that is longer). A successful read resets
+the count. A snapshot or file source whose
 read fails is `FAILED` until it is read again.
 
 Every ingest batch, pull or webhook push, carries `revision`, from a monotonic per-source
 counter (`batch_revision` on the source). The source also records `history_purged_until` once
-retention has pruned its history.
+retention has pruned its history, and the same horizon per entity type
+(`history_purged_until_by_entity_type`).
 
 ## Webhooks
 
@@ -345,7 +455,8 @@ the same signed body; a delivery that was ingested is refused as a replay.
   sources, or that reads both as a literal id and as `<source>:<id>` naming different
   events, is flagged `ambiguous_causation_ref` and is not used as causation.
 - `allowedLateSeconds` plus the invariant's `lagSeconds` define the window. Inside the
-  window a difference is `PENDING_WINDOW`. A late event that arrives later revises the
+  window a difference is `PENDING_WINDOW`. `allowedLateSeconds` also lowers the source's
+  completeness bound, so a cutoff less than that far before the latest read stays pending. A late event that arrives later revises the
   finding to a new revision, and history is kept. See [examples/late-data](../../examples/late-data).
 - Cutoff semantics (which events count at a cutoff) are described in
   [rules](rules.md#cutoffs).
