@@ -197,7 +197,7 @@ func newRoot() *cobra.Command {
 			slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 		}
 	}
-	root.AddCommand(cmdInit(a), cmdDoctor(a), cmdProject(a), cmdToken(a), cmdSource(a), cmdSnapshot(a), cmdRules(a), cmdReconcile(a), cmdStatus(a), cmdFindings(a),
+	root.AddCommand(cmdInit(a), cmdDoctor(a), cmdProject(a), cmdToken(a), cmdSource(a), cmdSnapshot(a), cmdRules(a), cmdReconcile(a), cmdStatus(a), cmdFindings(a), cmdFinding(a), cmdCancel(a),
 		cmdExplain(a), cmdPlan(a), cmdApprove(a), cmdRehearse(a), cmdVerify(a), cmdManifest(a), cmdExperiment(a), cmdExport(a), cmdReplay(a), cmdSchedule(a), cmdCrosswalk(a), cmdBackup(a), cmdRestore(a), cmdAudit(a), cmdKeygen(a))
 	return root
 }
@@ -262,6 +262,7 @@ func cmdDoctor(a *app) *cobra.Command {
 }
 
 func cmdProject(a *app) *cobra.Command {
+	var projPaging paging
 	c := &cobra.Command{Use: "project", Short: "Manage projects and members"}
 	c.AddCommand(&cobra.Command{Use: "create NAME", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := a.conn(cmd.Context())
@@ -274,15 +275,13 @@ func cmdProject(a *app) *cobra.Command {
 		}
 		a.print(p, func(w io.Writer) { fmt.Fprintf(w, "%s\t%s\n", p["id"], p["name"]) })
 		return nil
-	}}, &cobra.Command{Use: "list", RunE: func(cmd *cobra.Command, _ []string) error {
+	}}, projPaging.bind(&cobra.Command{Use: "list", RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := a.conn(cmd.Context())
 		if err != nil {
 			return err
 		}
-		var pg struct {
-			Items []map[string]any `json:"items"`
-		}
-		if err := cl.Get(cmd.Context(), "/v1/projects", &pg); err != nil {
+		pg, err := projPaging.read(cmd.Context(), cl, "/v1/projects")
+		if err != nil {
 			return err
 		}
 		cur := a.loadCfg().Project
@@ -294,9 +293,10 @@ func cmdProject(a *app) *cobra.Command {
 				}
 				fmt.Fprintf(w, "%s %s\t%s\n", mark, p["id"], p["name"])
 			}
+			printNext(w, pg.Next)
 		})
 		return nil
-	}}, &cobra.Command{Use: "use PROJECT_ID", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	}}), &cobra.Command{Use: "use PROJECT_ID", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cfg := a.loadCfg()
 		cfg.Project = args[0]
 		return a.saveCfg(cfg)
@@ -456,21 +456,48 @@ func cmdToken(a *app) *cobra.Command {
 	return c
 }
 
+// paging holds the --limit/--cursor flags of a list command. Without either flag the command
+// follows every cursor and prints the whole list; with one it prints a single page and its
+// "next" cursor.
+type paging struct {
+	limit  int
+	cursor string
+}
+
+func (p *paging) bind(c *cobra.Command) *cobra.Command {
+	c.Flags().IntVar(&p.limit, "limit", 0, "page size (capped by the server); prints one page and its next cursor")
+	c.Flags().StringVar(&p.cursor, "cursor", "", "opaque cursor from a previous page (\"next\")")
+	return c
+}
+
+func (p *paging) read(ctx context.Context, cl *client.Client, path string) (client.Page[map[string]any], error) {
+	if p.limit > 0 || p.cursor != "" {
+		return client.GetPage[map[string]any](ctx, cl, path, p.limit, p.cursor)
+	}
+	items, err := client.ListAll[map[string]any](ctx, cl, path)
+	return client.Page[map[string]any]{Items: items}, err
+}
+
+func printNext(w io.Writer, next string) {
+	if next != "" {
+		fmt.Fprintf(w, "next\t%s\n", next)
+	}
+}
+
 // ---------------------------------------------------------------- sources
 
 func (a *app) sourceID(ctx context.Context, cl *client.Client, project, nameOrID string) (string, error) {
-	var pg struct {
-		Items []struct {
-			ID   string `json:"id"`
-			Spec struct {
-				SourceID string `json:"sourceId"`
-			} `json:"spec"`
-		} `json:"items"`
+	type src struct {
+		ID   string `json:"id"`
+		Spec struct {
+			SourceID string `json:"sourceId"`
+		} `json:"spec"`
 	}
-	if err := cl.Get(ctx, client.P(project, "sources"), &pg); err != nil {
+	all, err := client.ListAll[src](ctx, cl, client.P(project, "sources"))
+	if err != nil {
 		return "", err
 	}
-	for _, s := range pg.Items {
+	for _, s := range all {
 		if s.ID == nameOrID || s.Spec.SourceID == nameOrID {
 			return s.ID, nil
 		}
@@ -542,7 +569,8 @@ func cmdSource(a *app) *cobra.Command {
 		a.print(out, func(w io.Writer) { fmt.Fprintf(w, "approved\t%s by %v\n", id, out["approved_by"]) })
 		return nil
 	}}
-	list := &cobra.Command{Use: "list", RunE: func(cmd *cobra.Command, _ []string) error {
+	var srcPaging paging
+	list := srcPaging.bind(&cobra.Command{Use: "list", RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := a.conn(cmd.Context())
 		if err != nil {
 			return err
@@ -551,21 +579,20 @@ func cmdSource(a *app) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		var pg struct {
-			Items []map[string]any `json:"items"`
-		}
-		if err := cl.Get(cmd.Context(), client.P(p, "sources"), &pg); err != nil {
+		pg, err := srcPaging.read(cmd.Context(), cl, client.P(p, "sources"))
+		if err != nil {
 			return err
 		}
 		a.print(pg, func(w io.Writer) {
 			fmt.Fprintln(w, "ID\tSOURCE\tADAPTER\tSTATE\tAPPROVED\tCOMPLETENESS")
 			for _, s := range pg.Items {
-				sp := s["spec"].(map[string]any)
+				sp, _ := s["spec"].(map[string]any)
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%v\t%s\n", s["id"], sp["sourceId"], sp["adapter"], s["state"], s["approved"], s["completeness"])
 			}
+			printNext(w, pg.Next)
 		})
 		return nil
-	}}
+	}})
 	var partition, to, cursor string
 	checkpoint := &cobra.Command{Use: "checkpoint", Short: "Inspect or reset ingestion checkpoints"}
 	reset := &cobra.Command{Use: "reset SOURCE", Args: cobra.ExactArgs(1),
@@ -747,6 +774,7 @@ type summary struct {
 
 func cmdReconcile(a *app) *cobra.Command {
 	var spec, rulesetID, cutoff, knownAt, failOn, key string
+	var noWait bool
 	c := &cobra.Command{Use: "reconcile", Short: "Run reconciliation campaigns"}
 	run := &cobra.Command{Use: "run", RunE: func(cmd *cobra.Command, _ []string) error {
 		ctx := cmd.Context()
@@ -772,6 +800,10 @@ func cmdReconcile(a *app) *cobra.Command {
 		}
 		if err := cl.PostIdem(ctx, client.P(p, "reconciliations"), req, &job, key); err != nil {
 			return err
+		}
+		if noWait {
+			a.print(job, func(w io.Writer) { fmt.Fprintf(w, "job\t%s\nkind\t%s\nstate\t%s\n", job.ID, job.Kind, job.State) })
+			return nil
 		}
 		if job, err = cl.Wait(ctx, job.ID); err != nil {
 			return err
@@ -812,6 +844,7 @@ func cmdReconcile(a *app) *cobra.Command {
 	run.Flags().StringVar(&knownAt, "known-at", "", "knowledge time, RFC 3339 (default now): use only what was read by then, e.g. --known-at = --cutoff for a historical re-run")
 	run.Flags().StringVar(&failOn, "fail-on", "confirmed", "gate: confirmed|possible|none")
 	run.Flags().StringVar(&key, "idempotency-key", "", "idempotency key")
+	run.Flags().BoolVar(&noWait, "no-wait", false, "print the submitted job and return without waiting (no gate)")
 	c.AddCommand(run)
 	return c
 }
@@ -869,6 +902,7 @@ var statusAlias = map[string]string{"confirmed": "CONFIRMED_MISMATCH", "possible
 
 func cmdFindings(a *app) *cobra.Command {
 	var status string
+	var fPaging paging
 	c := &cobra.Command{Use: "findings [RECONCILIATION_ID]", Short: "List findings (non-matched results) of the project or one reconciliation", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 		cl, err := a.conn(ctx)
@@ -890,10 +924,8 @@ func cmdFindings(a *app) *cobra.Command {
 			}
 			path += "?category=" + cat
 		}
-		var pg struct {
-			Items []map[string]any `json:"items"`
-		}
-		if err := cl.Get(ctx, path, &pg); err != nil {
+		pg, err := fPaging.read(ctx, cl, path)
+		if err != nil {
 			return err
 		}
 		a.print(pg, func(w io.Writer) {
@@ -901,11 +933,55 @@ func cmdFindings(a *app) *cobra.Command {
 			for _, f := range pg.Items {
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%v\n", f["id"], f["category"], f["logical_id"], f["rule_id"], f["severity"], f["revision"])
 			}
+			printNext(w, pg.Next)
 		})
 		return nil
 	}}
 	c.Flags().StringVar(&status, "status", "", "confirmed|possible|pending|ambiguous|gap|expected|unknown|matched")
+	fPaging.bind(c)
 	return c
+}
+
+func cmdFinding(a *app) *cobra.Command {
+	return &cobra.Command{Use: "finding FINDING_ID", Args: cobra.ExactArgs(1), Short: "Show one finding: category, rule, values, evidence references and revision", RunE: func(cmd *cobra.Command, args []string) error {
+		ctx := cmd.Context()
+		cl, err := a.conn(ctx)
+		if err != nil {
+			return err
+		}
+		p, err := a.proj()
+		if err != nil {
+			return err
+		}
+		var f map[string]any
+		if err := cl.Get(ctx, client.P(p, "findings", url.PathEscape(args[0])), &f); err != nil {
+			return err
+		}
+		a.print(f, func(w io.Writer) {
+			for _, k := range []string{"id", "category", "status", "logical_id", "entity_type", "rule_id", "severity", "revision", "reconciliation_id", "superseded"} {
+				if v, ok := f[k]; ok {
+					fmt.Fprintf(w, "%s\t%v\n", k, v)
+				}
+			}
+		})
+		return nil
+	}}
+}
+
+func cmdCancel(a *app) *cobra.Command {
+	return &cobra.Command{Use: "cancel JOB_ID", Args: cobra.ExactArgs(1), Short: "Cancel a queued or running job (idempotent)", RunE: func(cmd *cobra.Command, args []string) error {
+		ctx := cmd.Context()
+		cl, err := a.conn(ctx)
+		if err != nil {
+			return err
+		}
+		var j client.Job
+		if err := cl.Post(ctx, "/v1/jobs/"+url.PathEscape(args[0])+"/cancel", nil, &j); err != nil {
+			return err
+		}
+		a.print(j, func(w io.Writer) { fmt.Fprintf(w, "job\t%s\nstate\t%s\n", j.ID, j.State) })
+		return nil
+	}}
 }
 
 // ---------------------------------------------------------------- investigate / recovery

@@ -605,8 +605,8 @@ func (s *Service) ListMembers(ctx context.Context, project string) ([]domain.Mem
 	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
 		return nil, err
 	}
-	var ms []domain.Membership
-	_, err := s.Store.List(ctx, storage.KMembership, project, storage.ListQuery{Limit: 1000}, &ms)
+	ms := []domain.Membership{}
+	err := listAll(ctx, s.Store, storage.KMembership, project, nil, &ms)
 	return ms, err
 }
 

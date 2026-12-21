@@ -36,6 +36,8 @@ type HTTPOptions struct {
 	// servers whose tokens the API accepts (SF_OIDC_ISSUER). StateForensics API tokens
 	// (sf_...) are accepted as well; they are issued by the API itself, not by these.
 	AuthorizationServers []string
+	// Server holds the MCP server options of every session (resources/list page size).
+	Server Options
 }
 
 // HTTPHandler serves MCP over Streamable HTTP (§17.2). Every request must carry a
@@ -69,7 +71,7 @@ func HTTPHandler(newClient func(token string) *client.Client, opts HTTPOptions) 
 		if tok == "" {
 			return nil
 		}
-		return New(newClient(tok))
+		return NewWithOptions(newClient(tok), opts.Server)
 	}, nil)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == ProtectedResourceMetadataPath || strings.HasPrefix(r.URL.Path, ProtectedResourceMetadataPath+"/") {

@@ -1,0 +1,10 @@
+{
+  "name": "stateforensics-parity-node",
+  "private": true,
+  "type": "module",
+  "description": "Cross-surface parity driver: TypeScript SDK and the official TypeScript MCP client",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3"
+  }
+}
