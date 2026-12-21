@@ -85,8 +85,8 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 		matching = doc.Matching
 	}
 	var out struct {
-		Views     []json.RawMessage `json:"views"`
-		Events    []json.RawMessage `json:"events"`
+		Views      []json.RawMessage          `json:"views"`
+		Events     []json.RawMessage          `json:"events"`
 		Parents    map[string]string          `json:"parents"`
 		CaseInputs map[string]json.RawMessage `json:"case_inputs"`
 		Reconcile  struct {
