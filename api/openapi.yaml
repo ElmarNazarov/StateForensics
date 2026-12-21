@@ -1770,6 +1770,66 @@ paths:
             "application/problem+json":
               schema:
                 $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/sources/{source}/checkpoints/reset":
+    post:
+      tags:
+        - "sources"
+      summary: "Reset a partition checkpoint to the start or a cursor (source.approve + ops.write; a forward skip opens a gap)"
+      operationId: "post_v1_projects_project_sources_source_checkpoints_reset"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "source"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/CheckpointReset"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Object"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
   "/v1/projects/{project}/sources/{source}/gaps":
     get:
       tags:
@@ -1985,8 +2045,128 @@ paths:
     post:
       tags:
         - "sources"
-      summary: "Resolve a gap with a note (after re-read)"
+      summary: "Close a gap by the later full read that covers it (CONFLICT without one)"
       operationId: "post_v1_projects_project_gaps_gap_resolve"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "gap"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/Note"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Object"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/gaps/{gap}/attest":
+    post:
+      tags:
+        - "sources"
+      summary: "Request a four-eyes accepted-loss attestation with evidence and loss interval"
+      operationId: "post_v1_projects_project_gaps_gap_attest"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "gap"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/GapAttest"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Object"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/gaps/{gap}/attest/approve":
+    post:
+      tags:
+        - "sources"
+      summary: "Approve an accepted-loss attestation (approver must differ from requester)"
+      operationId: "post_v1_projects_project_gaps_gap_attest_approve"
       parameters:
         - name: "project"
           in: "path"
@@ -4453,6 +4633,37 @@ components:
       properties:
         note:
           type: "string"
+    CheckpointReset:
+      type: "object"
+      required:
+        - "partition"
+        - "to"
+      properties:
+        partition:
+          type: "string"
+        to:
+          type: "string"
+          enum:
+            - "start"
+            - "cursor"
+        cursor:
+          type: "string"
+    GapAttest:
+      type: "object"
+      required:
+        - "evidence"
+        - "loss_from"
+      properties:
+        evidence:
+          type: "string"
+        note:
+          type: "string"
+        loss_from:
+          type: "string"
+          format: "date-time"
+        loss_to:
+          type: "string"
+          format: "date-time"
     RuleDoc:
       $ref: "../schemas/rule/rule-spec.v1.schema.json"
     RuleSet:
@@ -4489,6 +4700,9 @@ components:
         ruleset_id:
           type: "string"
         cutoff:
+          type: "string"
+          format: "date-time"
+        known_at:
           type: "string"
           format: "date-time"
         schedule_id:
