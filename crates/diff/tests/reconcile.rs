@@ -20,7 +20,7 @@ fn view(lid: &str, sources: Vec<(&str, SourceState)>) -> EntityView {
 }
 
 fn complete(srcs: &[&str]) -> BTreeMap<String, Completeness> {
-    srcs.iter().map(|s| (s.to_string(), Completeness { status: CompletenessStatus::Complete, watermark: None, clock_uncertainty_ms: 0, note: None })).collect()
+    srcs.iter().map(|s| (s.to_string(), Completeness { status: CompletenessStatus::Complete, watermark: None, clock_uncertainty_ms: 0, note: None, ..Default::default() })).collect()
 }
 
 /// S1: warehouse reserved must equal ERP approved quantity after 120 s when both feeds complete.
@@ -84,13 +84,15 @@ fn s1_matched_when_equal() {
 #[test]
 fn source_gap_never_confirms_missing() {
     let mut input = s1_input("2026-12-20T00:05:00Z", "8");
-    input.completeness.insert("warehouse".into(), Completeness { status: CompletenessStatus::Gap, watermark: None, clock_uncertainty_ms: 0, note: None });
+    input.completeness.insert("warehouse".into(), Completeness { status: CompletenessStatus::Gap, watermark: None, clock_uncertainty_ms: 0, note: None, ..Default::default() });
     assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::SourceGap);
     // Missing record + gap → SOURCE_GAP, not CONFIRMED.
     input.entities[0].sources.remove("warehouse");
     assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::SourceGap);
     // Heuristic watermark is not proof of absence either.
-    input.completeness.insert("warehouse".into(), Completeness { status: CompletenessStatus::Heuristic, watermark: Some("2026-12-20T01:00:00Z".into()), clock_uncertainty_ms: 0, note: None });
+    input
+        .completeness
+        .insert("warehouse".into(), Completeness { status: CompletenessStatus::Heuristic, watermark: Some("2026-12-20T01:00:00Z".into()), clock_uncertainty_ms: 0, note: None, ..Default::default() });
     assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::SourceGap);
 }
 
@@ -107,7 +109,10 @@ fn missing_record_in_complete_source_after_window_is_confirmed() {
 fn watermark_bounds_comparable_cutoff() {
     let mut input = s1_input("2026-12-20T00:05:00Z", "8");
     // Warehouse only reliably complete until 00:01:00 → still inside 120 s lag window.
-    input.completeness.insert("warehouse".into(), Completeness { status: CompletenessStatus::Watermark, watermark: Some("2026-12-20T00:01:00Z".into()), clock_uncertainty_ms: 1000, note: None });
+    input.completeness.insert(
+        "warehouse".into(),
+        Completeness { status: CompletenessStatus::Watermark, watermark: Some("2026-12-20T00:01:00Z".into()), clock_uncertainty_ms: 1000, note: None, ..Default::default() },
+    );
     let f = &reconcile(&input).unwrap().findings[0];
     assert_eq!(f.category, Category::PendingWindow);
     assert_eq!(f.comparable_cutoff.as_deref(), Some("2026-12-20T00:00:59.000Z"));
@@ -296,7 +301,7 @@ proptest::proptest! {
     fn no_confirmed_on_incomplete(reserved in 0u32..20, status_idx in 0usize..5) {
         let statuses = [CompletenessStatus::Partial, CompletenessStatus::Gap, CompletenessStatus::Unavailable, CompletenessStatus::Unknown, CompletenessStatus::Heuristic];
         let mut input = s1_input("2026-12-22T00:00:00Z", &reserved.to_string());
-        input.completeness.insert("warehouse".into(), Completeness { status: statuses[status_idx].clone(), watermark: None, clock_uncertainty_ms: 0, note: None });
+        input.completeness.insert("warehouse".into(), Completeness { status: statuses[status_idx].clone(), watermark: None, clock_uncertainty_ms: 0, note: None, ..Default::default() });
         for f in reconcile(&input).unwrap().findings {
             proptest::prop_assert_ne!(f.category, Category::ConfirmedMismatch);
         }
@@ -304,7 +309,7 @@ proptest::proptest! {
 }
 
 fn gap() -> Completeness {
-    Completeness { status: CompletenessStatus::Gap, watermark: None, clock_uncertainty_ms: 0, note: None }
+    Completeness { status: CompletenessStatus::Gap, watermark: None, clock_uncertainty_ms: 0, note: None, ..Default::default() }
 }
 
 fn ev(source: &str, id: &str) -> sf_diff::EvidenceRef {
@@ -536,7 +541,7 @@ fn expired_authority_source_does_not_gate_coverage() {
     legacy.valid_to = Some("2025-01-01".into());
     input.rules.authorities[0].valid_from = Some("2025-01-01".into());
     input.rules.authorities.insert(0, legacy);
-    input.completeness.insert("legacy".into(), Completeness { status: CompletenessStatus::Unavailable, watermark: None, clock_uncertainty_ms: 0, note: None });
+    input.completeness.insert("legacy".into(), Completeness { status: CompletenessStatus::Unavailable, watermark: None, clock_uncertainty_ms: 0, note: None, ..Default::default() });
     let f = &reconcile(&input).unwrap().findings[0];
     assert_eq!(f.category, Category::ConfirmedMismatch, "{}", f.reason);
     // The static view (no cutoff) does not require a bounded authority's source.
@@ -621,4 +626,75 @@ fn child_observed_only_after_cutoff_makes_aggregate_a_gap() {
         [("order_line:1|2".to_string(), sf_diff::reconcile::UnknownAtCutoff { entity_type: "order_line".into(), parent: Some("order:1".into()), sources: BTreeSet::from(["erp".to_string()]) })].into();
     let f = reconcile(&input).unwrap().findings.into_iter().find(|f| f.logical_id == "order:1").unwrap();
     assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
+}
+
+fn bounded(status: CompletenessStatus, as_of: Option<&str>, watermark: Option<&str>, late_ms: u64) -> Completeness {
+    Completeness { status, watermark: watermark.map(Into::into), as_of: as_of.map(Into::into), allowed_late_ms: late_ms, ..Default::default() }
+}
+
+/// A snapshot is complete only as of its boundary.
+/// The warehouse was read at 00:00:30; the ERP row changed at 00:00:00 and the cutoff (00:05)
+/// lies well after the window, but the warehouse state after 00:00:30 is unknown: a change in
+/// the window after the boundary keeps the finding pending, a missing row is never confirmed.
+#[test]
+fn stale_snapshot_never_confirms() {
+    let mut input = s1_input("2026-12-20T00:05:00Z", "8");
+    input.completeness.insert("warehouse".into(), bounded(CompletenessStatus::Complete, Some("2026-12-20T00:00:30Z"), None, 0));
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::PendingWindow, "{}", f.reason);
+    assert_eq!(f.comparable_cutoff.as_deref(), Some("2026-12-20T00:00:30.000Z"));
+    input.entities[0].sources.remove("warehouse");
+    assert_ne!(reconcile(&input).unwrap().findings[0].category, Category::ConfirmedMismatch);
+    // Read after cutoff + window: the snapshot covers the cutoff and the result is definitive.
+    input.completeness.insert("warehouse".into(), bounded(CompletenessStatus::Complete, Some("2026-12-20T00:06:00Z"), None, 0));
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::ConfirmedMismatch);
+}
+
+/// Allowed lateness alone (lagSeconds 0) lowers the comparable
+/// cutoff below the watermark, so an event inside the lateness keeps the finding pending.
+#[test]
+fn allowed_lateness_alone_keeps_finding_pending() {
+    let mut input = s1_input("2026-12-20T00:05:00Z", "8");
+    input.rules.invariants[0].lag_seconds = 0;
+    input.entities[0].sources.get_mut("warehouse").unwrap().last_change = Some("2026-12-20T00:04:00.000Z".into());
+    input.completeness.insert("warehouse".into(), bounded(CompletenessStatus::Watermark, None, Some("2026-12-20T00:05:00Z"), 0));
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::ConfirmedMismatch);
+    input.completeness.insert("warehouse".into(), bounded(CompletenessStatus::Watermark, None, Some("2026-12-20T00:05:00Z"), 120_000));
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::PendingWindow, "{}", f.reason);
+    assert_eq!(f.comparable_cutoff.as_deref(), Some("2026-12-20T00:03:00.000Z"));
+    // The same holds for a complete snapshot read exactly at the cutoff.
+    input.completeness.insert("warehouse".into(), bounded(CompletenessStatus::Complete, Some("2026-12-20T00:05:00Z"), None, 120_000));
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::PendingWindow);
+}
+
+/// A source whose last read failed for infrastructure
+/// reasons yields INFRA_ERROR, distinct from SOURCE_GAP, and never a confirmed result.
+#[test]
+fn infra_error_source_yields_infra_error_not_source_gap() {
+    let mut input = s1_input("2026-12-20T00:05:00Z", "8");
+    input.completeness.insert("warehouse".into(), Completeness { status: CompletenessStatus::InfraError, note: Some("network".into()), ..Default::default() });
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::InfraError, "{}", f.reason);
+    assert_eq!(f.status, "unknown");
+    input.entities[0].sources.remove("warehouse");
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::InfraError);
+    // A data gap in another source the rule reads stays SOURCE_GAP.
+    input.completeness.insert("erp".into(), gap());
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::SourceGap);
+}
+
+/// Quarantine gaps are scoped per (source, entity type): a gap on an entity type the rule does
+/// not read from that source leaves the rule decidable; one on the type it reads does not.
+#[test]
+fn entity_type_scoped_gap_affects_only_rules_reading_that_type() {
+    let mut input = s1_input("2026-12-20T00:05:00Z", "8");
+    input.rules.entity_types.insert("order_line".into(), json!({"key": ["order_no", "line"], "sources": {"erp": {"entityType": "order_line"}, "warehouse": {"entityType": "reservation"}}}));
+    let mut wh = Completeness { status: CompletenessStatus::Complete, ..Default::default() };
+    wh.by_entity_type.insert("shipment".into(), gap());
+    input.completeness.insert("warehouse".into(), wh.clone());
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::ConfirmedMismatch);
+    wh.by_entity_type.insert("reservation".into(), gap());
+    input.completeness.insert("warehouse".into(), wh);
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::SourceGap);
 }

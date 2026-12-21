@@ -40,7 +40,10 @@ fn views() -> Vec<EntityView> {
 }
 
 fn completeness() -> BTreeMap<String, Completeness> {
-    ["erp", "warehouse", "logistics"].iter().map(|s| (s.to_string(), Completeness { status: CompletenessStatus::Complete, watermark: None, clock_uncertainty_ms: 0, note: None })).collect()
+    ["erp", "warehouse", "logistics"]
+        .iter()
+        .map(|s| (s.to_string(), Completeness { status: CompletenessStatus::Complete, watermark: None, clock_uncertainty_ms: 0, note: None, ..Default::default() }))
+        .collect()
 }
 
 fn catalog() -> Catalog {
@@ -265,7 +268,7 @@ fn ambiguous_authority_needs_review() {
         // completeness; otherwise the baseline is a source gap, not a mismatch.
         completeness: {
             let mut c = completeness();
-            c.insert("planning".into(), Completeness { status: CompletenessStatus::Complete, watermark: None, clock_uncertainty_ms: 0, note: None });
+            c.insert("planning".into(), Completeness { status: CompletenessStatus::Complete, watermark: None, clock_uncertainty_ms: 0, note: None, ..Default::default() });
             c
         },
         before: with_planning(views()),
