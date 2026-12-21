@@ -206,6 +206,10 @@ func (s *Service) ApproveSource(ctx context.Context, project, id string) (domain
 	if err != nil {
 		return domain.Source{}, err
 	}
+	selfOK, _, err := s.selfApproval(ctx, project)
+	if err != nil {
+		return domain.Source{}, err
+	}
 	var src domain.Source
 	self := false
 	err = s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
@@ -214,7 +218,7 @@ func (s *Service) ApproveSource(ctx context.Context, project, id string) (domain
 		}
 		self = false
 		if src.CreatedBy != "" && src.CreatedBy == p.Subject {
-			if !s.Cfg.AllowSelfApproval {
+			if !selfOK {
 				return Denied("source approval must come from a member other than its registrant")
 			}
 			self = true
