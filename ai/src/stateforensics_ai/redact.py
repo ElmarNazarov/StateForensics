@@ -28,22 +28,65 @@ PATTERNS: dict[str, re.Pattern[str]] = {
     "iban": re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b"),
     "phone": re.compile(r"\+?\d[\d ()-]{8,}\d"),
     "ipv4": re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
-    "secret": re.compile(r"\b(?:sk|pk|sf|ghp|xox[bap]|AKIA)[-_A-Za-z0-9]{12,}\b|bearer\s+[A-Za-z0-9._-]{12,}", re.IGNORECASE),
+    "secret": re.compile(
+        r"\b(?:sk|pk|sf|ghp|xox[bap]|AKIA)[-_A-Za-z0-9]{12,}\b|bearer\s+[A-Za-z0-9._-]{12,}", re.IGNORECASE
+    ),
 }
 
 # Keys that are structural and safe to pass through unchanged (ids, kinds, times, codes).
 SAFE_KEYS = {
-    "id", "finding_id", "kind", "source", "time", "from", "to", "category", "rule_id", "rule_version",
-    "entity_type", "logical_id", "severity", "authority", "authority_version", "cutoff",
-    "comparable_cutoff", "truncated", "digest", "cycles", "event_type", "op", "status_class",
-    "evidence_class", "revision", "lag_seconds", "src", "dst", "edge_kind", "confidence", "method",
-    "refs", "evidence_refs", "supporting_refs", "conflict_flags", "uncertainty_ms",
+    "id",
+    "finding_id",
+    "kind",
+    "source",
+    "time",
+    "from",
+    "to",
+    "category",
+    "rule_id",
+    "rule_version",
+    "entity_type",
+    "logical_id",
+    "severity",
+    "authority",
+    "authority_version",
+    "cutoff",
+    "comparable_cutoff",
+    "truncated",
+    "digest",
+    "cycles",
+    "event_type",
+    "op",
+    "status_class",
+    "evidence_class",
+    "revision",
+    "lag_seconds",
+    "src",
+    "dst",
+    "edge_kind",
+    "confidence",
+    "method",
+    "refs",
+    "evidence_refs",
+    "supporting_refs",
+    "conflict_flags",
+    "uncertainty_ms",
 }
 # On structural values only identity-revealing patterns are masked, so timestamps,
 # offsets and digests stay intact and remain citable.
 STRUCTURAL_PATTERNS = ("email", "secret")
 # Identifier keys: every PII pattern applies, replaced by a reversible salted token.
-ID_KEYS = {"id", "finding_id", "logical_id", "src", "dst", "refs", "evidence_refs", "supporting_refs", "conflicting_refs"}
+ID_KEYS = {
+    "id",
+    "finding_id",
+    "logical_id",
+    "src",
+    "dst",
+    "refs",
+    "evidence_refs",
+    "supporting_refs",
+    "conflicting_refs",
+}
 # Token digest alphabet: letters only, so a token never matches a digit-based pattern again.
 _LETTERS = str.maketrans("0123456789abcdef", "ghijklmnopabcdef")
 # Keys whose values are business data and must be replaced with typed placeholders.
@@ -77,7 +120,11 @@ class _Ids:
     def mask(self, s: str, counts: Counter[str]) -> str:
         out = s
         for name, pat in PATTERNS.items():
-            out, n = pat.subn(lambda m, name=name: self.token(name, m.group(0)), out)
+
+            def repl(m: re.Match[str], name: str = name) -> str:
+                return self.token(name, m.group(0))
+
+            out, n = pat.subn(repl, out)
             if n:
                 counts[name] += n
         if out != s:
@@ -123,8 +170,9 @@ def _walk(v: Any, counts: Counter[str], ids: _Ids, key: str | None = None) -> An
     return v
 
 
-def redact_case(finding: dict[str, Any], graph: dict[str, Any], salt: bytes | None = None
-                ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int], dict[str, str]]:
+def redact_case(
+    finding: dict[str, Any], graph: dict[str, Any], salt: bytes | None = None
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, int], dict[str, str]]:
     """Return (finding, graph, counts, reverse) safe to send to an external provider.
 
     reverse maps every tokenized identifier back to the original; it never leaves the
@@ -141,7 +189,9 @@ def redact_case(finding: dict[str, Any], graph: dict[str, Any], salt: bytes | No
     return f, g, dict(counts), dict(ids.reverse)
 
 
-def redact_request(finding: dict[str, Any], graph: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
+def redact_request(
+    finding: dict[str, Any], graph: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
     """Return (finding, graph, counts) safe to send to an external provider."""
     f, g, counts, _ = redact_case(finding, graph)
     return f, g, counts
