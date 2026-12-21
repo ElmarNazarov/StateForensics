@@ -503,6 +503,10 @@ type Job struct {
 	CreatedAt       time.Time       `json:"created_at"`
 	UpdatedAt       time.Time       `json:"updated_at"`
 	Events          []JobEvent      `json:"events,omitempty"`
+	// Traceparent (W3C) and RequestID of the submitting request: the worker continues that
+	// trace, so CLI, API, worker, engine and lab spans and logs correlate (SF-FR-34).
+	Traceparent string `json:"traceparent,omitempty"`
+	RequestID   string `json:"request_id,omitempty"`
 }
 
 type JobEvent struct {

@@ -234,7 +234,7 @@ func cmdInit(a *app) *cobra.Command {
 }
 
 func cmdDoctor(a *app) *cobra.Command {
-	return &cobra.Command{Use: "doctor", Short: "Check engine, storage, CAS, lab and runtime", RunE: func(cmd *cobra.Command, _ []string) error {
+	return &cobra.Command{Use: "doctor", Short: "Check versions, runtime, memory/disk, store, CAS, lab, capabilities and permissions", RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := a.conn(cmd.Context())
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "engine binary:", sfrt.EngineBin())
@@ -244,16 +244,14 @@ func cmdDoctor(a *app) *cobra.Command {
 		if err := cl.Get(cmd.Context(), "/v1/ops/doctor", &checks); err != nil {
 			return err
 		}
-		ok := true
 		a.print(checks, func(w io.Writer) {
 			for _, c := range checks {
-				fmt.Fprintf(w, "%s\t%s\t%s\n", map[bool]string{true: "ok", false: "FAIL"}[c.OK], c.Name, c.Detail)
+				fmt.Fprintf(w, "%s\t%s\t%s\n", doctorLevel(c), c.Name, c.Detail)
 			}
 		})
-		for _, c := range checks {
-			ok = ok && (c.OK || c.Name == "lab")
-		}
-		if !ok {
+		// Warnings (for example no lab configured) keep exit 0; any failed check is an
+		// infrastructure error (exit 5).
+		if !doctorHealthy(checks) {
 			return &exitError{code: 5}
 		}
 		return nil

@@ -17,11 +17,14 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/stateforensics/stateforensics/internal/cas"
 	"github.com/stateforensics/stateforensics/internal/engine"
 	"github.com/stateforensics/stateforensics/internal/lab"
 	"github.com/stateforensics/stateforensics/internal/service"
 	"github.com/stateforensics/stateforensics/internal/storage"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 type Options struct {
@@ -235,10 +238,12 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 		if runner.HTTP == nil {
 			runner.HTTP = defaultHTTP()
 		}
-		svc.Lab = runner
+		// Lab calls carry the job's traceparent; rehearsal time and actions are measured.
+		runner.HTTP.Transport = telemetry.Transport(runner.HTTP.Transport)
+		svc.Lab = service.InstrumentLab(runner, svc.Metrics)
 	}
 	if cmd := os.Getenv("SF_AI_CMD"); cmd != "" {
-		svc.AI = &CommandAI{Command: strings.Fields(cmd), Timeout: 60 * time.Second}
+		svc.AI = &CommandAI{Command: strings.Fields(cmd), Timeout: 60 * time.Second, Metrics: svc.Metrics}
 	}
 	rt.Svc = svc
 	return rt, nil
@@ -254,6 +259,8 @@ type CommandAI struct {
 	Timeout time.Duration
 	// Operator overrides SF_AI_PROVIDER as the operator-configured external provider.
 	Operator string
+	// Metrics counts calls, time and the tokens the helper reports (nil: not counted).
+	Metrics *telemetry.Metrics
 }
 
 func (c *CommandAI) Name() string { return strings.Join(c.Command, " ") }
@@ -284,13 +291,24 @@ var aiProviderEnv = map[string][]string{
 	"anthropic": {"SF_AI_MODEL", "SF_AI_BASE_URL", "ANTHROPIC_API_KEY"},
 }
 
-func (c *CommandAI) Propose(ctx context.Context, req service.AIRequest) ([]json.RawMessage, error) {
+func (c *CommandAI) Propose(ctx context.Context, req service.AIRequest) (hyps []json.RawMessage, err error) {
 	if len(c.Command) == 0 {
 		return nil, errors.New("no AI command")
 	}
 	if !c.Supports(req.Provider) {
 		return nil, fmt.Errorf("AI provider %q is not configured on this deployment", req.Provider)
 	}
+	ctx, span := telemetry.Start(ctx, "ai propose", telemetry.SpanAttributes(attribute.String("sf.ai.provider", req.Provider)))
+	defer span.End()
+	start := time.Now()
+	defer func() {
+		outcome := "ok"
+		if err != nil {
+			outcome = "error"
+		}
+		c.Metrics.Inc(telemetry.MModelCalls, req.Provider, outcome)
+		c.Metrics.Observe(telemetry.MModelSeconds, time.Since(start).Seconds(), req.Provider)
+	}()
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 	in, _ := json.Marshal(req)
@@ -298,7 +316,7 @@ func (c *CommandAI) Propose(ctx context.Context, req service.AIRequest) ([]json.
 	cmd.Stdin = bytes.NewReader(in)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	cmd.Env = []string{"SF_AI_PROVIDER=" + req.Provider}
+	cmd.Env = append([]string{"SF_AI_PROVIDER=" + req.Provider}, telemetry.SubprocessEnv(ctx)...)
 	for _, k := range append(slices.Clone(aiBaseEnv), aiProviderEnv[req.Provider]...) {
 		if v, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+v)
@@ -316,9 +334,18 @@ func (c *CommandAI) Propose(ctx context.Context, req service.AIRequest) ([]json.
 	}
 	var resp struct {
 		Hypotheses []json.RawMessage `json:"hypotheses"`
+		// Usage is the token count the provider reported, when the helper passes it on.
+		Usage *struct {
+			InputTokens  int `json:"input_tokens"`
+			OutputTokens int `json:"output_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
 		return nil, fmt.Errorf("AI output is not typed JSON: %w", err)
+	}
+	if u := resp.Usage; u != nil {
+		c.Metrics.Add(telemetry.MModelTokens, float64(max(u.InputTokens, 0)), req.Provider, "input")
+		c.Metrics.Add(telemetry.MModelTokens, float64(max(u.OutputTokens, 0)), req.Provider, "output")
 	}
 	return resp.Hypotheses, nil
 }

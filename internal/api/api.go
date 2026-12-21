@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,10 +21,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/stateforensics/stateforensics/internal/auth"
 	"github.com/stateforensics/stateforensics/internal/service"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 type Server struct {
@@ -33,31 +37,33 @@ type Server struct {
 	WebDir string
 	// MaxBody caps JSON request bodies (server-enforced hard limit).
 	MaxBody int64
+	// MetricsToken, when set, is required as a bearer token on /metrics (SF_METRICS_TOKEN).
+	MetricsToken string
 
-	reqs    *prometheus.CounterVec
-	latency *prometheus.HistogramVec
-	reg     *prometheus.Registry
+	reg *prometheus.Registry
 }
 
 func New(svc *service.Service) *Server {
 	s := &Server{Svc: svc, Log: slog.Default(), MaxBody: 32 << 20, reg: prometheus.NewRegistry()}
-	s.reqs = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "sf_http_requests_total", Help: "HTTP requests by route and status class."}, []string{"route", "method", "class"})
-	s.latency = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "sf_http_request_seconds", Help: "HTTP latency by route.", Buckets: prometheus.DefBuckets}, []string{"route"})
-	s.reg.MustRegister(s.reqs, s.latency, collectors.NewGoCollector())
+	s.reg.MustRegister(collectors.NewGoCollector())
 	return s
 }
 
-// Registry exposes the metrics registry so workers can add their own collectors.
+// Registry exposes the metrics registry so workers can add their own collectors. /metrics
+// serves it together with the service's catalogued metrics (svc.Metrics).
 func (s *Server) Registry() *prometheus.Registry { return s.reg }
 
 type problem struct {
-	Type      string            `json:"type"`
-	Title     string            `json:"title"`
-	Status    int               `json:"status"`
-	Code      string            `json:"code"`
-	Detail    string            `json:"detail"`
-	RequestID string            `json:"request_id"`
-	Fields    map[string]string `json:"fields,omitempty"`
+	Type      string `json:"type"`
+	Title     string `json:"title"`
+	Status    int    `json:"status"`
+	Code      string `json:"code"`
+	Detail    string `json:"detail"`
+	RequestID string `json:"request_id"`
+	// CorrelationRef is the trace id of the request (W3C trace context): the same id is on
+	// the server's logs and spans and on the jobs the request submitted (SF-FR-34, §17.1).
+	CorrelationRef string            `json:"correlation_ref"`
+	Fields         map[string]string `json:"fields,omitempty"`
 }
 
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
@@ -71,13 +77,27 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	detail := e.Message
 	if st >= 500 {
-		s.Log.Error("request failed", "request_id", service.RequestID(r.Context()), "code", e.Code, "err", e.Message)
+		s.Log.ErrorContext(r.Context(), "request failed", "request_id", service.RequestID(r.Context()), "code", e.Code, "err", e.Message)
 		detail = "internal error; see server logs with the request id"
+	}
+	if e.Code == service.CodeResourceLimit {
+		s.Svc.Metrics.Inc(telemetry.MLoadShed, routePattern(r), strconv.Itoa(st))
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(st)
 	_ = json.NewEncoder(w).Encode(problem{Type: "https://stateforensics.dev/problems/" + strings.ToLower(e.Code), Title: http.StatusText(st), Status: st, Code: e.Code,
-		Detail: detail, RequestID: service.RequestID(r.Context()), Fields: e.Fields})
+		Detail: detail, RequestID: service.RequestID(r.Context()), CorrelationRef: telemetry.TraceID(r.Context()), Fields: e.Fields})
+}
+
+// requestIDPattern bounds caller-supplied X-Request-ID values.
+var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+
+// routePattern is the router pattern of the request, never its raw path (which holds ids).
+func routePattern(r *http.Request) string {
+	if rc := chi.RouteContext(r.Context()); rc != nil && rc.RoutePattern() != "" {
+		return rc.RoutePattern()
+	}
+	return "unmatched"
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -122,8 +142,10 @@ func (w *statusWriter) Flush() {
 
 func (s *Server) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A caller-supplied request id is kept only when it is a short opaque token: it is
+		// echoed into logs, spans and job records, so free text (an e-mail, a key) is replaced.
 		rid := r.Header.Get("X-Request-ID")
-		if rid == "" || len(rid) > 64 {
+		if !requestIDPattern.MatchString(rid) {
 			rid = newReqID()
 		}
 		w.Header().Set("X-Request-ID", rid)
@@ -131,17 +153,25 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
-		ctx := service.WithRequestID(r.Context(), rid)
+		// Continue the caller's W3C trace (CLI, SDK, web) or start one; the trace id is the
+		// correlation ref of problem+json, logs and the jobs this request submits.
+		ctx, span := telemetry.Start(telemetry.ExtractHTTP(r.Context(), r.Header), "HTTP "+r.Method, trace.WithSpanKind(trace.SpanKindServer))
+		defer span.End()
+		ctx = telemetry.EnsureTrace(service.WithRequestID(ctx, rid))
+		w.Header().Set("X-Correlation-Ref", telemetry.TraceID(ctx))
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: 200}
 		next.ServeHTTP(sw, r.WithContext(ctx))
-		route := "unmatched"
-		if rc := chi.RouteContext(ctx); rc != nil && rc.RoutePattern() != "" {
-			route = rc.RoutePattern()
+		route := routePattern(r.WithContext(ctx))
+		span.SetName(r.Method + " " + route)
+		span.SetAttributes(attribute.String("http.route", route), attribute.String("http.request.method", r.Method), attribute.Int("http.response.status_code", sw.status),
+			attribute.String("sf.request_id", rid))
+		if sw.status >= 500 {
+			span.SetStatus(codes.Error, http.StatusText(sw.status))
 		}
-		s.reqs.WithLabelValues(route, r.Method, strconv.Itoa(sw.status/100)+"xx").Inc()
-		s.latency.WithLabelValues(route).Observe(time.Since(start).Seconds())
-		s.Log.Info("http", "request_id", rid, "method", r.Method, "route", route, "status", sw.status, "ms", time.Since(start).Milliseconds())
+		s.Svc.Metrics.Inc(telemetry.MHTTPRequests, route, r.Method, strconv.Itoa(sw.status/100)+"xx")
+		s.Svc.Metrics.Observe(telemetry.MHTTPSeconds, time.Since(start).Seconds(), route)
+		s.Log.InfoContext(ctx, "http", "request_id", rid, "method", r.Method, "route", route, "status", sw.status, "ms", time.Since(start).Milliseconds())
 	})
 }
 
@@ -181,7 +211,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, 200, map[string]string{"status": "ready"})
 	})
-	r.Handle("/metrics", promhttp.HandlerFor(s.reg, promhttp.HandlerOpts{}))
+	r.Handle("/metrics", telemetry.MetricsHandler(s.MetricsToken, prometheus.Gatherers{s.reg, s.Svc.Metrics.Registry()}))
 	// Signed webhook receiver: authenticated by HMAC signature, not bearer token.
 	r.Post("/v1/webhooks/{project}/{source}", s.webhook)
 	r.Group(func(r chi.Router) {
