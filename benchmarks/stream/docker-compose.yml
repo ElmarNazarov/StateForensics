@@ -1,0 +1,80 @@
+# SF-NFR-03 stream benchmark stack: a throwaway local broker and database, three core worker
+# containers standing in for three nodes, one connector and the driver. Single Docker host:
+# see benchmarks/stream/README.md for what this does and does not show.
+#
+#   sh benchmarks/stream/run.sh   (builds nothing; expects the stateforensics:bench image)
+name: sf-nfr03
+
+x-worker: &worker
+  image: ${SF_IMAGE:-stateforensics:bench}
+  entrypoint: ["/usr/local/bin/stateforensics-worker"]
+  restart: unless-stopped
+  environment: &env
+    SF_DATABASE_URL: postgres://stateforensics:bench-only@db:5432/stateforensics?sslmode=disable
+    SF_ALLOW_HOSTS: redpanda
+    SF_WORKER_POOLS: core
+    # One job per worker at a time, so the three sources spread over all three workers.
+    SF_WORKER_CONCURRENCY: "1"
+    SF_DATA_DIR: /data
+  volumes: [sfdata:/data]
+  cpus: ${SF_WORKER_CPUS:-4}
+  mem_limit: 1g
+  depends_on:
+    db: { condition: service_healthy }
+    redpanda: { condition: service_healthy }
+
+services:
+  redpanda:
+    image: redpandadata/redpanda:v25.2.10
+    command: ["redpanda", "start", "--mode", "dev-container", "--smp", "2", "--memory", "1G", "--kafka-addr", "PLAINTEXT://0.0.0.0:9092", "--advertise-kafka-addr", "PLAINTEXT://redpanda:9092"]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 3s
+      retries: 40
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: stateforensics
+      POSTGRES_PASSWORD: bench-only
+      POSTGRES_DB: stateforensics
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=200"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stateforensics"]
+      interval: 3s
+      retries: 40
+
+  worker-1: *worker
+  worker-2: *worker
+  worker-3: *worker
+
+  connector:
+    <<: *worker
+    entrypoint: ["/usr/local/bin/stateforensics-connector"]
+    environment:
+      <<: *env
+      SF_STREAM_INTERVAL_SECONDS: "2"
+    cpus: 1
+
+  # Driver: creates the project and sources, produces the synthetic stream, samples the ledger.
+  bench:
+    profiles: [driver]
+    image: golang:1.27
+    working_dir: /src
+    volumes:
+      - ../..:/src
+      - sf-gomod:/go/pkg/mod
+      - sf-gocache:/root/.cache/go-build
+    environment:
+      <<: *env
+      SF_ALLOW_SELF_APPROVAL: "true"
+      SF_BENCH_HOST_NOTE: ${SF_BENCH_HOST_NOTE:-}
+      GOFLAGS: -buildvcs=false
+    depends_on:
+      db: { condition: service_healthy }
+      redpanda: { condition: service_healthy }
+
+volumes:
+  sfdata: {}
+  sf-gomod: { external: true }
+  sf-gocache: { external: true }
