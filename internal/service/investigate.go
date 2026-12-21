@@ -28,6 +28,33 @@ type caseContext struct {
 	// unresolved, orphaned). A later reconcile of Views must pass them (caseInputs) to reach
 	// the pipeline's category.
 	CaseInputs map[string]json.RawMessage
+	// Identity is the pipeline's identity provenance of Events (match method, crosswalk entry
+	// validity), resolved with CrosswalkRevision (0 = no crosswalk).
+	Identity          []json.RawMessage
+	CrosswalkRevision int
+	// FocusTruncated: the focused evidence hit the pipeline's bound (the graph is partial).
+	FocusTruncated bool
+	Cutoff         string
+}
+
+// graphInput is the engine's evidence-graph request for the case. Optional inputs are only
+// set when present, so the request stays valid for older engines and replayed bundles.
+func (c *caseContext) graphInput() map[string]any {
+	in := map[string]any{"events": c.Events, "findings": []json.RawMessage{c.Finding.Finding}, "gaps": c.Gaps, "parents": c.Parents, "focus": []string{c.Finding.LogicalID},
+		"input_truncated": c.FocusTruncated}
+	if len(c.Completeness) > 0 {
+		in["completeness"] = c.Completeness
+	}
+	if c.Cutoff != "" {
+		in["cutoff"] = c.Cutoff
+	}
+	if len(c.Identity) > 0 {
+		in["identity"] = c.Identity
+	}
+	if c.CrosswalkRevision > 0 {
+		in["crosswalk_revision"] = c.CrosswalkRevision
+	}
+	return in
 }
 
 // reconcileRequest is the engine's reconcile request for views at a cutoff, with the case
@@ -81,11 +108,13 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 		matching = doc.Matching
 	}
 	var out struct {
-		Views      []json.RawMessage          `json:"views"`
-		Events     []json.RawMessage          `json:"events"`
-		Parents    map[string]string          `json:"parents"`
-		CaseInputs map[string]json.RawMessage `json:"case_inputs"`
-		Reconcile  struct {
+		Views          []json.RawMessage          `json:"views"`
+		Events         []json.RawMessage          `json:"events"`
+		Parents        map[string]string          `json:"parents"`
+		CaseInputs     map[string]json.RawMessage `json:"case_inputs"`
+		Identity       []json.RawMessage          `json:"identity"`
+		FocusTruncated bool                       `json:"focus_truncated"`
+		Reconcile      struct {
 			Summary struct {
 				Incomplete []string `json:"incomplete_sources"`
 			} `json:"summary"`
@@ -110,7 +139,8 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 		sibs = append(sibs, x.Finding)
 	}
 	return &caseContext{Finding: f, Rec: rec, Doc: doc, Events: out.Events, Views: out.Views, Parents: out.Parents, Gaps: gm, Incomplete: out.Reconcile.Summary.Incomplete,
-		Completeness: in.completeness, Siblings: sibs, CaseInputs: out.CaseInputs}, nil
+		Completeness: in.completeness, Siblings: sibs, CaseInputs: out.CaseInputs, Identity: out.Identity, CrosswalkRevision: in.crosswalk.Revision, FocusTruncated: out.FocusTruncated,
+		Cutoff: in.cutoff}, nil
 }
 
 // pipelineInputs are the inputs of a case besides the rules: cutoff, completeness,
@@ -196,7 +226,7 @@ func (s *Service) Investigate(ctx context.Context, project, findingID string, re
 	if err != nil {
 		return domain.Investigation{}, err
 	}
-	graphIn := map[string]any{"events": c.Events, "findings": []json.RawMessage{c.Finding.Finding}, "gaps": c.Gaps, "parents": c.Parents, "focus": []string{c.Finding.LogicalID}}
+	graphIn := c.graphInput()
 	var g struct {
 		Graph    json.RawMessage `json:"graph"`
 		Timeline json.RawMessage `json:"timeline"`
@@ -223,13 +253,14 @@ func (s *Service) Investigate(ctx context.Context, project, findingID string, re
 		Hypotheses json.RawMessage `json:"hypotheses"`
 		RejectedAI json.RawMessage `json:"rejected_ai"`
 		Impact     json.RawMessage `json:"impact"`
+		Divergence json.RawMessage `json:"divergence"`
 	}
 	if err := s.Engine.Call(ctx, "explain", map[string]any{"finding": c.Finding.Finding, "graph": graphIn, "all_findings": c.Siblings, "incomplete_sources": c.Incomplete,
 		"experiments": experiments, "ai_proposals": nonNil(aiProps)}, &ex); err != nil {
 		return domain.Investigation{}, err
 	}
 	inv := domain.Investigation{ID: domain.NewID("inv"), ProjectID: project, FindingID: findingID, Graph: g.Graph, Timeline: g.Timeline, Hypotheses: ex.Hypotheses,
-		RejectedAI: ex.RejectedAI, Impact: ex.Impact, AIUsed: aiUsed, CreatedAt: s.Now()}
+		RejectedAI: ex.RejectedAI, Impact: ex.Impact, Divergence: ex.Divergence, AIUsed: aiUsed, CreatedAt: s.Now()}
 	if err := s.Store.Create(ctx, storage.KInvestigation, project, inv.ID, inv); err != nil {
 		return inv, err
 	}

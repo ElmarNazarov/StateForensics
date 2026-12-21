@@ -589,3 +589,133 @@ fn pipeline_finding_scope_keys_finding_ids() {
     assert_eq!(a["ok"]["digest"], b["ok"]["digest"]);
     assert_eq!(a["ok"]["reconcile"]["digest"], none["ok"]["reconcile"]["digest"]);
 }
+
+/// Outbox/sibling fixture: ERP lines 10482/1 and 10482/2 change in transaction t-1 together
+/// with an outbox row O1 (entity "outbox", bound to no logical entity type); the warehouse
+/// consumes O1 for both lines (W1 FAILED with 8 of 10, W2 fine); W3 is an unrelated line; the
+/// 1C reservation C1 for 10482/1 is matched through a crosswalk entry valid only from 00:00:30.
+fn outbox_case() -> (Vec<Value>, Value, Value, Value) {
+    let ol = |offset: &str, id: &str, line: &str, qty: &str| {
+        let mut r = raw("erp", "order_line", offset, id, json!({"order_no": "10482", "line": line, "qty": qty}), "2026-12-20T00:00:00Z");
+        r["transaction_ref"] = json!("t-1");
+        r
+    };
+    let mut events = norm_events(
+        "order_line",
+        &["order_no", "line"],
+        json!({"order_no": {"type": "id"}, "line": {"type": "id"}, "qty": {"type": "integer"}}),
+        vec![ol("1", "L1", "1", "10"), ol("2", "L2", "2", "5")],
+    );
+    let mut o1 = raw("erp", "outbox", "3", "O1", json!({"msg_id": "m-1"}), "2026-12-20T00:00:00Z");
+    o1["transaction_ref"] = json!("t-1");
+    events.extend(norm_events("outbox", &["msg_id"], json!({"msg_id": {"type": "id"}}), vec![o1]));
+    let res = |offset: &str, id: &str, order: &str, line: &str, qty: &str, status: &str, t: &str, cause: Option<&str>| {
+        let mut r = raw("warehouse", "reservation", offset, id, json!({"external_order_id": order, "line_no": line, "reserved_qty": qty, "status": status}), t);
+        if let Some(c) = cause {
+            r["causation_ref"] = json!(c);
+        }
+        r
+    };
+    events.extend(norm_events(
+        "reservation",
+        &["external_order_id", "line_no"],
+        json!({"external_order_id": {"type": "id"}, "line_no": {"type": "id"}, "reserved_qty": {"type": "integer"}, "status": {"type": "string"}}),
+        vec![
+            res("7", "W1", "10482", "1", "8", "FAILED", "2026-12-20T00:00:05Z", Some("erp:O1")),
+            res("8", "W2", "10482", "2", "5", "RESERVED", "2026-12-20T00:00:06Z", Some("erp:O1")),
+            res("20", "W3", "10499", "1", "1", "FAILED", "2026-12-20T00:00:07Z", None),
+        ],
+    ));
+    events.extend(norm_events(
+        "reservation",
+        &["doc"],
+        json!({"doc": {"type": "id"}, "reserved_qty": {"type": "integer"}}),
+        vec![raw("onec", "reservation", "1", "C1", json!({"doc": "C-77", "reserved_qty": "8"}), "2026-12-20T00:00:10Z")],
+    ));
+    let rules = json!({
+        "version": 1,
+        "entityTypes": {"order_line": {"key": ["order_no", "line"], "sources": {
+            "erp": {"entityType": "order_line", "fieldMap": {"quantity": "qty"}},
+            "warehouse": {"entityType": "reservation", "fieldMap": {"order_no": "external_order_id", "line": "line_no", "reserved": "reserved_qty"}},
+            "onec": {"entityType": "reservation", "useCrosswalk": true}}}},
+        "authorities": [{"entityType": "order_line", "field": "quantity", "source": "erp", "version": 1}],
+        "invariants": [{"id": "eq", "version": 1, "entityType": "order_line", "status": "approved",
+            "statement": {"op": "eq", "args": [{"field": "reserved", "source": "warehouse"}, {"authority": "quantity"}]},
+            "lagSeconds": 0, "requires": ["erp", "warehouse"], "severity": "high"}]
+    });
+    let xw = json!([{"source": "onec", "externalId": "C-77", "logicalId": "order_line:10482|1", "status": "approved", "validFrom": "2026-12-20T00:00:30Z"}]);
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete"}, "onec": {"status": "complete"}});
+    (events, rules, xw, complete)
+}
+
+/// SF-FR-19 / SF-FR-24: with a focus, the pipeline keeps the outbox row committed with the
+/// focused change (a context event bound to no entity type), the downstream effects of the
+/// focus' upstream causes (siblings, for graph-linked impact) and returns identity provenance
+/// with crosswalk validity; unrelated events stay out. The graph then flags the crosswalk link
+/// whose validity does not cover the event time and links change → outbox → consumer.
+#[test]
+fn focus_keeps_outbox_context_siblings_and_identity_provenance() {
+    let (events, rules, xw, complete) = outbox_case();
+    let lid = "order_line:10482|1";
+    let (out, c) = call(json!({"op": "pipeline", "rules": rules, "events": events, "crosswalk": xw, "cutoff": "2026-12-20T00:10:00Z", "completeness": complete,
+        "include_events": true, "focus": [lid]}));
+    assert_eq!(c, 0, "{out}");
+    let evs = out["ok"]["events"].as_array().unwrap().clone();
+    let ids: Vec<&str> = evs.iter().map(|e| e["event_id"].as_str().unwrap()).collect();
+    for want in ["L1", "L2", "O1", "W1", "W2", "C1"] {
+        assert!(ids.contains(&want), "{want} kept: {ids:?}");
+    }
+    assert!(!ids.contains(&"W3"), "unrelated event excluded: {ids:?}");
+    let o1 = evs.iter().find(|e| e["event_id"] == "O1").unwrap();
+    assert!(o1["logical_entity_id"].is_null(), "a context event is attached to no logical entity: {o1}");
+    assert_eq!(out["ok"]["focus_truncated"], false);
+    let identity = out["ok"]["identity"].as_array().unwrap().clone();
+    let link = |src: &str, id: &str| identity.iter().find(|l| l["source"] == src && l["event_id"] == id).cloned().unwrap_or_else(|| panic!("{src}:{id} in {identity:?}"));
+    assert_eq!(link("erp", "L1")["method"], "composite");
+    assert_eq!(link("onec", "C1")["method"], "crosswalk");
+    assert_eq!(link("onec", "C1")["valid_from"], "2026-12-20T00:00:30Z");
+    assert_eq!(link("onec", "C1")["logical_id"], lid);
+    assert!(identity.iter().all(|l| l["event_id"] != "O1"));
+
+    let (g, c) = call(json!({"op": "graph", "events": evs, "identity": identity, "crosswalk_revision": 4, "focus": [lid]}));
+    assert_eq!(c, 0, "{g}");
+    let edges = g["ok"]["graph"]["edges"].as_array().unwrap();
+    let find = |src: &str, dst: &str, kind: &str| edges.iter().find(|e| e["src"] == src && e["dst"] == dst && e["edge_kind"] == kind).cloned();
+    let xl = find("ev:onec:C1", &format!("ent:{lid}"), "identity").expect("identity edge");
+    assert_eq!(xl["crosswalk"]["revision"], 4, "{xl}");
+    assert_eq!(xl["crosswalk"]["validity"], "outside_validity", "{xl}");
+    assert!(xl["conflict_flags"].as_array().unwrap().contains(&json!("crosswalk_invalid")), "{xl}");
+    assert!(find("ev:erp:L1", "ev:erp:O1", "outbox").is_some(), "business change → outbox: {edges:?}");
+    assert!(find("ev:erp:O1", "ev:warehouse:W1", "explicit_causation").is_some());
+    let o1n = g["ok"]["graph"]["nodes"].as_array().unwrap().iter().find(|n| n["id"] == "ev:erp:O1").cloned().unwrap();
+    assert_eq!(o1n["kind"], "queue_message");
+}
+
+/// SF-FR-21 / SF-FR-22 / SF-FR-24: the explain op returns the divergence point (the failed
+/// consumer, earliest in window) and a graph-linked impact that reaches the sibling sharing the
+/// outbox message, with its finding status and the scope of the rule-based count.
+#[test]
+fn explain_returns_divergence_point_and_graph_linked_impact() {
+    let (events, rules, xw, complete) = outbox_case();
+    let lid = "order_line:10482|1";
+    let (out, c) = call(json!({"op": "pipeline", "rules": rules, "events": events, "crosswalk": xw, "cutoff": "2026-12-20T00:10:00Z", "completeness": complete,
+        "include_events": true, "focus": [lid]}));
+    assert_eq!(c, 0, "{out}");
+    let findings = out["ok"]["reconcile"]["findings"].as_array().unwrap().clone();
+    let f = findings.iter().find(|f| f["logical_id"] == lid).cloned().unwrap();
+    assert_eq!(f["category"], "CONFIRMED_MISMATCH", "{f}");
+    let graph = json!({"events": out["ok"]["events"], "identity": out["ok"]["identity"], "findings": [f], "focus": [lid], "completeness": complete, "cutoff": "2026-12-20T00:10:00Z"});
+    let (ex, c) = call(json!({"op": "explain", "finding": f, "graph": graph, "all_findings": findings}));
+    assert_eq!(c, 0, "{ex}");
+    let ok = &ex["ok"];
+    assert_eq!(ok["hypotheses"][0]["kind"], "downstream_processing_failure", "{ok}");
+    assert_eq!(ok["hypotheses"][0]["evidence_class"], "MECHANISM_SUPPORTED");
+    assert_eq!(ok["divergence"]["node"], "ev:warehouse:W1", "{}", ok["divergence"]);
+    assert_eq!(ok["divergence"]["kind"], "failure_event");
+    assert!(!ok["divergence"]["next_observations"].as_array().unwrap().is_empty());
+    let linked = &ok["impact"]["linked"];
+    let sib = linked["sample"].as_array().unwrap().iter().find(|e| e["logical_id"] == "order_line:10482|2").cloned().unwrap_or_else(|| panic!("{linked}"));
+    assert_eq!(sib["status"], "unaffected", "the sibling's MATCHED finding is reported: {sib}");
+    assert!(linked["sample"].as_array().unwrap().iter().all(|e| e["logical_id"] != "order_line:10499|1"), "{linked}");
+    assert_eq!(ok["impact"]["scope"]["rule"], "eq@1");
+}

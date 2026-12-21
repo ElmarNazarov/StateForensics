@@ -116,12 +116,15 @@ pub fn handle(input: &[u8]) -> (String, i32) {
         "explain" => {
             let r: Explain = tryp!(parse(req));
             let g = sf_graph::build(&r.graph);
-            let mut hyps = sf_graph::explain(&r.finding, &g, &r.experiments);
+            let ex = sf_graph::explain_case(&r.finding, &g, &r.experiments);
+            let all = if r.all_findings.is_empty() { vec![r.finding.clone()] } else { r.all_findings };
+            // Linked impact follows the rule-based hypotheses' evidence only (AI proposals are
+            // grounded but never widen the impact set).
+            let impact = sf_graph::impact_scope_linked(&r.finding, &all, &r.incomplete_sources, &g, &ex.hypotheses);
+            let mut hyps = ex.hypotheses;
             let (ai_ok, ai_rejected) = sf_graph::ground_proposals(r.ai_proposals, &g);
             hyps.extend(ai_ok);
-            let all = if r.all_findings.is_empty() { vec![r.finding.clone()] } else { r.all_findings };
-            let impact = sf_graph::impact_scope(&r.finding, &all, &r.incomplete_sources);
-            ok(json!({"hypotheses": hyps, "rejected_ai": ai_rejected, "impact": impact, "graph_digest": g.digest}))
+            ok(json!({"hypotheses": hyps, "rejected_ai": ai_rejected, "impact": impact, "divergence": ex.divergence, "graph_digest": g.digest}))
         }
         "plan" => {
             let r: sf_plan::PlanRequest = tryp!(parse(req));
