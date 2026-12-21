@@ -397,7 +397,7 @@ The team profile (spec SF-FR-39) adds worker pools, quotas, Kafka stream sources
 optional ClickHouse index on top of the PostgreSQL deployment. The job queue is still the
 lease-based queue on the metadata store; nothing here replaces it.
 
-**Worker pools.** Every job belongs to a pool fixed at submission: `rehearse` to `lab`,
+**Worker pools.** Every job belongs to a pool fixed at submission: `rehearse` and `experiment` to `lab`,
 everything else (ingest, reconciliation) to `core`. `SF_WORKER_POOLS` (`core`, `lab`,
 `core,lab`; empty or `all` = every pool) selects what a worker or the API's embedded worker
 runs. A worker listing `lab` refuses to start without a lab profile (`SF_LAB_PROFILES`).
