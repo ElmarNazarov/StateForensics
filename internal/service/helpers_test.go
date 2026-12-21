@@ -9,6 +9,7 @@ import (
 
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/service"
+	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
 // Shared fixtures for the completeness, reconciliation-job and validation tests.
@@ -40,10 +41,16 @@ type world struct {
 // approved rule set; files are written by the caller before ingest.
 func setup(t *testing.T, erp, wms string) *world {
 	t.Helper()
+	return setupOn(t, nil, erp, wms)
+}
+
+// setupOn is setup on the given metadata store (a fresh file store when st is nil).
+func setupOn(t *testing.T, st storage.Store, erp, wms string) *world {
+	t.Helper()
 	dir := t.TempDir()
 	put(t, dir, "erp_order_lines.csv", erp)
 	put(t, dir, "wms_reservations.jsonl", wms)
-	w := &world{svc: newSvcAt(t, dir), alice: as("alice"), bob: as("bob"), dir: dir}
+	w := &world{svc: newSvcOn(t, dir, st), alice: as("alice"), bob: as("bob"), dir: dir}
 	prj := m(w.svc.CreateProject(w.alice, service.CreateProject{Name: "completeness"}))
 	w.project = prj.ID
 	if err := w.svc.AddMember(w.alice, prj.ID, "bob", domain.RoleReviewer); err != nil {
