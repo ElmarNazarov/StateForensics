@@ -281,3 +281,15 @@ test("idempotency keys work outside secure contexts (no crypto.randomUUID over p
   assert.notEqual(a, b);
   assert.match(idempotencyKey(), /^web-/);
 });
+
+test("evidence graph marks the divergence point, unordered and flagged entries in data", () => {
+  const f = toFlow(layout(timeline, graph), { highlight: [], focus: null, divergence: ["ev:warehouse:res-2"] });
+  const ev = f.nodes.filter((n) => n.type === "event");
+  const d = ev.find((n) => n.id === "ev:warehouse:res-2");
+  assert.equal(d?.data.divergence, true);
+  assert.ok(ev.filter((n) => n.id !== "ev:warehouse:res-2").every((n) => n.data.divergence === false));
+  for (const n of ev) {
+    assert.equal(typeof n.data.unordered, "boolean");
+    assert.ok(Array.isArray(n.data.flags));
+  }
+});
