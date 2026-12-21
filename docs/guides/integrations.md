@@ -17,6 +17,12 @@ the document drift apart.
   without a cutoff gets its cutoff when the job starts, and a retry of the same request
   returns the same job.
 - Progress streams are Server-Sent Events and resume with `Last-Event-ID`.
+- Every list returns `{"items": [...], "next": "..."}`. Pass `next` back unchanged as
+  `?cursor=` to read the following page; it is absent on the last page. `?limit=` is
+  optional (default and maximum 1000; larger values are capped; the audit trail pages by at
+  most 500 and still accepts `?after=<seq>`). Cursors are opaque and stable: items created
+  while you page are neither repeated nor shifted. A cursor works only on the list and
+  filters it came from; anything else is `400 INVALID_INPUT`.
 
 ### Tokens
 
@@ -31,6 +37,14 @@ projects default to the caller's; asking for a scope or project the caller lacks
 scopes, so a service token with no scopes cannot mint scoped tokens. The lifetime defaults
 to 30 days, is at most 90 days, and never exceeds the calling token's expiry. Only admins
 issue tokens for other subjects.
+
+```sh
+stateforensics token revoke tok_...     # POST /v1/tokens/{id}/revoke
+```
+
+Admins can revoke any token; anyone else only tokens issued to their own subject (another
+subject's token id is `NOT_FOUND`). The next request with a revoked token is
+`UNAUTHENTICATED` on every surface: REST, CLI, SDKs and MCP over stdio or HTTP.
 
 ### Behaviour worth knowing
 
@@ -63,6 +77,12 @@ const c = new Client("http://127.0.0.1:8080", token);
 for await (const f of c.findings(project, "CONFIRMED_MISMATCH")) console.log(f.logical_id);
 ```
 
+Lists page with the API's cursors: `c.page(path, limit, cursor)` / `c.page(path, { limit,
+cursor })` read one page, `paginate` follows every cursor, and `projects()`, `trials()`
+return all pages (`projects_page`/`projectsPage`, `sources_page`/`sourcesPage` read one).
+The CLI list commands (`project list`, `source list`, `findings`) follow every cursor unless
+`--limit` or `--cursor` is given, in which case they print one page and its `next`.
+
 The Python SDK returns plain dicts. The TypeScript SDK types follow the API: a
 `RecoveryPlan` has `finding_ids`; `VerificationResult` has `status`
 (`RESOLVED | STILL_MISMATCHED | INCONCLUSIVE | UNKNOWN`) and `source_batches`;
@@ -87,8 +107,11 @@ It also exposes two read-only resource templates:
 | `stateforensics://projects/{project}/summary` | the project, its sources and its reconciliations |
 | `stateforensics://projects/{project}/findings/{finding}` | one finding: category, rule, values, evidence references, revision |
 
-Every embedded list is capped at 20 items and reports `total` and `truncated`; there are no
-pagination cursors. Ids must be opaque ids issued by the API (no `/`, `%`, whitespace or
+Every embedded list in a summary is capped at 20 items and reports `total` and `truncated`.
+`resources/list` returns one project summary resource per project the token can see, paged
+with the API's own opaque cursors (`nextCursor`; page size `SF_MCP_PAGE_SIZE`, default 100,
+maximum 1000). The `list_sources` tool takes optional `limit` and `cursor` and returns the
+API page with its `next`. Ids must be opaque ids issued by the API (no `/`, `%`, whitespace or
 leading dot). Resources are read through the REST API with the caller's token, so project
 scopes apply exactly as for tools.
 
@@ -130,7 +153,23 @@ the directory waits up to 30 s, then returns `CONFLICT`. See
 personal mode: it has no self-approval and no in-process lab unless `SF_LAB_INPROCESS=1` or
 `SF_LAB_PROFILES` is set.
 
-Host compatibility has been tested only with the Go MCP SDK client used in the tests.
+Host compatibility is tested automatically (`just parity-test`, CI job `parity`) with three
+MCP client SDKs over both stdio and Streamable HTTP: the Go SDK, the official TypeScript SDK
+(`@modelcontextprotocol/sdk` 1.32.3) and the official Python SDK (`mcp` 2.4.0). Each must
+see the same server, the exact 11 tools and both resource templates, page `resources/list`
+identically, and get the same results and error codes as REST, the CLI and the SDKs for the
+same token (see [cross-surface parity](#cross-surface-parity)). Other hosts are untested.
+
+## Cross-surface parity
+
+`just parity-test` (`tests/parity/`) starts one API and one MCP HTTP server on container
+loopback, seeds synthetic projects and tokens (full, read-only, scoped to another project,
+revoked, unknown) and runs one scenario on eleven surfaces: raw REST, the Go client, the
+CLI, the TypeScript and Python SDKs, and MCP over stdio and HTTP with the Go, TypeScript and
+Python MCP clients. It fails unless every surface returns the expected outcome, successful
+calls return identical values (the same pages, the same job for the same idempotency key),
+and refusals carry the same code everywhere (`POLICY_DENIED`, `APPROVAL_REQUIRED`,
+`NOT_FOUND`, `UNAUTHENTICATED`, `INVALID_INPUT`).
 
 ## AI assistance
 
