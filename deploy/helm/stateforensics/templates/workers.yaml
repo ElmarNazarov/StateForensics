@@ -1,6 +1,15 @@
-{{- range $c := list "worker" "connector" }}
-{{- $v := index $.Values $c }}
-{{- if or (eq $c "worker") $v.enabled }}
+{{- /* Worker pools: "worker" runs every pool, or only the core pool (ingest, reconciliation)
+when labWorker.enabled adds a separate lab worker deployment for rehearsals. Core workers and
+the connector then get no lab profile and the lab NetworkPolicy admits only api and lab-worker. */ -}}
+{{- $split := .Values.labWorker.enabled }}
+{{- range $c := list "worker" "connector" "lab-worker" }}
+{{- $v := index $.Values (ternary "labWorker" $c (eq $c "lab-worker")) }}
+{{- if or (eq $c "worker") (and (ne $c "worker") $v.enabled) }}
+{{- $env := list }}
+{{- $pools := "" }}
+{{- if eq $c "worker" }}{{ $pools = $v.pools | default (ternary "core" "" $split) }}{{ end }}
+{{- if eq $c "lab-worker" }}{{ $pools = "lab" }}{{ end }}
+{{- if $pools }}{{ $env = append $env (dict "name" "SF_WORKER_POOLS" "value" $pools) }}{{ end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -17,6 +26,6 @@ spec:
       labels: {{- include "sf.labels" $ | nindent 8 }}
         app.kubernetes.io/component: {{ $c }}
     spec:
-      {{- include "sf.pod" (dict "root" $ "name" $c "resources" $v.resources) | nindent 6 }}
+      {{- include "sf.pod" (dict "root" $ "name" $c "command" (ternary "worker" $c (eq $c "lab-worker")) "resources" $v.resources "extraEnv" $env "noLab" (and $split (ne $c "lab-worker"))) | nindent 6 }}
 {{- end }}
 {{- end }}

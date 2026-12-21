@@ -22,16 +22,24 @@ an existing S3 install is never moved to a new ReadWriteMany claim by an upgrade
 {{- if and .Values.s3.enabled (not .Values.s3.endpoint) }}
 {{- fail "stateforensics: s3.enabled=true requires s3.endpoint" }}
 {{- end }}
+{{- if and .Values.labWorker.enabled (not .Values.lab.enabled) }}
+{{- fail "stateforensics: labWorker.enabled=true needs lab.enabled=true (lab workers run rehearsals against the lab profile)" }}
+{{- end }}
 {{- if not (or (include "sf.sharedData" .) .Values.bundleSigning.existingSecret) }}
 {{- fail "stateforensics: pods would each generate their own bundle signing key; create a Secret from `stateforensics keygen` (SF_BUNDLE_SIGNING_KEY, SF_BUNDLE_PUBLIC_KEY) and set bundleSigning.existingSecret, or use a shared /data volume (persistence)" }}
 {{- end }}
 {{- end -}}
+{{- /* sf.env takes the root context, or a dict with root and noLab (pods that must not
+reach the lab: core workers and the connector when a separate lab worker pool exists). */ -}}
 {{- define "sf.env" -}}
+{{- $root := . }}{{ $noLab := false }}
+{{- if hasKey . "root" }}{{ $root = .root }}{{ $noLab = .noLab }}{{ end }}
+{{- with $root }}
 - name: SF_DATA_DIR
   value: /data
 - name: SF_IMPORT_ROOT
   value: /imports
-{{- if .Values.lab.enabled }}
+{{- if and .Values.lab.enabled (not $noLab) }}
 - name: SF_LAB_PROFILES
   value: "compose-demo@1=http://{{ include "sf.name" . }}-lab:8099"
 - name: SF_LAB_ALLOW_HOSTS
@@ -43,6 +51,34 @@ an existing S3 install is never moved to a new ReadWriteMany claim by an upgrade
 - name: SF_S3_BUCKET
   value: {{ .Values.s3.bucket | quote }}
 {{- end }}
+{{- with .Values.kafka.allowHosts }}
+- name: SF_ALLOW_HOSTS
+  value: {{ join "," . | quote }}
+{{- end }}
+{{- with .Values.quotas }}
+{{- if .projectRunning }}
+- name: SF_QUOTA_PROJECT_RUNNING
+  value: {{ .projectRunning | quote }}
+{{- end }}
+{{- if .projectQueued }}
+- name: SF_QUOTA_PROJECT_QUEUED
+  value: {{ .projectQueued | quote }}
+{{- end }}
+{{- if .poolRunning }}
+{{- $pr := list }}{{ range $k, $v := .poolRunning }}{{ $pr = append $pr (printf "%s=%v" $k $v) }}{{ end }}
+- name: SF_QUOTA_POOL_RUNNING
+  value: {{ join "," $pr | quote }}
+{{- end }}
+{{- end }}
+{{- if .Values.clickhouse.url }}
+- name: SF_CLICKHOUSE_URL
+  value: {{ .Values.clickhouse.url | quote }}
+- name: SF_CLICKHOUSE_DATABASE
+  value: {{ .Values.clickhouse.database | quote }}
+- name: SF_CLICKHOUSE_SYNC_SECONDS
+  value: {{ .Values.clickhouse.syncSeconds | quote }}
+{{- end }}
+{{- end }}
 {{- end -}}
 {{- define "sf.pod" -}}
 securityContext: {{- toYaml .root.Values.podSecurityContext | nindent 2 }}
@@ -51,7 +87,7 @@ containers:
   - name: {{ .name }}
     image: "{{ .root.Values.image.repository }}:{{ .root.Values.image.tag }}"
     imagePullPolicy: {{ .root.Values.image.pullPolicy }}
-    command: ["/usr/local/bin/stateforensics-{{ .name }}"]
+    command: ["/usr/local/bin/stateforensics-{{ .command | default .name }}"]
     securityContext: {{- toYaml .root.Values.securityContext | nindent 6 }}
     envFrom:
       - secretRef:
@@ -60,7 +96,11 @@ containers:
       - secretRef:
           name: {{ . }}
       {{- end }}
-    env: {{- include "sf.env" .root | nindent 6 }}
+      {{- with .root.Values.clickhouse.existingSecret }}
+      - secretRef:
+          name: {{ . }}
+      {{- end }}
+    env: {{- include "sf.env" (dict "root" .root "noLab" (default false .noLab)) | nindent 6 }}
       {{- with .extraEnv }}{{ toYaml . | nindent 6 }}{{ end }}
     {{- with .ports }}
     ports: {{- toYaml . | nindent 6 }}

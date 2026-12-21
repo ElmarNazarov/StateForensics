@@ -96,6 +96,27 @@ jobs:
           for d in apps/web sdk/typescript; do
             docker run --rm -v "$PWD/$d:/w" -w /w node:22-bookworm npm audit --omit=dev --audit-level=high
           done
+  team-profile:
+    # Team profile against throwaway local containers: the Kafka read-only consumer (no group,
+    # no produce, resume from checkpoint) and the ClickHouse index. Same as just go-test-kafka
+    # and just go-test-clickhouse.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: start broker and clickhouse
+        run: |
+          docker network create sf-test
+          docker run -d --name sf-test-kafka --network sf-test redpandadata/redpanda:v25.2.10 redpanda start --mode dev-container --smp 1 --kafka-addr PLAINTEXT://0.0.0.0:9092 --advertise-kafka-addr PLAINTEXT://sf-test-kafka:9092
+          docker run -d --name sf-test-ch --network sf-test -e CLICKHOUSE_USER=sf -e CLICKHOUSE_PASSWORD=test-only -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 clickhouse/clickhouse-server:25.8
+          for i in $(seq 1 60); do docker exec sf-test-kafka rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' && break; sleep 2; done
+          for i in $(seq 1 60); do docker exec sf-test-ch clickhouse-client --user sf --password test-only -q 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done
+      - name: live tests
+        run: >
+          docker run --rm --network sf-test -v "$PWD:/src" -w /src -e GOFLAGS=-buildvcs=false
+          -e SF_TEST_KAFKA_BROKERS=sf-test-kafka:9092
+          -e SF_TEST_CLICKHOUSE_URL=http://sf-test-ch:8123 -e SF_TEST_CLICKHOUSE_USER=sf -e SF_TEST_CLICKHOUSE_PASSWORD=test-only
+          golang:1.27 go test -count=1 -run 'KafkaLive|ClickHouse' ./internal/sources/ ./internal/analytics/
+
   image:
     runs-on: ubuntu-24.04
     needs: [rust, go, web]

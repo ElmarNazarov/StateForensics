@@ -12,6 +12,8 @@ target_vol := env_var_or_default("SF_TARGET_VOL", "sf-target")
 go_pkgs := "./cmd/... ./internal/... ./benchmarks/... ./examples/..."
 py_image := "python:3.12-slim"
 node_image := "node:22-bookworm"
+redpanda_image := "redpandadata/redpanda:v25.2.10"
+clickhouse_image := "clickhouse/clickhouse-server:25.8"
 
 go_run := "docker run --rm -v '" + root + ":/src' -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v " + target_vol + ":/target -e SF_ENGINE_BIN=/target/release/sf-engine -e GOFLAGS -e CARGO_BUILD_JOBS -w /src " + go_image
 rust_run := "docker run --rm -v '" + root + ":/src' -v sf-cargo:/usr/local/cargo/registry -v " + target_vol + ":/target -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_JOBS -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -w /src " + rust_image
@@ -46,6 +48,22 @@ go-test-pg:
     sleep 6
     docker run --rm --network sf-test -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -e SF_TEST_PG_DSN=postgres://postgres:test@sf-test-pg:5432/sf?sslmode=disable -w /src {{go_image}} go test -run PG ./internal/...
     docker rm -f sf-test-pg >/dev/null
+
+# Team profile: Kafka read-only consumer against a throwaway local Redpanda broker.
+go-test-kafka:
+    docker network create sf-test >/dev/null 2>&1 || true
+    docker rm -f sf-test-kafka >/dev/null 2>&1 || true
+    docker run -d --name sf-test-kafka --network sf-test {{redpanda_image}} redpanda start --mode dev-container --smp 1 --kafka-addr PLAINTEXT://0.0.0.0:9092 --advertise-kafka-addr PLAINTEXT://sf-test-kafka:9092 >/dev/null
+    for i in $(seq 1 30); do docker exec sf-test-kafka rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' && break; sleep 2; done
+    docker run --rm --network sf-test -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -e GOFLAGS=-buildvcs=false -e SF_TEST_KAFKA_BROKERS=sf-test-kafka:9092 -w /src {{go_image}} go test -count=1 -run KafkaLive ./internal/sources/; rc=$?; docker rm -f sf-test-kafka >/dev/null; exit $rc
+
+# Team profile: optional ClickHouse analytical index against a throwaway local server.
+go-test-clickhouse:
+    docker network create sf-test >/dev/null 2>&1 || true
+    docker rm -f sf-test-ch >/dev/null 2>&1 || true
+    docker run -d --name sf-test-ch --network sf-test -e CLICKHOUSE_USER=sf -e CLICKHOUSE_PASSWORD=test-only -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 {{clickhouse_image}} >/dev/null
+    for i in $(seq 1 30); do docker exec sf-test-ch clickhouse-client --user sf --password test-only -q 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done
+    docker run --rm --network sf-test -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -e GOFLAGS=-buildvcs=false -e SF_TEST_CLICKHOUSE_URL=http://sf-test-ch:8123 -e SF_TEST_CLICKHOUSE_USER=sf -e SF_TEST_CLICKHOUSE_PASSWORD=test-only -w /src {{go_image}} go test -count=1 -run ClickHouse ./internal/analytics/; rc=$?; docker rm -f sf-test-ch >/dev/null; exit $rc
 
 go-vet:
     {{go_run}} go vet {{go_pkgs}}
