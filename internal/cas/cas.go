@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +28,18 @@ type Store interface {
 	Get(ctx context.Context, ns, digest string) ([]byte, error)
 	Delete(ctx context.Context, ns, digest string) error
 }
+
+// Lister enumerates the digests stored in a namespace (backups copy every object).
+type Lister interface {
+	List(ctx context.Context, ns string, fn func(digest string) error) error
+}
+
+// Namespaces are the CAS namespaces, in backup order.
+var Namespaces = []string{"sanitized", "restricted", "bundles"}
+
+// ErrCorrupt reports an object whose stored bytes do not hash to its digest. A put never
+// overwrites such an object: the store must be repaired from a verified backup.
+var ErrCorrupt = errors.New("CAS corruption: stored object does not match its digest")
 
 func Digest(b []byte) string {
 	h := sha256.Sum256(b)
@@ -72,18 +86,62 @@ func (f FS) Put(_ context.Context, ns string, b []byte) (string, error) {
 	}
 	if cur, err := os.ReadFile(p); err == nil {
 		if !bytes.Equal(cur, b) {
-			return "", errors.New("CAS corruption: existing object differs")
+			return "", ErrCorrupt
 		}
 		return d, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return "", err
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// A unique temporary name per writer: concurrent puts of the same bytes (deterministic
+	// artifacts) must not write into one shared temp file. Every writer renames a complete
+	// file with identical content into place.
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".put-*.tmp")
+	if err != nil {
 		return "", err
 	}
-	return d, os.Rename(tmp, p)
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	return d, os.Rename(tmp.Name(), p)
+}
+
+// List walks a namespace directory (temporary files are skipped).
+func (f FS) List(_ context.Context, ns string, fn func(digest string) error) error {
+	if err := validNS(ns); err != nil {
+		return err
+	}
+	root := filepath.Join(f.Root, ns)
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		h := strings.ReplaceAll(filepath.ToSlash(rel), "/", "")
+		if _, err := hexOf(h); err != nil {
+			return nil // not an object (temporary file)
+		}
+		return fn("sha256:" + h)
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func (f FS) Get(_ context.Context, ns, d string) ([]byte, error) {
@@ -99,7 +157,7 @@ func (f FS) Get(_ context.Context, ns, d string) ([]byte, error) {
 		return nil, err
 	}
 	if Digest(b) != d {
-		return nil, errors.New("CAS integrity failure")
+		return nil, ErrCorrupt
 	}
 	return b, nil
 }
@@ -129,6 +187,35 @@ func NewS3(endpoint, accessKey, secretKey, bucket string, secure bool) (*S3, err
 	return &S3{client: c, bucket: bucket}, nil
 }
 
+// ParseS3Endpoint turns SF_S3_ENDPOINT into the host[:port] the S3 client expects and
+// whether to use TLS. It accepts "host[:port]" (TLS unless insecure is set) and
+// "https://host[:port]" or "http://host[:port]" (the scheme decides); a path, query, user
+// info or another scheme is refused with a message naming the expected form.
+func ParseS3Endpoint(endpoint string, insecure bool) (string, bool, error) {
+	ep := strings.TrimSpace(endpoint)
+	hint := "SF_S3_ENDPOINT must be host[:port] or https://host[:port] (no path; the bucket is SF_S3_BUCKET)"
+	if ep == "" {
+		return "", false, errors.New(hint)
+	}
+	if !strings.Contains(ep, "://") {
+		if strings.ContainsAny(ep, "/?#@") {
+			return "", false, fmt.Errorf("invalid S3 endpoint %q: %s", endpoint, hint)
+		}
+		return ep, !insecure, nil
+	}
+	u, err := url.Parse(ep)
+	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", false, fmt.Errorf("invalid S3 endpoint %q: %s", endpoint, hint)
+	}
+	switch u.Scheme {
+	case "https":
+		return u.Host, true, nil
+	case "http":
+		return u.Host, false, nil
+	}
+	return "", false, fmt.Errorf("invalid S3 endpoint scheme %q: %s", u.Scheme, hint)
+}
+
 func (s *S3) key(ns, d string) (string, error) {
 	if err := validNS(ns); err != nil {
 		return "", err
@@ -140,14 +227,48 @@ func (s *S3) key(ns, d string) (string, error) {
 	return ns + "/" + h[:2] + "/" + h[2:], nil
 }
 
+// Put stores b under its digest. An existing object is never overwritten: identical bytes
+// make the put a no-op, different bytes under the digest are corruption (ErrCorrupt).
 func (s *S3) Put(ctx context.Context, ns string, b []byte) (string, error) {
 	d := Digest(b)
 	k, err := s.key(ns, d)
 	if err != nil {
 		return "", err
 	}
+	cur, err := s.Get(ctx, ns, d)
+	switch {
+	case err == nil:
+		if !bytes.Equal(cur, b) {
+			return "", ErrCorrupt
+		}
+		return d, nil
+	case errors.Is(err, ErrCorrupt):
+		return "", err
+	case !errors.Is(err, ErrNotFound):
+		return "", err
+	}
 	_, err = s.client.PutObject(ctx, s.bucket, k, bytes.NewReader(b), int64(len(b)), minio.PutObjectOptions{ContentType: "application/octet-stream"})
 	return d, err
+}
+
+// List enumerates the objects of a namespace.
+func (s *S3) List(ctx context.Context, ns string, fn func(digest string) error) error {
+	if err := validNS(ns); err != nil {
+		return err
+	}
+	for o := range s.client.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: ns + "/", Recursive: true}) {
+		if o.Err != nil {
+			return o.Err
+		}
+		h := strings.ReplaceAll(strings.TrimPrefix(o.Key, ns+"/"), "/", "")
+		if _, err := hexOf(h); err != nil {
+			continue
+		}
+		if err := fn("sha256:" + h); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *S3) Get(ctx context.Context, ns, d string) ([]byte, error) {
@@ -168,7 +289,7 @@ func (s *S3) Get(ctx context.Context, ns, d string) ([]byte, error) {
 		return nil, err
 	}
 	if Digest(b) != d {
-		return nil, errors.New("CAS integrity failure")
+		return nil, ErrCorrupt
 	}
 	return b, nil
 }

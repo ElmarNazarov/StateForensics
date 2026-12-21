@@ -188,6 +188,16 @@ type Config struct {
 	// (SF_SCHEDULE_SIGNING_KEY, shared by every API and worker replica); generated under
 	// DataDir/keys when empty.
 	ScheduleKey string
+	// AuditDays is the audit retention for deployment-wide events and events of deleted
+	// projects (SF_AUDIT_DAYS; default 90).
+	AuditDays int
+	// BackupDir receives scheduled backups (SF_BACKUP_DIR); empty disables them.
+	BackupDir string
+	// BackupKeep is how many scheduled backups are kept (SF_BACKUP_KEEP; default 7).
+	BackupKeep int
+	// BackupInterval is the scheduled backup period (SF_BACKUP_INTERVAL; default 10m), which
+	// bounds the recovery point of a restore from the backups alone.
+	BackupInterval time.Duration
 }
 
 type Service struct {
