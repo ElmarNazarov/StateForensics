@@ -24,6 +24,7 @@ spec:
       {{- else if .Values.api.tls.terminatedUpstream }}
       {{- $env = append $env (dict "name" "SF_TLS_TERMINATED_UPSTREAM" "value" "true") }}
       {{- end }}
+      {{- if .Values.labWorker.enabled }}{{ $env = append $env (dict "name" "SF_WORKER_POOLS" "value" "core") }}{{ end }}
       {{- if .Values.api.bootstrapAdmin }}{{ $env = append $env (dict "name" "SF_BOOTSTRAP_ADMIN" "value" .Values.api.bootstrapAdmin) }}{{ end }}
       {{- if .Values.api.oidc.issuer }}
       {{- $env = append $env (dict "name" "SF_OIDC_ISSUER" "value" .Values.api.oidc.issuer) }}

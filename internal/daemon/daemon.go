@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -89,9 +90,13 @@ func Connector(ctx context.Context, svc *service.Service, interval time.Duration
 // when its last run failed or found a gap: one transient error or quarantined record must not
 // end ingestion, and the next good read recovers the source. A source whose reads keep
 // failing is polled with exponential backoff (StreamBackoff) instead of every interval.
+//
+// A source whose previous ingest job is still queued or running is skipped: overlapping reads
+// of one source would fetch the same records twice and race on its checkpoint.
 func pollStreaming(ctx context.Context, svc *service.Service, interval time.Duration) []string {
 	var polled []string
 	bucket := time.Now().Unix() / int64(interval.Seconds())
+	busy := ingestInFlight(ctx, svc)
 	for _, state := range []string{domain.SrcStreaming, domain.SrcFailed, domain.SrcGapDetected} {
 		q := storage.ListQuery{Where: map[string]any{"state": state, "approved": true}, Limit: 1000}
 		for {
@@ -110,6 +115,9 @@ func pollStreaming(ctx context.Context, svc *service.Service, interval time.Dura
 				}
 				if wait := StreamBackoff(interval, src.ConsecutiveFailures); src.LastFailedAt != nil && svc.Now().Before(src.LastFailedAt.Add(wait)) {
 					continue // backing off a source whose reads keep failing
+				}
+				if busy[src.ProjectID+"/"+src.ID] {
+					continue
 				}
 				polled = append(polled, src.ID)
 				actor := auth.With(ctx, &auth.Principal{Subject: orDefault(src.ApprovedBy, "svc:connector"), Kind: "service"})
@@ -147,6 +155,34 @@ func StreamBackoff(interval time.Duration, failures int) time.Duration {
 		d *= 2
 	}
 	return min(d, limit)
+}
+
+// ingestInFlight returns project/source keys with an ingest job queued or running.
+func ingestInFlight(ctx context.Context, svc *service.Service) map[string]bool {
+	busy := map[string]bool{}
+	for _, state := range []string{domain.JobQueued, domain.JobRunning} {
+		q := storage.ListQuery{Where: map[string]any{"kind": "ingest", "state": state}, Limit: 1000}
+		for {
+			var jobs []domain.Job
+			next, err := svc.Store.List(ctx, storage.KJob, storage.GlobalProject, q, &jobs)
+			if err != nil {
+				break
+			}
+			for _, j := range jobs {
+				var in struct {
+					SourceID string `json:"source_id"`
+				}
+				if json.Unmarshal(j.Input, &in) == nil && in.SourceID != "" {
+					busy[j.ProjectID+"/"+in.SourceID] = true
+				}
+			}
+			if next == "" {
+				break
+			}
+			q.After = next
+		}
+	}
+	return busy
 }
 
 func orDefault(s, d string) string {
