@@ -81,6 +81,21 @@ jobs:
       - run: cd apps/web && npm ci --no-audit --no-fund && npm run lint && npm test && npm run build
         env: { NEXT_TELEMETRY_DISABLED: "1" }
 
+  audit:
+    # Known vulnerabilities in Rust, Go and npm dependencies. "Unmaintained" notices are
+    # reported but do not fail the job; vulnerabilities do.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: cargo audit
+        run: docker run --rm -v "$PWD:/src" -w /src rust:1.100-trixie sh -c 'cargo install cargo-audit --version 0.23.0 --locked -q && cargo audit'
+      - name: govulncheck
+        run: docker run --rm -v "$PWD:/src" -w /src -e GOFLAGS=-buildvcs=false golang:1.27 sh -c 'go install golang.org/x/vuln/cmd/govulncheck@v1.11.0 && govulncheck ./cmd/... ./internal/...'
+      - name: npm audit
+        run: |
+          for d in apps/web sdk/typescript; do
+            docker run --rm -v "$PWD/$d:/w" -w /w node:22-bookworm npm audit --omit=dev --audit-level=high
+          done
   image:
     runs-on: ubuntu-24.04
     needs: [rust, go, web]
