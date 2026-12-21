@@ -447,18 +447,23 @@ func (s *Service) ApproveFindingExport(ctx context.Context, project, findingID s
 	if !exportableCategory(f.Category) {
 		return domain.Approval{}, errf(CodeUnsupported, 400, "a %s finding is not a case and cannot be exported", f.Category)
 	}
+	pol, err := s.policy(ctx, project)
+	if err != nil {
+		return domain.Approval{}, err
+	}
 	inputHash := findingExportHash(f)
 	id := "apr-" + hashJSON([]string{findingID, p.Subject, req.Scope, inputHash})[7:27]
 	var existing domain.Approval
-	if s.Store.Get(ctx, storage.KApproval, project, id, &existing) == nil && existing.Decision == req.Decision {
+	if s.Store.Get(ctx, storage.KApproval, project, id, &existing) == nil && existing.Decision == req.Decision && existing.PolicyHash == pol.Hash {
 		return existing, nil // idempotent
 	}
 	a := domain.Approval{ID: id, ProjectID: project, SubjectKind: "finding", SubjectID: findingID, InputHash: inputHash, Reviewer: p.Subject, Decision: req.Decision, Scope: req.Scope,
-		Comment: req.Comment, ExpiresAt: s.Now().Add(s.Cfg.ApprovalTTL), CreatedAt: s.Now()}
+		Comment: req.Comment, ExpiresAt: s.Now().Add(s.Cfg.ApprovalTTL), CreatedAt: s.Now(), PolicyVersion: pol.Version, PolicyHash: pol.Hash}
 	if err := s.Store.Put(ctx, storage.KApproval, project, a.ID, a); err != nil {
 		return a, err
 	}
-	s.audit(ctx, project, "finding.approval", findingID, map[string]any{"decision": req.Decision, "scope": req.Scope, "input_hash": inputHash})
+	s.audit(ctx, project, "finding.approval", findingID, map[string]any{"decision": req.Decision, "scope": req.Scope, "input_hash": inputHash,
+		"policy_version": pol.Version, "policy_hash": pol.Hash})
 	return a, nil
 }
 
@@ -473,6 +478,10 @@ func (s *Service) findingScopedExportApproved(ctx context.Context, project strin
 	var apps []domain.Approval
 	_ = listAll(ctx, s.Store, storage.KApproval, project, map[string]any{"subject_id": f.ID}, &apps)
 	hash := findingExportHash(f)
+	selfOK, pol, err := s.selfApproval(ctx, project)
+	if err != nil {
+		return err
+	}
 	ok, self := false, false
 	for _, a := range apps {
 		if a.SubjectKind != "finding" || a.Scope != "export" || a.InputHash != hash || s.Now().After(a.ExpiresAt) {
@@ -482,7 +491,10 @@ func (s *Service) findingScopedExportApproved(ctx context.Context, project strin
 			return &Error{Code: CodeApprovalRequired, Status: 403, Message: "a reviewer rejected the export of this finding"}
 		}
 		// An approval made under an earlier project policy is stale (as for plan approvals).
-		if a.Reviewer == exporter && !s.Cfg.AllowSelfApproval {
+		if a.PolicyHash != pol.Hash && (a.PolicyHash != "" || pol.Version != 0) {
+			continue
+		}
+		if a.Reviewer == exporter && !selfOK {
 			self = true
 			continue
 		}
