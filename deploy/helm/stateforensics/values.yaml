@@ -76,6 +76,22 @@ lab:
   resources:
     requests: { cpu: 50m, memory: 64Mi }
 
+# Prometheus metrics. The API serves /metrics on its HTTP port; worker and connector serve
+# it on metrics.port. Pods carry prometheus.io/* scrape annotations. To require a bearer
+# token on /metrics, put it in a Secret and name it (key SF_METRICS_TOKEN). Alert rules and
+# a Grafana dashboard ship in deploy/observability/.
+metrics:
+  enabled: true
+  port: 9464
+  tokenSecret: ""
+# OpenTelemetry traces: exporter none (default: spans stay in-process and only give
+# correlation ids) or otlp (OTLP over HTTP to otlpEndpoint, e.g. http://otel-collector:4318).
+# Span attributes hold platform ids and enums only, never secrets or record values.
+otel:
+  exporter: none
+  otlpEndpoint: ""
+  sampler: parentbased_always_on
+
 service:
   type: ClusterIP
   port: 8080

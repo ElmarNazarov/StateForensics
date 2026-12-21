@@ -13,6 +13,7 @@ spec:
     metadata:
       labels: {{- include "sf.labels" . | nindent 8 }}
         app.kubernetes.io/component: api
+      {{- include "sf.scrapeAnnotations" (dict "root" . "port" 8080) | nindent 6 }}
     spec:
       {{- $env := list (dict "name" "SF_LISTEN" "value" "0.0.0.0:8080") }}
       {{- if .Values.api.bootstrapAdmin }}{{ $env = append $env (dict "name" "SF_BOOTSTRAP_ADMIN" "value" .Values.api.bootstrapAdmin) }}{{ end }}

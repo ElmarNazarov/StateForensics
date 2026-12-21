@@ -5,6 +5,13 @@
 #   docker compose -f deploy/compose/docker-compose.yml exec api cat /data/bootstrap-admin.token
 #   open http://127.0.0.1:8080 and sign in with that token
 #   files for file sources: deploy/compose/imports/ (see the volumes below)
+#
+# Optional observability profile (Prometheus with the alert rules, Grafana with the
+# dashboard; both on 127.0.0.1 only):
+#   docker compose -f deploy/compose/docker-compose.yml --profile observability up -d
+#   Prometheus http://127.0.0.1:9090, Grafana http://127.0.0.1:3000 (admin / SF_GRAFANA_PASSWORD)
+# Traces: set SF_OTEL_EXPORTER=otlp and OTEL_EXPORTER_OTLP_ENDPOINT on api, worker and
+# connector to send OpenTelemetry spans to your collector (off by default).
 name: stateforensics
 
 x-app: &app
@@ -21,6 +28,8 @@ x-app: &app
     # File sources read only this dedicated, read-only directory, never /data (which holds
     # the bootstrap token, signing key, secrets and CAS). Source locations are relative to it.
     SF_IMPORT_ROOT: /imports
+    # OpenTelemetry traces: none (default) or otlp (OTEL_EXPORTER_OTLP_* select the collector).
+    SF_OTEL_EXPORTER: ${SF_OTEL_EXPORTER:-none}
   volumes:
     - sfdata:/data
     # Import directory: put CSV/JSONL/XLSX files for file sources in deploy/compose/imports/
@@ -66,11 +75,46 @@ services:
   worker:
     <<: *app
     entrypoint: ["/usr/local/bin/stateforensics-worker"]
+    environment:
+      <<: *env
+      # /metrics for Prometheus on the internal network only (not published).
+      SF_METRICS_LISTEN: 0.0.0.0:9464
     networks: [core, lab]
 
   connector:
     <<: *app
     entrypoint: ["/usr/local/bin/stateforensics-connector"]
+    environment:
+      <<: *env
+      SF_METRICS_LISTEN: 0.0.0.0:9464
+    networks: [core]
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [observability]
+    restart: unless-stopped
+    volumes:
+      - ../observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/prometheus/alerts.yaml:/etc/prometheus/rules/stateforensics.yaml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks: [core]
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    profiles: [observability]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${SF_GRAFANA_PASSWORD:-local-dev-only}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../observability/grafana/stateforensics-overview.json:/var/lib/grafana/dashboards/stateforensics-overview.json:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on: [prometheus]
     networks: [core]
 
   lab:

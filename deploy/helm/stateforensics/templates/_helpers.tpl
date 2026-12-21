@@ -37,11 +37,37 @@ an existing S3 install is never moved to a new ReadWriteMany claim by an upgrade
 - name: SF_LAB_ALLOW_HOSTS
   value: "{{ include "sf.name" . }}-lab"
 {{- end }}
+{{- with .Values.otel }}
+- name: SF_OTEL_EXPORTER
+  value: {{ .exporter | default "none" | quote }}
+{{- if eq (.exporter | default "none") "otlp" }}
+{{- if .otlpEndpoint }}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: {{ .otlpEndpoint | quote }}
+{{- end }}
+- name: OTEL_TRACES_SAMPLER
+  value: {{ .sampler | default "parentbased_always_on" | quote }}
+{{- end }}
+{{- end }}
+{{- if and .Values.metrics .Values.metrics.enabled .Values.metrics.tokenSecret }}
+- name: SF_METRICS_TOKEN
+  valueFrom:
+    secretKeyRef: { name: {{ .Values.metrics.tokenSecret | quote }}, key: SF_METRICS_TOKEN }
+{{- end }}
 {{- if .Values.s3.enabled }}
 - name: SF_S3_ENDPOINT
   value: {{ .Values.s3.endpoint | quote }}
 - name: SF_S3_BUCKET
   value: {{ .Values.s3.bucket | quote }}
+{{- end }}
+{{- end -}}
+{{- /* Prometheus scrape annotations for a pod template (port: where /metrics is served). */ -}}
+{{- define "sf.scrapeAnnotations" -}}
+{{- if and .root.Values.metrics .root.Values.metrics.enabled -}}
+annotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: {{ .port | quote }}
+  prometheus.io/path: /metrics
 {{- end }}
 {{- end -}}
 {{- define "sf.pod" -}}
