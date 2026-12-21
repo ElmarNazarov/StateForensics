@@ -96,7 +96,10 @@ fn safe_path(p: &str) -> bool {
 }
 
 pub fn generate_keypair() -> (String, String) {
-    let sk = SigningKey::generate(&mut rand_core::OsRng);
+    use rand_core::RngCore;
+    let mut seed = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut seed);
+    let sk = SigningKey::from_bytes(&seed);
     (B64.encode(sk.to_bytes()), B64.encode(sk.verifying_key().to_bytes()))
 }
 
@@ -163,7 +166,7 @@ pub fn verify_bundle(bytes: &[u8], trusted_keys: &[String], limits: BundleLimits
     let mut contents: BTreeMap<String, String> = BTreeMap::new();
     for i in 0..za.len() {
         let mut f = za.by_index(i).map_err(|e| BundleError::Format(e.to_string()))?;
-        let name = f.name().to_string();
+        let name = f.name().map_err(|e| BundleError::Format(e.to_string()))?.to_string();
         if !safe_path(&name) {
             return Err(BundleError::UnsafePath(name));
         }
