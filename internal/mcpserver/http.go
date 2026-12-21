@@ -21,6 +21,11 @@ import (
 // project scopes are the caller's own and never widened. newClient returns an API client for
 // a caller token (remote API or the in-process handler).
 func HTTPHandler(newClient func(token string) *client.Client) http.Handler {
+	return HTTPHandlerWithOptions(newClient, Options{})
+}
+
+// HTTPHandlerWithOptions is HTTPHandler with server options (resources/list page size).
+func HTTPHandlerWithOptions(newClient func(token string) *client.Client, o Options) http.Handler {
 	verify := func(ctx context.Context, tok string, _ *http.Request) (*mcpauth.TokenInfo, error) {
 		var p sfauth.Principal
 		if err := newClient(tok).Get(ctx, "/v1/whoami", &p); err != nil {
@@ -40,7 +45,7 @@ func HTTPHandler(newClient func(token string) *client.Client) http.Handler {
 		if tok == "" {
 			return nil
 		}
-		return New(newClient(tok))
+		return NewWithOptions(newClient(tok), o)
 	}, nil)
 	// The API re-authenticates every call, so expiry is enforced there; whoami carries none.
 	return mcpauth.RequireBearerToken(verify, &mcpauth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)

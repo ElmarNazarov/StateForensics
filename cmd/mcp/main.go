@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -32,6 +33,15 @@ func main() {
 	certFile := flag.String("tls-cert", os.Getenv("SF_MCP_TLS_CERT"), "TLS certificate for -http")
 	keyFile := flag.String("tls-key", os.Getenv("SF_MCP_TLS_KEY"), "TLS key for -http")
 	flag.Parse()
+	// SF_MCP_PAGE_SIZE: resources per resources/list page (default 100, capped at 1000).
+	var mopts mcpserver.Options
+	if v := os.Getenv("SF_MCP_PAGE_SIZE"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			fail(errors.New("SF_MCP_PAGE_SIZE must be a positive integer"))
+		}
+		mopts.PageSize = n
+	}
 	// stdout carries the stdio protocol: logs go to stderr only.
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -75,19 +85,19 @@ func main() {
 				fail(err)
 			}
 			slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-			if err := mcpserver.New(newClient(tok)).Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
+			if err := mcpserver.NewWithOptions(newClient(tok), mopts).Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 				fail(err)
 			}
 			return
 		}
 	}
 	if *httpAddr == "" {
-		if err := mcpserver.New(newClient(os.Getenv("SF_TOKEN"))).Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
+		if err := mcpserver.NewWithOptions(newClient(os.Getenv("SF_TOKEN")), mopts).Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 			fail(err)
 		}
 		return
 	}
-	if err := serveHTTP(ctx, *httpAddr, *certFile, *keyFile, mcpserver.HTTPHandler(newClient)); err != nil {
+	if err := serveHTTP(ctx, *httpAddr, *certFile, *keyFile, mcpserver.HTTPHandlerWithOptions(newClient, mopts)); err != nil {
 		fail(err)
 	}
 }
