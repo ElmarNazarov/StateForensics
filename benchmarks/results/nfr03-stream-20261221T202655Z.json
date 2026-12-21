@@ -1,0 +1,1033 @@
+{
+  "requirement": "SF-NFR-03",
+  "status": "met",
+  "measured": true,
+  "date": "2026-12-21T20:26:55Z",
+  "topology": {
+    "broker": "Redpanda (single node, local container)",
+    "connector_containers": 1,
+    "metadata": "PostgreSQL 17 (single local container)",
+    "simulation": "single Docker host; worker containers stand in for nodes",
+    "worker_containers": 3
+  },
+  "workload": {
+    "logical_fields": 10,
+    "measured_window_s": 908.1201967239999,
+    "partitions_per_topic": 4,
+    "payload_bytes_approx": 1024,
+    "sources": 3,
+    "target_events_per_s": 5000,
+    "warmup_s": 60
+  },
+  "summary": {
+    "accepted": 4849403,
+    "backlog_slope_events_per_s": 2.1,
+    "drain_after_stop_s": 10,
+    "max_backlog_events": 29373,
+    "offered_per_s": 5000,
+    "produce_failures": 0,
+    "produced": 4849403,
+    "sustained_accepted_per_s": 4998.9,
+    "window_rate_min": 4033.6,
+    "window_rate_p05": 4284.3,
+    "window_rate_p50": 4978.1
+  },
+  "gates": {
+    "backlog_bounded": true,
+    "backlog_drained_after_stop": true,
+    "measured_window_ge_15min": true,
+    "no_loss_accepted_eq_produced": true,
+    "sustained_accepted_ge_target": true
+  },
+  "environment": {
+    "cpus_visible": "20",
+    "go": "go1.27.5",
+    "host": "30 other containers running on the Docker host at start",
+    "limits": "worker containers: SF_WORKER_CPUS CPUs and 1 GiB each; broker 2 cores/1 GiB; PostgreSQL shared_buffers 256 MB",
+    "os_arch": "linux/amd64"
+  },
+  "notes": [
+    "Single-host simulation: the 3 worker containers, connector, broker and database share one Docker host, so this is not the 3-node reference cluster of the specification.",
+    "Accepted = events durably appended to the PostgreSQL ledger (unique by source/partition/offset), counted by the driver from the database.",
+    "Backlog = events acknowledged by the broker minus accepted events; bounded means its linear trend over the measured window stays within 1% of the target rate."
+  ],
+  "samples": [
+    {
+      "t_s": 5.95e-7,
+      "produced": 0,
+      "accepted": 0,
+      "backlog": 0,
+      "accepted_per_s_window": 0,
+      "jobs": {
+        "QUEUED": 2
+      }
+    },
+    {
+      "t_s": 10.008809856,
+      "produced": 49926,
+      "accepted": 30000,
+      "backlog": 19926,
+      "accepted_per_s_window": 2997.3595477433087,
+      "jobs": {
+        "RUNNING": 3
+      }
+    },
+    {
+      "t_s": 20.038611703,
+      "produced": 100103,
+      "accepted": 85000,
+      "backlog": 15103,
+      "accepted_per_s_window": 5483.657687260388,
+      "jobs": {
+        "RUNNING": 3
+      }
+    },
+    {
+      "t_s": 30.086110441,
+      "produced": 150303,
+      "accepted": 136067,
+      "backlog": 14236,
+      "accepted_per_s_window": 5082.558488598042,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 2
+      }
+    },
+    {
+      "t_s": 40.165102662,
+      "produced": 200705,
+      "accepted": 191067,
+      "backlog": 9638,
+      "accepted_per_s_window": 5456.89477618657,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 2
+      }
+    },
+    {
+      "t_s": 50.230329884,
+      "produced": 251100,
+      "accepted": 235368,
+      "backlog": 15732,
+      "accepted_per_s_window": 4401.390949542541,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 3
+      }
+    },
+    {
+      "t_s": 60.320902452,
+      "produced": 301503,
+      "accepted": 285368,
+      "backlog": 16135,
+      "accepted_per_s_window": 4955.120203838963,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 3
+      }
+    },
+    {
+      "t_s": 70.43888357,
+      "produced": 352101,
+      "accepted": 335368,
+      "backlog": 16733,
+      "accepted_per_s_window": 4941.697302740507,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 3
+      }
+    },
+    {
+      "t_s": 80.607437083,
+      "produced": 402993,
+      "accepted": 385368,
+      "backlog": 17625,
+      "accepted_per_s_window": 4917.120211451656,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 5
+      }
+    },
+    {
+      "t_s": 90.732299365,
+      "produced": 453504,
+      "accepted": 435368,
+      "backlog": 18136,
+      "accepted_per_s_window": 4938.338775124877,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 5
+      }
+    },
+    {
+      "t_s": 100.975754096,
+      "produced": 504800,
+      "accepted": 490368,
+      "backlog": 14432,
+      "accepted_per_s_window": 5369.282282622116,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 6
+      }
+    },
+    {
+      "t_s": 111.115512935,
+      "produced": 555502,
+      "accepted": 540368,
+      "backlog": 15134,
+      "accepted_per_s_window": 4931.083746063837,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 6
+      }
+    },
+    {
+      "t_s": 121.347392068,
+      "produced": 606602,
+      "accepted": 595368,
+      "backlog": 11234,
+      "accepted_per_s_window": 5375.356694999768,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 6
+      }
+    },
+    {
+      "t_s": 131.53882107,
+      "produced": 657601,
+      "accepted": 640368,
+      "backlog": 17233,
+      "accepted_per_s_window": 4415.475002687947,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 8
+      }
+    },
+    {
+      "t_s": 141.927196932,
+      "produced": 709502,
+      "accepted": 690368,
+      "backlog": 19134,
+      "accepted_per_s_window": 4813.071905002673,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 9
+      }
+    },
+    {
+      "t_s": 152.306385703,
+      "produced": 761401,
+      "accepted": 745368,
+      "backlog": 16033,
+      "accepted_per_s_window": 5299.065390704993,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 9
+      }
+    },
+    {
+      "t_s": 162.624737724,
+      "produced": 813001,
+      "accepted": 800368,
+      "backlog": 12633,
+      "accepted_per_s_window": 5330.308550053678,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 9
+      }
+    },
+    {
+      "t_s": 172.905087694,
+      "produced": 864404,
+      "accepted": 850368,
+      "backlog": 14036,
+      "accepted_per_s_window": 4863.647652648929,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 11
+      }
+    },
+    {
+      "t_s": 183.379176714,
+      "produced": 916804,
+      "accepted": 900368,
+      "backlog": 16436,
+      "accepted_per_s_window": 4773.6848430948285,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 11
+      }
+    },
+    {
+      "t_s": 193.926976314,
+      "produced": 969503,
+      "accepted": 949368,
+      "backlog": 20135,
+      "accepted_per_s_window": 4645.518672918288,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 13
+      }
+    },
+    {
+      "t_s": 204.453150281,
+      "produced": 1022105,
+      "accepted": 1009368,
+      "backlog": 12737,
+      "accepted_per_s_window": 5700.076797904206,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 13
+      }
+    },
+    {
+      "t_s": 214.860343406,
+      "produced": 1074201,
+      "accepted": 1059368,
+      "backlog": 14833,
+      "accepted_per_s_window": 4804.369381777956,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 13
+      }
+    },
+    {
+      "t_s": 225.290894252,
+      "produced": 1126401,
+      "accepted": 1109368,
+      "backlog": 17033,
+      "accepted_per_s_window": 4793.61068635934,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 14
+      }
+    },
+    {
+      "t_s": 235.737188578,
+      "produced": 1178604,
+      "accepted": 1164368,
+      "backlog": 14236,
+      "accepted_per_s_window": 5265.024924973564,
+      "jobs": {
+        "QUEUED": 1,
+        "RUNNING": 2,
+        "SUCCEEDED": 15
+      }
+    },
+    {
+      "t_s": 246.316658382,
+      "produced": 1231502,
+      "accepted": 1219368,
+      "backlog": 12134,
+      "accepted_per_s_window": 5198.748237761872,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 16
+      }
+    },
+    {
+      "t_s": 256.785582904,
+      "produced": 1283800,
+      "accepted": 1269368,
+      "backlog": 14432,
+      "accepted_per_s_window": 4776.0397827806555,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 16
+      }
+    },
+    {
+      "t_s": 267.1924721,
+      "produced": 1335904,
+      "accepted": 1324368,
+      "backlog": 11536,
+      "accepted_per_s_window": 5284.9606605920335,
+      "jobs": {
+        "RUNNING": 2,
+        "SUCCEEDED": 17
+      }
+    },
+    {
+      "t_s": 277.643698513,
+      "produced": 1388101,
+      "accepted": 1370569,
+      "backlog": 17532,
+      "accepted_per_s_window": 4420.629519855363,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 19
+      }
+    },
+    {
+      "t_s": 288.108944364,
+      "produced": 1440501,
+      "accepted": 1428369,
+      "backlog": 12132,
+      "accepted_per_s_window": 5523.042728563978,
+      "jobs": {
+        "SUCCEEDED": 23
+      }
+    },
+    {
+      "t_s": 298.655178953,
+      "produced": 1493200,
+      "accepted": 1480302,
+      "backlog": 12898,
+      "accepted_per_s_window": 4924.316784510703,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 23
+      }
+    },
+    {
+      "t_s": 309.158549805,
+      "produced": 1545704,
+      "accepted": 1525302,
+      "backlog": 20402,
+      "accepted_per_s_window": 4284.338869309881,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 23
+      }
+    },
+    {
+      "t_s": 319.722922216,
+      "produced": 1598501,
+      "accepted": 1585302,
+      "backlog": 13199,
+      "accepted_per_s_window": 5679.466575555975,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 23
+      }
+    },
+    {
+      "t_s": 330.289002228,
+      "produced": 1651400,
+      "accepted": 1630302,
+      "backlog": 21098,
+      "accepted_per_s_window": 4258.911530945524,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 23
+      }
+    },
+    {
+      "t_s": 341.095583407,
+      "produced": 1705400,
+      "accepted": 1685302,
+      "backlog": 20098,
+      "accepted_per_s_window": 5089.491217340728,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 26
+      }
+    },
+    {
+      "t_s": 351.848583319,
+      "produced": 1759203,
+      "accepted": 1745302,
+      "backlog": 13901,
+      "accepted_per_s_window": 5579.838230356712,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 26
+      }
+    },
+    {
+      "t_s": 362.545805996,
+      "produced": 1811957,
+      "accepted": 1795302,
+      "backlog": 16655,
+      "accepted_per_s_window": 4674.110421904601,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 26
+      }
+    },
+    {
+      "t_s": 373.378102662,
+      "produced": 1866801,
+      "accepted": 1855302,
+      "backlog": 11499,
+      "accepted_per_s_window": 5538.991577688762,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 26
+      }
+    },
+    {
+      "t_s": 383.663173339,
+      "produced": 1918201,
+      "accepted": 1900302,
+      "backlog": 17899,
+      "accepted_per_s_window": 4375.27377430971,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 26
+      }
+    },
+    {
+      "t_s": 394.074235598,
+      "produced": 1970305,
+      "accepted": 1955302,
+      "backlog": 15003,
+      "accepted_per_s_window": 5282.842291376626,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 29
+      }
+    },
+    {
+      "t_s": 404.550227482,
+      "produced": 2022605,
+      "accepted": 2005302,
+      "backlog": 17303,
+      "accepted_per_s_window": 4772.817748777072,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 29
+      }
+    },
+    {
+      "t_s": 415.292506676,
+      "produced": 2076400,
+      "accepted": 2065302,
+      "backlog": 11098,
+      "accepted_per_s_window": 5585.40686910395,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 29
+      }
+    },
+    {
+      "t_s": 426.049119738,
+      "produced": 2130202,
+      "accepted": 2110302,
+      "backlog": 19900,
+      "accepted_per_s_window": 4183.472970592577,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 29
+      }
+    },
+    {
+      "t_s": 436.861927594,
+      "produced": 2184205,
+      "accepted": 2170302,
+      "backlog": 13903,
+      "accepted_per_s_window": 5548.97495627892,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 32
+      }
+    },
+    {
+      "t_s": 447.619281941,
+      "produced": 2238000,
+      "accepted": 2223269,
+      "backlog": 14731,
+      "accepted_per_s_window": 4923.794298434674,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 33
+      }
+    },
+    {
+      "t_s": 458.517850083,
+      "produced": 2292503,
+      "accepted": 2278269,
+      "backlog": 14234,
+      "accepted_per_s_window": 5046.53448814488,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 33
+      }
+    },
+    {
+      "t_s": 469.808374827,
+      "produced": 2349002,
+      "accepted": 2333269,
+      "backlog": 15733,
+      "accepted_per_s_window": 4871.341345691471,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 33
+      }
+    },
+    {
+      "t_s": 480.468567726,
+      "produced": 2402303,
+      "accepted": 2388269,
+      "backlog": 14034,
+      "accepted_per_s_window": 5159.38130961584,
+      "jobs": {
+        "RUNNING": 1,
+        "SUCCEEDED": 35
+      }
+    },
+    {
+      "t_s": 491.384570111,
+      "produced": 2456802,
+      "accepted": 2438269,
+      "backlog": 18533,
+      "accepted_per_s_window": 4580.43139205488,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 36
+      }
+    },
+    {
+      "t_s": 502.303429108,
+      "produced": 2511403,
+      "accepted": 2493269,
+      "backlog": 18134,
+      "accepted_per_s_window": 5037.156356274187,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 36
+      }
+    },
+    {
+      "t_s": 513.535975209,
+      "produced": 2567601,
+      "accepted": 2548269,
+      "backlog": 19332,
+      "accepted_per_s_window": 4896.485579089114,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 36
+      }
+    },
+    {
+      "t_s": 524.408032262,
+      "produced": 2621919,
+      "accepted": 2603269,
+      "backlog": 18650,
+      "accepted_per_s_window": 5058.840266555006,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 36
+      }
+    },
+    {
+      "t_s": 535.497277011,
+      "produced": 2677302,
+      "accepted": 2663269,
+      "backlog": 14033,
+      "accepted_per_s_window": 5410.648006971836,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 38
+      }
+    },
+    {
+      "t_s": 546.660448819,
+      "produced": 2733219,
+      "accepted": 2718269,
+      "backlog": 14950,
+      "accepted_per_s_window": 4926.9151228672445,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 39
+      }
+    },
+    {
+      "t_s": 557.609956012,
+      "produced": 2787902,
+      "accepted": 2768269,
+      "backlog": 19633,
+      "accepted_per_s_window": 4566.41555813258,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 39
+      }
+    },
+    {
+      "t_s": 569.152820401,
+      "produced": 2845505,
+      "accepted": 2828269,
+      "backlog": 17236,
+      "accepted_per_s_window": 5198.016538873856,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 39
+      }
+    },
+    {
+      "t_s": 580.020646441,
+      "produced": 2900003,
+      "accepted": 2888269,
+      "backlog": 11734,
+      "accepted_per_s_window": 5520.883365188612,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 41
+      }
+    },
+    {
+      "t_s": 590.855256515,
+      "produced": 2954200,
+      "accepted": 2938269,
+      "backlog": 15931,
+      "accepted_per_s_window": 4614.840742629615,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 42
+      }
+    },
+    {
+      "t_s": 601.666477616,
+      "produced": 3008204,
+      "accepted": 2993269,
+      "backlog": 14935,
+      "accepted_per_s_window": 5087.306927328745,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 42
+      }
+    },
+    {
+      "t_s": 612.6059935,
+      "produced": 3062903,
+      "accepted": 3048269,
+      "backlog": 14634,
+      "accepted_per_s_window": 5027.644786406161,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 42
+      }
+    },
+    {
+      "t_s": 623.81791385,
+      "produced": 3119004,
+      "accepted": 3103269,
+      "backlog": 15735,
+      "accepted_per_s_window": 4905.493285991809,
+      "jobs": {
+        "RUNNING": 2,
+        "SUCCEEDED": 43
+      }
+    },
+    {
+      "t_s": 634.928499301,
+      "produced": 3174603,
+      "accepted": 3158269,
+      "backlog": 16334,
+      "accepted_per_s_window": 4950.234192659008,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 45
+      }
+    },
+    {
+      "t_s": 646.282749961,
+      "produced": 3231305,
+      "accepted": 3218269,
+      "backlog": 13036,
+      "accepted_per_s_window": 5284.364578225697,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 45
+      }
+    },
+    {
+      "t_s": 658.07807458,
+      "produced": 3290303,
+      "accepted": 3278269,
+      "backlog": 12034,
+      "accepted_per_s_window": 5086.761232781302,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 45
+      }
+    },
+    {
+      "t_s": 668.956470186,
+      "produced": 3344702,
+      "accepted": 3328269,
+      "backlog": 16433,
+      "accepted_per_s_window": 4596.266013015953,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 45
+      }
+    },
+    {
+      "t_s": 679.830601898,
+      "produced": 3399003,
+      "accepted": 3383269,
+      "backlog": 15734,
+      "accepted_per_s_window": 5057.875098138223,
+      "jobs": {
+        "RUNNING": 2,
+        "SUCCEEDED": 48
+      }
+    },
+    {
+      "t_s": 691.121860024,
+      "produced": 3455502,
+      "accepted": 3443269,
+      "backlog": 12233,
+      "accepted_per_s_window": 5313.845395301044,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 48
+      }
+    },
+    {
+      "t_s": 702.170303735,
+      "produced": 3510804,
+      "accepted": 3498269,
+      "backlog": 12535,
+      "accepted_per_s_window": 4978.076681084154,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 48
+      }
+    },
+    {
+      "t_s": 712.961851539,
+      "produced": 3564703,
+      "accepted": 3549602,
+      "backlog": 15101,
+      "accepted_per_s_window": 4756.778261314155,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 51
+      }
+    },
+    {
+      "t_s": 723.926524997,
+      "produced": 3619505,
+      "accepted": 3604602,
+      "backlog": 14903,
+      "accepted_per_s_window": 5016.109254021711,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 51
+      }
+    },
+    {
+      "t_s": 736.8861439,
+      "produced": 3684304,
+      "accepted": 3669602,
+      "backlog": 14702,
+      "accepted_per_s_window": 5015.579585056577,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 51
+      }
+    },
+    {
+      "t_s": 748.169823923,
+      "produced": 3740803,
+      "accepted": 3719602,
+      "backlog": 21201,
+      "accepted_per_s_window": 4431.178471747067,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 51
+      }
+    },
+    {
+      "t_s": 759.430475758,
+      "produced": 3797103,
+      "accepted": 3774602,
+      "backlog": 22501,
+      "accepted_per_s_window": 4884.264321986305,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 54
+      }
+    },
+    {
+      "t_s": 771.117842418,
+      "produced": 3855504,
+      "accepted": 3834602,
+      "backlog": 20902,
+      "accepted_per_s_window": 5133.748409327278,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 54
+      }
+    },
+    {
+      "t_s": 782.49756828,
+      "produced": 3912401,
+      "accepted": 3894602,
+      "backlog": 17799,
+      "accepted_per_s_window": 5272.534745354138,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 54
+      }
+    },
+    {
+      "t_s": 793.485230476,
+      "produced": 3967300,
+      "accepted": 3954602,
+      "backlog": 12698,
+      "accepted_per_s_window": 5460.670243561258,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 54
+      }
+    },
+    {
+      "t_s": 804.765219235,
+      "produced": 4023704,
+      "accepted": 4009602,
+      "backlog": 14102,
+      "accepted_per_s_window": 4875.891383855923,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 57
+      }
+    },
+    {
+      "t_s": 817.16095911,
+      "produced": 4085701,
+      "accepted": 4059602,
+      "backlog": 26099,
+      "accepted_per_s_window": 4033.643857019062,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 57
+      }
+    },
+    {
+      "t_s": 831.537521294,
+      "produced": 4157605,
+      "accepted": 4134602,
+      "backlog": 23003,
+      "accepted_per_s_window": 5216.824372899738,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 57
+      }
+    },
+    {
+      "t_s": 849.737576232,
+      "produced": 4248602,
+      "accepted": 4239602,
+      "backlog": 9000,
+      "accepted_per_s_window": 5769.213354448174,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 60
+      }
+    },
+    {
+      "t_s": 863.114073518,
+      "produced": 4315403,
+      "accepted": 4299602,
+      "backlog": 15801,
+      "accepted_per_s_window": 4485.479174192831,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 60
+      }
+    },
+    {
+      "t_s": 877.840571179,
+      "produced": 4389102,
+      "accepted": 4372835,
+      "backlog": 16267,
+      "accepted_per_s_window": 4972.872823247196,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 61
+      }
+    },
+    {
+      "t_s": 890.91731444,
+      "produced": 4454502,
+      "accepted": 4440636,
+      "backlog": 13866,
+      "accepted_per_s_window": 5184.853647942225,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 63
+      }
+    },
+    {
+      "t_s": 907.613139765,
+      "produced": 4538001,
+      "accepted": 4508628,
+      "backlog": 29373,
+      "accepted_per_s_window": 4072.395265072052,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 65
+      }
+    },
+    {
+      "t_s": 923.625569747,
+      "produced": 4618001,
+      "accepted": 4603628,
+      "backlog": 14373,
+      "accepted_per_s_window": 5932.890892062746,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 65
+      }
+    },
+    {
+      "t_s": 935.080382599,
+      "produced": 4675305,
+      "accepted": 4661313,
+      "backlog": 13992,
+      "accepted_per_s_window": 5035.874504918524,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 68
+      }
+    },
+    {
+      "t_s": 946.195694032,
+      "produced": 4730903,
+      "accepted": 4711313,
+      "backlog": 19590,
+      "accepted_per_s_window": 4498.299512468555,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 68
+      }
+    },
+    {
+      "t_s": 957.056415502,
+      "produced": 4785202,
+      "accepted": 4769201,
+      "backlog": 16001,
+      "accepted_per_s_window": 5330.032646532806,
+      "jobs": {
+        "QUEUED": 1,
+        "RUNNING": 2,
+        "SUCCEEDED": 71
+      }
+    },
+    {
+      "t_s": 968.441099176,
+      "produced": 4842101,
+      "accepted": 4824952,
+      "backlog": 17149,
+      "accepted_per_s_window": 4897.017923064729,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 73
+      }
+    },
+    {
+      "t_s": 979.892385031,
+      "produced": 4849403,
+      "accepted": 4849403,
+      "backlog": 0,
+      "accepted_per_s_window": 2135.2187264912113,
+      "jobs": {
+        "RUNNING": 3,
+        "SUCCEEDED": 82
+      }
+    }
+  ]
+}

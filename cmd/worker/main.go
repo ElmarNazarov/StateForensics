@@ -1,5 +1,9 @@
 // Command stateforensics-worker executes queued jobs (ingest, reconcile, rehearse) with
 // leases and heartbeats, reaps expired leases, fires approved schedules and applies retention.
+//
+// Team profile: SF_WORKER_POOLS selects the pools it serves ("core" for ingest and
+// reconciliation, "lab" for rehearsals; default every pool), SF_QUOTA_* the cluster-wide
+// quotas, and SF_CLICKHOUSE_URL an optional analytical index kept in sync by core workers.
 package main
 
 import (
@@ -11,8 +15,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/stateforensics/stateforensics/internal/analytics"
 	"github.com/stateforensics/stateforensics/internal/daemon"
 	sfrt "github.com/stateforensics/stateforensics/internal/runtime"
+	"github.com/stateforensics/stateforensics/internal/service"
 	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
@@ -45,7 +51,16 @@ func main() {
 		}()
 	}
 	host, _ := os.Hostname()
-	slog.Info("worker started", "owner", host)
+	pools := rt.Svc.Jobs.Pools
+	if len(pools) == 0 {
+		pools = service.KnownPools
+	}
+	slog.Info("worker started", "owner", host, "pools", pools, "quota", rt.Svc.Jobs.Quota)
+	if rt.Svc.Jobs.Serves(service.PoolCore) {
+		if ch := analytics.FromEnv(); ch != nil {
+			go daemon.Analytics(ctx, rt.Svc, ch, time.Duration(daemon.EnvInt("SF_CLICKHOUSE_SYNC_SECONDS", 60))*time.Second)
+		}
+	}
 	daemon.Worker(ctx, rt.Svc, "worker-"+host, daemon.EnvInt("SF_WORKER_CONCURRENCY", 4))
 	slog.Info("worker drained")
 }
