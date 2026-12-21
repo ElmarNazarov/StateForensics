@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/plan/validated-plan.v1.json",
+  "title": "ValidatedPlan manifest v1 (spec §7)",
+  "description": "Versions, candidate and rejected alternatives, action graph, effect diff, lab evidence (checks, environment fingerprint, state digests, trial artifact), risks and limits, evidence digests and the read-only validation recipe of a recovery plan. It never claims a globally minimal correction or that a source changed.",
+  "type": "object",
+  "required": ["schema", "plan_id", "project_id", "finding_ids", "case_digest", "verdict", "versions", "candidates", "rejected", "selected", "action_graph", "effect_diff", "checks", "risks", "evidence_digests", "validation_recipe", "claims", "live_state_warning", "generated_at"],
+  "properties": {
+    "schema": {"const": "validated-plan/v1"},
+    "plan_id": {"type": "string"},
+    "project_id": {"type": "string"},
+    "finding_ids": {"type": "array", "items": {"type": "string"}},
+    "finding_signatures": {"type": ["array", "null"], "items": {"type": "string"}},
+    "case_digest": {"type": "string"},
+    "precondition_hash": {"type": "string"},
+    "verdict": {"enum": ["MODEL_ONLY", "LAB_VERIFIED", "FAILED", "UNKNOWN", "POLICY_DENIED", "NEEDS_REVIEW"]},
+    "state": {"type": "string"},
+    "versions": {"type": "object", "properties": {
+      "ruleset_id": {"type": "string"}, "reconciliation_id": {"type": "string"}, "crosswalk_revision": {"type": "integer"}, "cutoff": {"type": "string"},
+      "catalog_version": {"type": "integer"},
+      "invariants": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "version": {"type": "integer"}}}}
+    }},
+    "candidates": {"type": ["array", "null"], "maxItems": 10, "items": {"type": "object"}},
+    "rejected": {"type": ["array", "null"], "items": {"type": "object", "properties": {"id": {"type": "string"}, "reasons": {"type": "array", "items": {"type": "string"}}}}},
+    "manual_proposals": {"type": ["array", "null"], "items": {"type": "object"}},
+    "selected": {"type": "string"},
+    "action_graph": {"type": "array", "maxItems": 100, "items": {"type": "object", "required": ["index", "kind", "adapter", "logical_id", "idempotency_key", "depends_on"], "properties": {
+      "index": {"type": "integer", "minimum": 0},
+      "kind": {"enum": ["replay_event", "regenerate_projection", "rerun_backfill", "compensating_event", "recompute_view"]},
+      "adapter": {"type": "string"}, "logical_id": {"type": "string"}, "idempotency_key": {"type": "string"},
+      "depends_on": {"type": "array", "items": {"type": "integer", "minimum": 0}}
+    }}},
+    "effect_diff": {"type": "array", "items": {"type": "object", "required": ["logical_id", "source", "field"], "properties": {
+      "logical_id": {"type": "string", "description": "synthetic lab id (see trial.lab_targets)"}, "source": {"type": "string"}, "field": {"type": "string"},
+      "before": {}, "after": {}
+    }}},
+    "trial": {"type": "object", "properties": {
+      "id": {"type": "string"}, "profile": {"type": "string"}, "verdict": {"type": "string"},
+      "environment": {"type": "object", "properties": {"profile": {"type": "string"}, "fixture_version": {"type": "string"}, "fingerprint": {"type": "string"}, "network": {"type": "string"}, "auth": {"type": "string"}, "host": {"type": "string"}}},
+      "observations": {}, "state_digests": {"type": ["object", "null"], "additionalProperties": {"type": "string"}}, "artifact": {"type": "string"},
+      "lab_targets": {"type": ["object", "null"], "additionalProperties": {"type": "string"}}, "finished_at": {"type": ["string", "null"]}
+    }},
+    "checks": {"type": "object", "additionalProperties": {"type": "object", "properties": {"passed": {"type": "boolean"}, "executed": {"type": "boolean"}, "detail": {"type": "string"}}}},
+    "limits": {"type": ["object", "null"], "properties": {
+      "max_candidates": {"type": "integer", "maximum": 10}, "max_actions": {"type": "integer", "maximum": 100}, "max_entities": {"type": "integer", "maximum": 1000},
+      "max_wall_seconds": {"type": "integer", "maximum": 1800}, "max_labs": {"type": "integer", "maximum": 2}
+    }},
+    "rollback": {"type": ["array", "null"], "items": {"type": "object"}},
+    "risks": {"type": "array", "items": {"type": "string"}},
+    "evidence_digests": {"type": "object", "additionalProperties": {"type": "string"}},
+    "validation_recipe": {"type": "object", "required": ["command", "steps"], "properties": {"command": {"type": "string"}, "api": {"type": "string"}, "steps": {"type": "array", "items": {"type": "string"}}, "expected_targets": {"type": "array"}}},
+    "claims": {"type": "array", "items": {"type": "string"}},
+    "live_state_warning": {"type": "string"},
+    "generated_at": {"type": "string", "format": "date-time"}
+  }
+}
