@@ -25,9 +25,23 @@ import (
 // PurgeExpired applies retention: expired quarantine records and artifacts (CAS + metadata)
 // are deleted unless the project is under legal hold, and ledger history older than the
 // sanitized retention period that newer events superseded is purged (purgeSupersededEvents;
-// the events that define current state are kept). Returns counts per kind.
+// the events that define current state are kept). Audit retention then prunes expired events
+// from the head of the audit chain behind a signed checkpoint and redacts the detail of
+// expired events it cannot prune yet (purgeExpiredAudit). Returns counts per kind.
 func (s *Service) PurgeExpired(ctx context.Context) map[string]int {
 	out := map[string]int{}
+	defer func() {
+		ar, err := s.purgeExpiredAudit(ctx)
+		if err != nil {
+			s.audit(ctx, storage.GlobalProject, "retention.error", "audit", map[string]string{"error": err.Error()})
+		}
+		if ar.Pruned > 0 {
+			out["audit_pruned"] = ar.Pruned
+		}
+		if ar.Redacted > 0 {
+			out["audit_redacted"] = ar.Redacted
+		}
+	}()
 	var projects []domain.Project
 	_ = listAll(ctx, s.Store, storage.KProject, "*", nil, &projects)
 	for _, pr := range projects {
@@ -242,7 +256,10 @@ func (s *Service) Restore(ctx context.Context, r io.Reader) error {
 		}
 		detail["replaced_head_seq"], detail["replaced_head_hash"], detail["replaced_audit_archive"] = current[n-1].Seq, current[n-1].Hash, d
 	}
-	if err := s.Store.Restore(ctx, bytes.NewReader(b)); err != nil {
+	// A backup whose audit chain was pruned starts at a checkpoint; it must carry this
+	// deployment's signature, so a forged checkpoint cannot hide removed events.
+	vctx := storage.WithCheckpointVerifier(ctx, func(cp storage.AuditCheckpoint) error { return s.VerifyAuditCheckpoint(ctx, cp) })
+	if err := s.Store.Restore(vctx, bytes.NewReader(b)); err != nil {
 		if errors.Is(err, storage.ErrInvalidBackup) {
 			return Invalid("%v", err)
 		}

@@ -34,6 +34,12 @@ type FileStore struct {
 	leases   map[string]lease
 	idem     map[string][2]string
 	lock     *os.File // exclusive inter-process lock on dir (nil in memory mode)
+	auditCP  AuditCheckpoint
+	// Transactional outbox: persisted with the objects snapshot, so a job write and its
+	// outbox event land in the same atomic file replacement.
+	outbox    []OutboxEvent
+	outboxSeq int64
+	outboxPos map[string]int64
 }
 
 type lease struct {
@@ -42,7 +48,8 @@ type lease struct {
 }
 
 func NewFileStore(dir string) (*FileStore, error) {
-	s := &FileStore{dir: dir, objects: map[objKey]json.RawMessage{}, events: map[string][]domain.LedgerEvent{}, byOffset: map[string]string{}, byID: map[string]string{}, leases: map[string]lease{}, idem: map[string][2]string{}}
+	s := &FileStore{dir: dir, objects: map[objKey]json.RawMessage{}, events: map[string][]domain.LedgerEvent{}, byOffset: map[string]string{}, byID: map[string]string{}, leases: map[string]lease{}, idem: map[string][2]string{},
+		outboxPos: map[string]int64{}}
 	if dir == "" {
 		return s, nil
 	}
@@ -65,9 +72,13 @@ func NewFileStore(dir string) (*FileStore, error) {
 }
 
 type snapshot struct {
-	Objects []snapObj            `json:"objects"`
-	Leases  map[string]lease     `json:"leases"`
-	Idem    map[string][2]string `json:"idempotency"`
+	Objects   []snapObj            `json:"objects"`
+	Leases    map[string]lease     `json:"leases"`
+	Idem      map[string][2]string `json:"idempotency"`
+	AuditCP   *AuditCheckpoint     `json:"audit_checkpoint,omitempty"`
+	Outbox    []OutboxEvent        `json:"outbox,omitempty"`
+	OutboxSeq int64                `json:"outbox_seq,omitempty"`
+	OutboxPos map[string]int64     `json:"outbox_positions,omitempty"`
 }
 
 type snapObj struct {
@@ -93,6 +104,13 @@ func (s *FileStore) load() error {
 		if sn.Idem != nil {
 			s.idem = sn.Idem
 		}
+		if sn.AuditCP != nil {
+			s.auditCP = *sn.AuditCP
+		}
+		s.outbox, s.outboxSeq = sn.Outbox, sn.OutboxSeq
+		if sn.OutboxPos != nil {
+			s.outboxPos = sn.OutboxPos
+		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -111,7 +129,11 @@ func (s *FileStore) load() error {
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return err
 		}
-		s.audit = append(s.audit, a)
+		// The checkpoint is persisted before audit.jsonl is rewritten by a prune: events it
+		// already covers are dropped if a crash came in between.
+		if a.Seq > s.auditCP.Seq {
+			s.audit = append(s.audit, a)
+		}
 		return nil
 	})
 }
@@ -196,7 +218,11 @@ func (s *FileStore) persist() error {
 	if s.dir == "" {
 		return nil
 	}
-	sn := snapshot{Leases: s.leases, Idem: s.idem}
+	sn := snapshot{Leases: s.leases, Idem: s.idem, Outbox: s.outbox, OutboxSeq: s.outboxSeq, OutboxPos: s.outboxPos}
+	if s.auditCP.Seq > 0 {
+		cp := s.auditCP
+		sn.AuditCP = &cp
+	}
 	for k, v := range s.objects {
 		sn.Objects = append(sn.Objects, snapObj{k.kind, k.project, k.id, v})
 	}
@@ -289,6 +315,11 @@ func (s *FileStore) Create(_ context.Context, kind, project, id string, v any) e
 	if err != nil {
 		return err
 	}
+	if kind == KCrosswalk {
+		if err := CheckCrosswalkRevision(b); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := objKey{kind, project, id}
@@ -296,7 +327,18 @@ func (s *FileStore) Create(_ context.Context, kind, project, id string, v any) e
 		return ErrConflict
 	}
 	s.objects[k] = b
+	s.publish(kind, nil, b)
 	return s.persist()
+}
+
+// publish appends the outbox event of a write (caller holds the lock; persisted with the
+// snapshot of the same write).
+func (s *FileStore) publish(kind string, oldDoc, newDoc []byte) {
+	if ev := outboxFor(kind, oldDoc, newDoc); ev != nil {
+		s.outboxSeq++
+		ev.ID, ev.CreatedAt = s.outboxSeq, time.Now().UTC()
+		s.outbox = append(s.outbox, *ev)
+	}
 }
 
 func (s *FileStore) Put(_ context.Context, kind, project, id string, v any) error {
@@ -304,9 +346,16 @@ func (s *FileStore) Put(_ context.Context, kind, project, id string, v any) erro
 	if err != nil {
 		return err
 	}
+	if kind == KCrosswalk {
+		if err := CheckCrosswalkRevision(b); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.objects[objKey{kind, project, id}] = b
+	k := objKey{kind, project, id}
+	s.publish(kind, s.objects[k], b)
+	s.objects[k] = b
 	return s.persist()
 }
 
@@ -328,6 +377,12 @@ func (s *FileStore) Update(_ context.Context, kind, project, id string, out any,
 	if err != nil {
 		return err
 	}
+	if kind == KCrosswalk {
+		if err := CheckCrosswalkRevision(b); err != nil {
+			return err
+		}
+	}
+	s.publish(kind, raw, b)
 	s.objects[k] = b
 	return s.persist()
 }
@@ -431,11 +486,25 @@ func (s *FileStore) Delete(_ context.Context, kind, project, id string) error {
 func (s *FileStore) DeleteProject(_ context.Context, project string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for k := range s.objects {
-		if k.project == project {
+	for k, v := range s.objects {
+		if k.project == project || (k.kind == KJob && k.project == GlobalProject && docProject(v) == project) {
 			delete(s.objects, k)
 		}
 	}
+	// Job documents live in the global namespace and idempotency records are keyed by
+	// "project|kind|actor|key": both are part of the project and go with it (§17.3).
+	for k := range s.idem {
+		if strings.HasPrefix(k, project+"|") {
+			delete(s.idem, k)
+		}
+	}
+	kept := s.outbox[:0]
+	for _, ev := range s.outbox {
+		if ev.ProjectID != project {
+			kept = append(kept, ev)
+		}
+	}
+	s.outbox = kept
 	delete(s.events, project)
 	for k := range s.byID {
 		if strings.HasPrefix(k, project+"|") {
@@ -619,18 +688,16 @@ func (s *FileStore) ReleaseLease(_ context.Context, name, owner string) error {
 func (s *FileStore) AppendAudit(_ context.Context, e domain.AuditEvent) (domain.AuditEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prev := ""
+	// After a prune that removed every event the chain continues from the checkpoint.
+	prev, last := s.auditCP.Hash, s.auditCP.Seq
 	if n := len(s.audit); n > 0 {
-		prev = s.audit[n-1].Hash
-		e.Seq = s.audit[n-1].Seq + 1
-	} else {
-		e.Seq = 1
+		prev, last = s.audit[n-1].Hash, s.audit[n-1].Seq
 	}
+	e.Seq = last + 1
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
 	}
-	e.PrevHash = prev
-	e.Hash = AuditHash(prev, e)
+	e = sealAudit(prev, e)
 	if s.dir != "" {
 		if err := appendJSONL(filepath.Join(s.dir, "audit.jsonl"), e); err != nil {
 			return e, err
@@ -678,12 +745,18 @@ type backupDoc struct {
 	Idem    map[string][2]string `json:"idempotency"`
 	// IdemRows carries idempotency records with scope and key separated (PostgreSQL).
 	IdemRows []idemRow `json:"idempotency_rows,omitempty"`
+	// Checkpoint is the signed audit checkpoint the audit chain starts after (if pruned).
+	Checkpoint *AuditCheckpoint `json:"audit_checkpoint,omitempty"`
 }
 
 func (s *FileStore) Backup(_ context.Context, w io.Writer) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	d := backupDoc{Version: 1, Taken: time.Now().UTC(), Audit: s.audit, Idem: s.idem}
+	if s.auditCP.Seq > 0 {
+		cp := s.auditCP
+		d.Checkpoint = &cp
+	}
 	for k, v := range s.objects {
 		d.Objects = append(d.Objects, snapObj{k.kind, k.project, k.id, v})
 	}
@@ -695,8 +768,8 @@ func (s *FileStore) Backup(_ context.Context, w io.Writer) error {
 	return json.NewEncoder(w).Encode(d)
 }
 
-func (s *FileStore) Restore(_ context.Context, r io.Reader) error {
-	d, err := decodeBackup(r)
+func (s *FileStore) Restore(ctx context.Context, r io.Reader) error {
+	d, err := decodeBackup(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -714,6 +787,12 @@ func (s *FileStore) Restore(_ context.Context, r io.Reader) error {
 		s.indexEvent(e)
 	}
 	s.audit = d.Audit
+	s.auditCP = AuditCheckpoint{}
+	if d.Checkpoint != nil {
+		s.auditCP = *d.Checkpoint
+	}
+	// Pending outbox deliveries belong to the replaced state; ids keep increasing.
+	s.outbox = nil
 	s.idem = map[string][2]string{}
 	for k, v := range d.Idem {
 		s.idem[k] = v
@@ -752,3 +831,171 @@ func (s *FileStore) Close() error {
 
 // ensure slice pointer for List
 var _ = reflect.TypeOf
+
+// docProject reads the project_id of a document (job documents in the global namespace).
+func docProject(raw json.RawMessage) string {
+	var h struct {
+		ProjectID string `json:"project_id"`
+	}
+	_ = json.Unmarshal(raw, &h)
+	return h.ProjectID
+}
+
+func (s *FileStore) DeleteIdempotency(_ context.Context, jobIDs []string) (int, error) {
+	if len(jobIDs) == 0 {
+		return 0, nil
+	}
+	drop := make(map[string]bool, len(jobIDs))
+	for _, j := range jobIDs {
+		drop[j] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for k, v := range s.idem {
+		if drop[v[1]] {
+			delete(s.idem, k)
+			n++
+		}
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	return n, s.persist()
+}
+
+func (s *FileStore) AuditCheckpoint(context.Context) (AuditCheckpoint, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.auditCP, nil
+}
+
+func (s *FileStore) PruneAudit(_ context.Context, cp AuditCheckpoint) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cp.Seq <= s.auditCP.Seq {
+		return 0, fmt.Errorf("%w: checkpoint seq %d does not advance the current checkpoint (seq %d)", ErrConflict, cp.Seq, s.auditCP.Seq)
+	}
+	n := -1
+	for i, a := range s.audit {
+		if a.Seq == cp.Seq {
+			if a.Hash != cp.Hash {
+				return 0, fmt.Errorf("%w: checkpoint hash does not match audit event %d", ErrConflict, cp.Seq)
+			}
+			n = i + 1
+			break
+		}
+	}
+	if n < 0 {
+		return 0, fmt.Errorf("%w: audit event %d not found", ErrNotFound, cp.Seq)
+	}
+	kept := append([]domain.AuditEvent(nil), s.audit[n:]...)
+	old := s.auditCP
+	s.auditCP = cp
+	// Checkpoint first, then the log: load drops events the checkpoint covers.
+	if err := s.persist(); err != nil {
+		s.auditCP = old
+		return 0, err
+	}
+	if err := s.rewriteAudit(kept); err != nil {
+		return 0, err
+	}
+	s.audit = kept
+	return n, nil
+}
+
+func (s *FileStore) RedactAudit(_ context.Context, seqs []int64) (int, error) {
+	if len(seqs) == 0 {
+		return 0, nil
+	}
+	want := make(map[int64]bool, len(seqs))
+	for _, q := range seqs {
+		want[q] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := append([]domain.AuditEvent(nil), s.audit...)
+	n := 0
+	for i, a := range next {
+		if want[a.Seq] && a.DetailDigest != "" && len(a.Detail) > 0 {
+			next[i].Detail, next[i].Redacted = nil, true
+			n++
+		}
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	if err := s.rewriteAudit(next); err != nil {
+		return 0, err
+	}
+	s.audit = next
+	return n, nil
+}
+
+func (s *FileStore) rewriteAudit(evs []domain.AuditEvent) error {
+	if s.dir == "" {
+		return nil
+	}
+	items := make([]any, len(evs))
+	for i, a := range evs {
+		items[i] = a
+	}
+	return replaceFile(filepath.Join(s.dir, "audit.jsonl"), func(f *os.File) error { return writeJSONL(f, items...) })
+}
+
+func (s *FileStore) ReadOutbox(_ context.Context, consumer string, limit int) ([]OutboxEvent, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pos := s.outboxPos[consumer]
+	out := []OutboxEvent{}
+	for _, ev := range s.outbox {
+		if ev.ID > pos {
+			out = append(out, ev)
+			if len(out) == limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *FileStore) AckOutbox(_ context.Context, consumer string, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id <= s.outboxPos[consumer] {
+		return nil
+	}
+	s.outboxPos[consumer] = id
+	return s.persist()
+}
+
+func (s *FileStore) PruneOutbox(_ context.Context, before time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.outboxPos) == 0 {
+		return 0, nil
+	}
+	low := int64(-1)
+	for _, p := range s.outboxPos {
+		if low < 0 || p < low {
+			low = p
+		}
+	}
+	kept := s.outbox[:0]
+	n := 0
+	for _, ev := range s.outbox {
+		if ev.ID <= low && ev.CreatedAt.Before(before) {
+			n++
+			continue
+		}
+		kept = append(kept, ev)
+	}
+	s.outbox = kept
+	if n == 0 {
+		return 0, nil
+	}
+	return n, s.persist()
+}

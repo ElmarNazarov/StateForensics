@@ -136,3 +136,89 @@ func TestJobLeaseIsPerExecution(t *testing.T) {
 		t.Fatalf("stale execution overwrote the job: state=%s owner=%q", got.State, got.LeaseOwner)
 	}
 }
+
+// TestReaperRequeuesExpiredLease (SF-FR-38): a worker that crashed mid-job stops renewing its
+// lease. The reaper leaves the job alone while the lease is live, re-queues it once the lease
+// expired, another worker then claims and finishes it, and a job whose attempts are exhausted
+// is failed instead of re-queued.
+func TestReaperRequeuesExpiredLease(t *testing.T) {
+	s := newBareSvc(t)
+	s.Jobs.LeaseTTL = 200 * time.Millisecond
+	runs := 0
+	s.Jobs.Register("test-reap", func(ctx context.Context, job *domain.Job) (any, error) {
+		runs++
+		return map[string]int{"attempt": job.Attempts}, nil
+	})
+	ctx := auth.With(context.Background(), &auth.Principal{Subject: "alice", Kind: "user"})
+	crash := func(id string) {
+		t.Helper()
+		// Worker A claimed the job (store lease + RUNNING with a lease expiry) and then died.
+		owner := "worker-a#crashed"
+		if ok, err := s.Store.AcquireLease(ctx, "job:"+id, owner, s.Jobs.LeaseTTL); err != nil || !ok {
+			t.Fatalf("crashed worker lease: %v %v", ok, err)
+		}
+		var cur domain.Job
+		if err := s.Store.Update(ctx, storage.KJob, storage.GlobalProject, id, &cur, func() error {
+			exp := s.Now().Add(s.Jobs.LeaseTTL)
+			cur.State, cur.LeaseOwner, cur.LeaseExpires, cur.Attempts = domain.JobRunning, owner, &exp, cur.Attempts+1
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(id string) domain.Job {
+		t.Helper()
+		var j domain.Job
+		if err := s.Store.Get(ctx, storage.KJob, storage.GlobalProject, id, &j); err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	job, err := s.Jobs.Submit(ctx, "prj-x", "test-reap", map[string]string{"a": "b"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	crash(job.ID)
+	if n := s.Jobs.Reap(ctx); n != 0 {
+		t.Fatalf("reaper re-queued %d jobs whose lease is still live", n)
+	}
+	if s.Jobs.execute(ctx, job.ID, "worker-b") {
+		t.Fatal("another worker must not claim a job whose lease is live")
+	}
+	time.Sleep(2 * s.Jobs.LeaseTTL)
+	if n := s.Jobs.Reap(ctx); n != 1 {
+		t.Fatalf("reaper re-queued %d jobs, want the one whose lease expired", n)
+	}
+	got := get(job.ID)
+	if got.State != domain.JobQueued || got.LeaseOwner != "" || got.LeaseExpires != nil {
+		t.Fatalf("after reap: state=%s owner=%q expires=%v", got.State, got.LeaseOwner, got.LeaseExpires)
+	}
+	if last := got.Events[len(got.Events)-1]; last.Type != "reaper" {
+		t.Fatalf("reap must be recorded as a job event, last event %+v", last)
+	}
+	if !s.Jobs.execute(ctx, job.ID, "worker-b") {
+		t.Fatal("worker B should claim the re-queued job")
+	}
+	got = get(job.ID)
+	if got.State != domain.JobSucceeded || got.Attempts != 2 || runs != 1 {
+		t.Fatalf("after re-run: state=%s attempts=%d runs=%d", got.State, got.Attempts, runs)
+	}
+	if n := s.Jobs.Reap(ctx); n != 0 {
+		t.Fatalf("reaper touched a finished job (%d)", n)
+	}
+
+	// Attempts exhausted: the reaper fails the job instead of re-queuing it forever.
+	s.Jobs.MaxAttempts = 1
+	job2, err := s.Jobs.Submit(ctx, "prj-x", "test-reap", map[string]string{"a": "c"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	crash(job2.ID)
+	time.Sleep(2 * s.Jobs.LeaseTTL)
+	if n := s.Jobs.Reap(ctx); n != 1 {
+		t.Fatalf("reap exhausted job: %d", n)
+	}
+	if got := get(job2.ID); got.State != domain.JobFailed || got.ErrorCode != CodeInternal {
+		t.Fatalf("exhausted job: state=%s code=%s", got.State, got.ErrorCode)
+	}
+}

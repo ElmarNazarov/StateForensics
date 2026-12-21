@@ -30,13 +30,22 @@ func newSvc(t *testing.T) *service.Service {
 
 func newSvcAt(t *testing.T, importRoot string) *service.Service {
 	t.Helper()
+	return newSvcOn(t, importRoot, nil)
+}
+
+// newSvcOn builds a service on st (a fresh file store when st is nil).
+func newSvcOn(t *testing.T, importRoot string, st storage.Store) *service.Service {
+	t.Helper()
 	if os.Getenv("SF_ENGINE_BIN") == "" {
 		t.Skip("SF_ENGINE_BIN not set (build the engine: just engine)")
 	}
 	dir := t.TempDir()
-	st, err := storage.NewFileStore(dir + "/meta")
-	if err != nil {
-		t.Fatal(err)
+	if st == nil {
+		fs, err := storage.NewFileStore(dir + "/meta")
+		if err != nil {
+			t.Fatal(err)
+		}
+		st = fs
 	}
 	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir, ImportRoot: importRoot})
 	svc.Now = func() time.Time { return fixed }

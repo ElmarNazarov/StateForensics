@@ -40,14 +40,8 @@ jobs:
     needs: rust
     runs-on: ubuntu-24.04
     container: golang:1.27
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env: { POSTGRES_PASSWORD: test, POSTGRES_DB: sf }
-        options: --health-cmd pg_isready --health-interval 5s --health-retries 20
     env:
       SF_ENGINE_BIN: ${{ github.workspace }}/sf-engine
-      SF_TEST_PG_DSN: postgres://postgres:test@postgres:5432/sf?sslmode=disable
       GOFLAGS: -buildvcs=false
     steps:
       - uses: actions/checkout@v5
@@ -88,6 +82,29 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: go test -count=1 -v -run SQLLive ./internal/sources/
+
+  postgres:
+    # PostgreSQL storage contract, migration rehearsal and the service-level retention, audit
+    # chain and backup tests against a throwaway database (same set as `just go-test-pg`).
+    # A skipped PostgreSQL test fails the job.
+    needs: rust
+    runs-on: ubuntu-24.04
+    container: golang:1.27
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_PASSWORD: test, POSTGRES_DB: sf }
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 20
+    env:
+      SF_ENGINE_BIN: ${{ github.workspace }}/sf-engine
+      SF_TEST_PG_DSN: postgres://postgres:test@postgres:5432/sf?sslmode=disable
+      GOFLAGS: -buildvcs=false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: sf-engine }
+      - run: chmod +x sf-engine
+      - run: sh scripts/dev/go-test-pg.sh
 
   python:
     runs-on: ubuntu-24.04
@@ -132,7 +149,7 @@ jobs:
 
   image:
     runs-on: ubuntu-24.04
-    needs: [rust, go, web]
+    needs: [rust, go, postgres, web]
     steps:
       - uses: actions/checkout@v5
       - run: docker build -f deploy/docker/Dockerfile -t stateforensics:ci .
