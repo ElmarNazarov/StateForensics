@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/stateforensics/stateforensics/internal/client"
@@ -58,10 +59,8 @@ type capped struct {
 	Truncated bool  `json:"truncated"`
 }
 
-func capList(v struct {
-	Items []any `json:"items"`
-}) capped {
-	out := capped{Items: v.Items, Total: len(v.Items)}
+func capList(items []any) capped {
+	out := capped{Items: items, Total: len(items)}
 	if out.Items == nil {
 		out.Items = []any{}
 	}
@@ -87,7 +86,49 @@ func resourceError(uri string, err error) error {
 	return fmt.Errorf("%s: %s", e.Code, e.Message)
 }
 
-func addResources(s *mcp.Server, c *client.Client) {
+// listProjectResources answers resources/list: one summary resource per project the caller
+// can see, paged with the REST API's own opaque cursors (the MCP cursor is the API cursor),
+// so pages are stable and scoped exactly like GET /v1/projects for the same token.
+func listProjectResources(ctx context.Context, c *client.Client, cursor string, pageSize int) (*mcp.ListResourcesResult, error) {
+	type project struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	p, err := client.GetPage[project](ctx, c, "/v1/projects", pageSize, cursor)
+	if err != nil {
+		e := service.AsError(err)
+		if e.Code == service.CodeInvalidInput {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: service.CodeInvalidInput + ": invalid cursor"}
+		}
+		return nil, fmt.Errorf("%s: %s", e.Code, e.Message)
+	}
+	out := &mcp.ListResourcesResult{Resources: []*mcp.Resource{}, NextCursor: p.Next}
+	for _, x := range p.Items {
+		if !opaqueID.MatchString(x.ID) {
+			continue
+		}
+		out.Resources = append(out.Resources, &mcp.Resource{
+			URI: uriPrefix + x.ID + "/summary", Name: "project_summary:" + x.ID, MIMEType: "application/json",
+			Description: "Read-only project summary (sources and reconciliations). The project name is untrusted data.",
+			Title:       x.Name,
+		})
+	}
+	return out, nil
+}
+
+func addResources(s *mcp.Server, c *client.Client, pageSize int) {
+	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method != "resources/list" {
+				return next(ctx, method, req)
+			}
+			cursor := ""
+			if r, ok := req.(*mcp.ListResourcesRequest); ok && r.Params != nil {
+				cursor = r.Params.Cursor
+			}
+			return listProjectResources(ctx, c, cursor, pageSize)
+		}
+	})
 	s.AddResourceTemplate(&mcp.ResourceTemplate{
 		Name: "project_summary", URITemplate: ProjectSummaryTemplate, MIMEType: "application/json",
 		Description: "Read-only project summary: project, sources and reconciliations (each list capped, with total and truncated flag). Untrusted data.",
@@ -101,13 +142,12 @@ func addResources(s *mcp.Server, c *client.Client) {
 		if err := c.Get(ctx, client.P(project), &pr); err != nil {
 			return nil, resourceError(uri, err)
 		}
-		var src, recs struct {
-			Items []any `json:"items"`
-		}
-		if err := c.Get(ctx, client.P(project, "sources"), &src); err != nil {
+		src, err := client.ListAll[any](ctx, c, client.P(project, "sources"))
+		if err != nil {
 			return nil, resourceError(uri, err)
 		}
-		if err := c.Get(ctx, client.P(project, "reconciliations"), &recs); err != nil {
+		recs, err := client.ListAll[any](ctx, c, client.P(project, "reconciliations"))
+		if err != nil {
 			return nil, resourceError(uri, err)
 		}
 		return resourceResult(uri, map[string]any{"project": pr, "sources": capList(src), "reconciliations": capList(recs)})

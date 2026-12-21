@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -153,6 +154,55 @@ func P(project string, parts ...string) string {
 		s += "/" + strings.TrimPrefix(p, "/")
 	}
 	return s
+}
+
+// Page is one page of a list resource. Next is an opaque cursor, empty on the last page.
+type Page[T any] struct {
+	Items []T    `json:"items"`
+	Next  string `json:"next,omitempty"`
+}
+
+// WithPage adds the paging parameters to a list path (limit 0 = server default).
+func WithPage(path string, limit int, cursor string) string {
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	if len(q) == 0 {
+		return path
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + q.Encode()
+}
+
+// GetPage reads one page of a list resource.
+func GetPage[T any](ctx context.Context, c *Client, path string, limit int, cursor string) (Page[T], error) {
+	var p Page[T]
+	err := c.Get(ctx, WithPage(path, limit, cursor), &p)
+	return p, err
+}
+
+// ListAll follows the cursors of a list resource and returns every item.
+func ListAll[T any](ctx context.Context, c *Client, path string) ([]T, error) {
+	out := []T{}
+	cursor := ""
+	for {
+		p, err := GetPage[T](ctx, c, path, 0, cursor)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p.Items...)
+		if p.Next == "" || p.Next == cursor {
+			return out, nil
+		}
+		cursor = p.Next
+	}
 }
 
 type Job struct {

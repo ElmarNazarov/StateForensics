@@ -35,6 +35,25 @@ test("reconcile sends idempotency key, waits and paginates", async () => {
   assert.equal(h.Authorization, "Bearer sf_t");
 });
 
+test("pages carry limit and the opaque cursor unchanged; list helpers follow every page", async () => {
+  const { f, calls } = fake({
+    "GET /v1/projects/p/sources?limit=1": () => json({ items: [{ id: "src_1" }], next: "c1_a+b/" }),
+    "GET /v1/projects/p/sources?limit=1&cursor=c1_a%2Bb%2F": () => json({ items: [{ id: "src_2" }] }),
+    "GET /v1/projects": () => json({ items: [{ id: "prj_1" }], next: "c1_x" }),
+    "GET /v1/projects?cursor=c1_x": () => json({ items: [{ id: "prj_2" }] }),
+    "POST /v1/tokens/tok_1/revoke": () => json({ id: "tok_1", subject: "s", revoked: true }),
+  });
+  const c = new Client("http://sf", "t", { fetch: f });
+  const p1 = await c.sourcesPage("p", { limit: 1 });
+  assert.deepEqual(p1.items.map((x) => x.id), ["src_1"]);
+  const p2 = await c.sourcesPage("p", { limit: 1, cursor: p1.next });
+  assert.deepEqual(p2.items.map((x) => x.id), ["src_2"]);
+  assert.equal(p2.next, undefined);
+  assert.deepEqual((await c.projects()).map((x) => x.id), ["prj_1", "prj_2"]);
+  assert.equal((await c.revokeToken("tok_1")).revoked, true);
+  assert.ok(calls.every((x) => !x.url.includes("cursor=c1_a+b")), "cursor must be URL-encoded");
+});
+
 test("problem+json becomes APIError with stable code", async () => {
   const { f } = fake({
     "POST /v1/projects/p/recovery-plans/plan_1/approvals": () =>

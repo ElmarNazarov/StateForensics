@@ -17,7 +17,14 @@ export interface Job {
   id: string; project_id?: string; kind: string; state: JobState; attempts?: number; result?: Record<string, unknown>; error?: string; error_code?: ErrorCode;
   idempotency_key?: string; input_hash?: string; cancel_requested?: boolean; created_by?: string; created_at?: string; updated_at?: string;
 }
+/** One page of a list resource. `next` is an opaque cursor (absent on the last page). */
 export interface Page<T> { items: T[]; next?: string }
+/** Paging options: `limit` is capped by the server; `cursor` is a previous page's `next`. */
+export interface PageOptions { limit?: number; cursor?: string }
+export interface Source {
+  id: string; project_id?: string; spec: Record<string, unknown> & { sourceId?: string; adapter?: string }; state: string; approved?: boolean;
+  revoked?: boolean; completeness?: string; created_at?: string; updated_at?: string;
+}
 export interface Project {
   id: string; name: string; ai_enabled?: boolean; ai_provider?: "off" | "local" | "openai" | "anthropic" | ""; created_by?: string; created_at?: string;
   retention?: Record<string, unknown>;
@@ -128,15 +135,30 @@ export class Client {
   }
   private idem(key?: string): Record<string, string> { return key ? { "Idempotency-Key": key } : {}; }
 
-  async *paginate<T>(path: string): AsyncGenerator<T> {
-    let next = "";
+  /** Reads one page of a list resource. */
+  page<T>(path: string, opts: PageOptions = {}): Promise<Page<T>> {
+    const q: string[] = [];
+    if (opts.limit) q.push(`limit=${opts.limit}`);
+    if (opts.cursor) q.push(`cursor=${enc(opts.cursor)}`);
+    const sep = path.includes("?") ? "&" : "?";
+    return this.request<Page<T>>("GET", q.length ? path + sep + q.join("&") : path);
+  }
+
+  /** Iterates every item of a list resource, following the opaque cursors. */
+  async *paginate<T>(path: string, opts: { limit?: number } = {}): AsyncGenerator<T> {
+    let cursor = "";
     for (;;) {
-      const sep = path.includes("?") ? "&" : "?";
-      const page = await this.request<Page<T>>("GET", path + (next ? `${sep}cursor=${enc(next)}` : ""));
+      const page = await this.page<T>(path, { limit: opts.limit, cursor });
       yield* page.items;
-      if (!page.next) return;
-      next = page.next;
+      if (!page.next || page.next === cursor) return;
+      cursor = page.next;
     }
+  }
+
+  private async all<T>(path: string): Promise<T[]> {
+    const out: T[] = [];
+    for await (const x of this.paginate<T>(path)) out.push(x);
+    return out;
   }
 
   job(id: string) { return this.request<Job>("GET", `/v1/jobs/${enc(id)}`); }
@@ -160,7 +182,11 @@ export class Client {
   revokeToken(id: string) { return this.request<APIToken>("POST", `/v1/tokens/${enc(id)}/revoke`); }
 
   createProject(name: string) { return this.request<Project>("POST", "/v1/projects", { name }); }
-  async projects() { return (await this.request<Page<Project>>("GET", "/v1/projects")).items; }
+  /** Every project the caller is a member of (all pages). */
+  projects() { return this.all<Project>("/v1/projects"); }
+  projectsPage(opts: PageOptions = {}) { return this.page<Project>("/v1/projects", opts); }
+  sources(project: string) { return this.paginate<Source>(this.p(project, "sources")); }
+  sourcesPage(project: string, opts: PageOptions = {}) { return this.page<Source>(this.p(project, "sources"), opts); }
   createSource(project: string, spec: Record<string, unknown>) { return this.request<Record<string, unknown>>("POST", this.p(project, "sources"), spec); }
   validateSource(project: string, source: string) { return this.request<Record<string, unknown>>("POST", this.p(project, "sources", source, "validate")); }
   approveSource(project: string, source: string) { return this.request<Record<string, unknown>>("POST", this.p(project, "sources", source, "approve")); }
@@ -188,7 +214,7 @@ export class Client {
   rehearse(project: string, plan: string, profile?: string, idempotencyKey?: string) {
     return this.request<Job>("POST", this.p(project, "recovery-plans", plan, "lab-rehearse"), profile ? { profile } : {}, this.idem(idempotencyKey));
   }
-  async trials(project: string, plan: string) { return (await this.request<Page<Record<string, unknown>>>("GET", this.p(project, "recovery-plans", plan, "trials"))).items; }
+  trials(project: string, plan: string) { return this.all<Record<string, unknown>>(this.p(project, "recovery-plans", plan, "trials")); }
   verifyCurrentState(project: string, plan: string) {
     return this.request<VerificationResult>("POST", this.p(project, "recovery-plans", plan, "verify-current-state"));
   }
