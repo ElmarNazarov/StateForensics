@@ -53,7 +53,7 @@ go-test-pg:
 # skip. Container and network names start with SF_SQL_TEST_PREFIX (default sf-sql-test).
 sql_prefix := env_var_or_default("SF_SQL_TEST_PREFIX", "sf-sql-test")
 
-go-test-sql:
+go-test-sql-live:
     #!/usr/bin/env bash
     set -euo pipefail
     p="{{sql_prefix}}"

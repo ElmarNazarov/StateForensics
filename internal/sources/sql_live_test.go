@@ -18,7 +18,7 @@ import (
 )
 
 // Live read-only tests of the SQL snapshot connectors (T-04) against throwaway databases
-// started by `just go-test-sql` (postgres:17-alpine, mysql:8.4). They skip when the admin DSN
+// started by `just go-test-sql-live` (postgres:17-alpine, mysql:8.4). They skip when the admin DSN
 // is absent and fail instead when SF_REQUIRE_LIVE_TESTS=1. All data is synthetic.
 
 type staticSecret string
@@ -31,9 +31,9 @@ func liveDSN(t *testing.T, env string) string {
 	dsn := os.Getenv(env)
 	if dsn == "" {
 		if os.Getenv("SF_REQUIRE_LIVE_TESTS") == "1" {
-			t.Fatalf("%s is not set and SF_REQUIRE_LIVE_TESTS=1: the live SQL tests must run (just go-test-sql)", env)
+			t.Fatalf("%s is not set and SF_REQUIRE_LIVE_TESTS=1: the live SQL tests must run (just go-test-sql-live)", env)
 		}
-		t.Skipf("%s not set (run: just go-test-sql)", env)
+		t.Skipf("%s not set (run: just go-test-sql-live)", env)
 	}
 	return dsn
 }
