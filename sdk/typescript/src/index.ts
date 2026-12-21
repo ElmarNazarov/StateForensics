@@ -233,8 +233,8 @@ export class Client {
   runExperiment(project: string, finding: string, opts: ExperimentRequest, idempotencyKey?: string) {
     return this.request<Job>("POST", this.p(project, "findings", finding, "experiments"), experimentBody(opts), this.idem(idempotencyKey));
   }
-  async experiments(project: string, finding: string) {
-    return (await this.request<Page<Experiment>>("GET", this.p(project, "findings", finding, "experiments"))).items;
+  experiments(project: string, finding: string) {
+    return this.all<Experiment>(this.p(project, "findings", finding, "experiments"));
   }
   /** Reviewer export approval on a finding (any category that describes a case); another person exports. */
   approveFindingExport(project: string, finding: string, opts: { comment?: string; reject?: boolean } = {}) {

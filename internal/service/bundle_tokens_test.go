@@ -78,6 +78,12 @@ func TestIdentifierTokenizationCoversEventsViewsAndLeakCheck(t *testing.T) {
 			t.Fatalf("clear identifier in %s not detected (got %q)", bad["path"], leak)
 		}
 	}
+	// Identity provenance links lose their event and logical ids; method and validity stay.
+	links := idt.identity([]json.RawMessage{json.RawMessage(`{"source":"erp","event_id":"ERP-E-77","logical_id":"order_line:10482|1","method":"crosswalk","valid_from":"2026-12-01T00:00:00Z"}`)})
+	if l := string(links[0]); strings.Contains(l, "ERP-E-77") || strings.Contains(l, "10482") || !strings.Contains(l, idt.logicalID("order_line:10482|1")) ||
+		!strings.Contains(l, `"event_id":"`+idt.token("ERP-E-77")+`"`) || !strings.Contains(l, `"method":"crosswalk"`) || !strings.Contains(l, `"valid_from":"2026-12-01T00:00:00Z"`) {
+		t.Fatalf("identity link tokenization: %s", l)
+	}
 	// Plan and trial files are rewritten as text: whole logical ids first, then values.
 	plan := idt.text(`{"targets":["order_line:10482|1"],"note":"order 10482 line 1, event ERP-E-77","n":"1104820"}`)
 	if leak := idt.leak([]map[string]string{{"path": "plan.json", "content": plan}}, st); leak != "" || !strings.Contains(plan, idt.logicalID("order_line:10482|1")) || !strings.Contains(plan, "1104820") {
