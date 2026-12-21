@@ -48,7 +48,7 @@ func enum(name string, values ...string) LabelRule { return LabelRule{Name: name
 
 // Bounded value sets. Tests in internal/service check they cover the service's own enums.
 var (
-	JobKinds      = []string{"ingest", "reconcile", "rehearse"}
+	JobKinds      = []string{"ingest", "reconcile", "rehearse", "experiment"}
 	JobStates     = []string{"QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED"}
 	ErrorCodes    = []string{"none", "INVALID_INPUT", "POLICY_DENIED", "APPROVAL_REQUIRED", "CONFLICT", "RESOURCE_LIMIT", "UNSUPPORTED", "INCONCLUSIVE", "INTERNAL_ERROR", "NOT_FOUND", "UNAUTHENTICATED"}
 	SourceStates  = []string{"CREATED", "VALIDATING", "SNAPSHOTTING", "STREAMING", "PAUSED", "GAP_DETECTED", "QUARANTINED", "STOPPING", "STOPPED", "FAILED"}
