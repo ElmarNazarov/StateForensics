@@ -11,6 +11,12 @@ export interface TimelineNode {
   time?: string | null;
   uncertainty_ms?: number;
   strong_predecessors?: string[];
+  /** Conflict flags of the entry's ordering/identity edges (clock_conflict, cycle, ...). */
+  conflict_flags?: string[];
+  /** False for members of a strong cycle: the layer is not a position in a partial order. */
+  ordered?: boolean;
+  evidence_refs?: string[];
+  positions?: string[];
 }
 
 export interface GraphNode {
@@ -38,6 +44,8 @@ export function edgeStrength(kind: string): Strength | null {
   switch (kind) {
     case "explicit_causation":
     case "trace_parent":
+    case "producer_consumer":
+    case "outbox":
     case "transaction":
       return "causal";
     case "offset_contiguous":
@@ -55,6 +63,10 @@ export interface PlacedNode extends TimelineNode {
   x: number;
   y: number;
   missing: boolean;
+  /** Member of a strong cycle: its layer is not a position in the partial order. */
+  unordered: boolean;
+  /** Conflict flags of the entry's ordering/identity edges (empty when none). */
+  flags: string[];
 }
 
 export interface PlacedEdge {
@@ -119,7 +131,15 @@ export function layout(timeline: TimelineNode[], graph: { nodes?: GraphNode[]; e
       const key = `${s}|${n.layer}`;
       const k = slot.get(key) ?? 0;
       slot.set(key, k + 1);
-      return { ...n, source: s, x: o.padL + n.layer * o.colW + k * 18, y: laneY(s) + k * 22, missing: n.kind === "missing_event" };
+      return {
+        ...n,
+        source: s,
+        x: o.padL + n.layer * o.colW + k * 18,
+        y: laneY(s) + k * 22,
+        missing: n.kind === "missing_event",
+        unordered: n.ordered === false,
+        flags: [...(n.conflict_flags ?? [])],
+      };
     });
   const pos = new Map(placed.map((n) => [n.node, n]));
   const best = new Map<string, PlacedEdge>();

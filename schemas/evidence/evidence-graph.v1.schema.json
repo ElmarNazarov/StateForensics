@@ -2,30 +2,219 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://stateforensics.dev/schemas/evidence/evidence-graph.v1.json",
   "title": "Evidence graph v1",
+  "description": "Evidence graph of one investigation (engine op `graph`), optionally with its timeline and the engine op `explain` results (hypotheses, divergence point, impact). Fields added after v1.0 are optional so earlier documents stay valid; unknown fields are rejected.",
   "type": "object",
   "required": ["nodes", "edges", "digest"],
+  "additionalProperties": false,
   "properties": {
     "digest": {"type": "string"},
-    "nodes": {"type": "array", "items": {"type": "object", "required": ["id", "kind"], "properties": {
-      "id": {"type": "string"},
-      "kind": {"enum": ["source_record", "state", "event", "transaction", "span", "queue_message", "handler", "entity_version", "rule_outcome", "snapshot_gap", "missing_event"]},
-      "source": {"type": "string"}, "label": {"type": "string"}, "time": {"type": ["string", "null"]}, "refs": {"type": "array", "items": {"type": "string"}}
-    }}},
-    "edges": {"type": "array", "items": {"type": "object", "required": ["src", "dst", "edge_kind", "confidence"], "properties": {
-      "src": {"type": "string"}, "dst": {"type": "string"},
-      "edge_kind": {"enum": ["identity", "transaction", "explicit_causation", "trace_parent", "observed_precedes", "dependency_hypothesis", "offset_contiguous", "entity_fk"]},
-      "confidence": {"enum": ["observed", "inferred", "unknown"]},
-      "method": {"type": "string"},
-      "evidence_refs": {"type": "array", "items": {"type": "string"}},
-      "conflict_flags": {"type": "array", "items": {"enum": ["cycle", "clock_conflict", "crosswalk_invalid", "ambiguous_endpoint"]}}
-    }}},
-    "hypotheses": {"type": "array", "items": {"type": "object", "required": ["id", "evidence_class", "statement"], "properties": {
-      "id": {"type": "string"}, "statement": {"type": "string"},
-      "evidence_class": {"enum": ["OBSERVED_FACT", "CORRELATED", "MECHANISM_SUPPORTED", "EXPERIMENT_SUPPORTED", "UNKNOWN"]},
-      "supporting_refs": {"type": "array", "items": {"type": "string"}},
-      "conflicting_refs": {"type": "array", "items": {"type": "string"}},
-      "missing_evidence": {"type": "array", "items": {"type": "string"}},
-      "origin": {"enum": ["rule", "ai"]}
-    }}}
+    "truncated": {"type": "boolean"},
+    "cycles": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+    "nodes": {"type": "array", "items": {"$ref": "#/$defs/node"}},
+    "edges": {"type": "array", "items": {"$ref": "#/$defs/edge"}},
+    "coverage": {"type": "array", "items": {"$ref": "#/$defs/source_coverage"}},
+    "timeline": {"type": "array", "items": {"$ref": "#/$defs/timeline_entry"}},
+    "hypotheses": {"type": "array", "items": {"$ref": "#/$defs/hypothesis"}},
+    "divergence": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/divergence"}]},
+    "impact": {"$ref": "#/$defs/impact"}
+  },
+  "$defs": {
+    "strings": {"type": "array", "items": {"type": "string"}},
+    "opt_string": {"type": ["string", "null"]},
+    "category": {"enum": ["MATCHED", "PENDING_WINDOW", "CONFIRMED_MISMATCH", "POSSIBLE_MISMATCH", "AMBIGUOUS_IDENTITY", "SOURCE_GAP", "EXPECTED_DIFFERENCE", "UNKNOWN_RULE", "INFRA_ERROR"]},
+    "node_kind": {"enum": ["source_record", "state", "event", "transaction", "span", "queue_message", "handler", "entity_version", "rule_outcome", "snapshot_gap", "missing_event", "correlation"]},
+    "node": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"},
+        "kind": {"$ref": "#/$defs/node_kind"},
+        "source": {"$ref": "#/$defs/opt_string"},
+        "label": {"type": "string"},
+        "time": {"$ref": "#/$defs/opt_string"},
+        "uncertainty_ms": {"type": "integer", "minimum": 0},
+        "refs": {"$ref": "#/$defs/strings"},
+        "attrs": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": ["src", "dst", "edge_kind", "confidence"],
+      "additionalProperties": false,
+      "properties": {
+        "src": {"type": "string"},
+        "dst": {"type": "string"},
+        "edge_kind": {"enum": ["identity", "transaction", "explicit_causation", "trace_parent", "observed_precedes", "dependency_hypothesis", "offset_contiguous", "entity_fk", "correlation", "trace_member", "producer_consumer", "outbox", "handled_by"]},
+        "confidence": {"enum": ["observed", "inferred", "unknown"]},
+        "method": {"type": "string"},
+        "evidence_refs": {"$ref": "#/$defs/strings"},
+        "conflict_flags": {"type": "array", "items": {"enum": ["cycle", "clock_conflict", "crosswalk_invalid", "ambiguous_endpoint", "ambiguous_causation_ref", "ambiguous_correlation_ref"]}},
+        "direction": {"enum": ["cause_to_effect", "earlier_to_later", "observation_to_entity", "subject_to_outcome", "group_to_member", "member_to_group", "child_to_parent"]},
+        "clock": {"enum": ["consistent", "within_uncertainty", "conflict", "unknown"]},
+        "crosswalk": {
+          "type": "object",
+          "required": ["validity"],
+          "additionalProperties": false,
+          "properties": {
+            "validity": {"enum": ["valid", "outside_validity", "not_applicable", "unknown"]},
+            "revision": {"type": "integer", "minimum": 0},
+            "valid_from": {"type": "string"},
+            "valid_to": {"type": "string"}
+          }
+        }
+      }
+    },
+    "source_coverage": {
+      "type": "object",
+      "required": ["source", "status", "events", "absence_is_evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {"type": "string"},
+        "status": {"enum": ["complete", "watermark", "heuristic", "partial", "gap", "unavailable", "unknown", "not_declared"]},
+        "watermark": {"$ref": "#/$defs/opt_string"},
+        "covered_until": {"$ref": "#/$defs/opt_string"},
+        "clock_uncertainty_ms": {"type": "integer", "minimum": 0},
+        "events": {"type": "integer", "minimum": 0},
+        "first_time": {"$ref": "#/$defs/opt_string"},
+        "last_time": {"$ref": "#/$defs/opt_string"},
+        "gaps": {"$ref": "#/$defs/strings"},
+        "absence_is_evidence": {"type": "boolean"},
+        "note": {"type": "string"}
+      }
+    },
+    "timeline_entry": {
+      "type": "object",
+      "required": ["node", "layer", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "node": {"type": "string"},
+        "label": {"type": "string"},
+        "source": {"$ref": "#/$defs/opt_string"},
+        "time": {"$ref": "#/$defs/opt_string"},
+        "uncertainty_ms": {"type": "integer", "minimum": 0},
+        "layer": {"type": "integer", "minimum": 0},
+        "strong_predecessors": {"$ref": "#/$defs/strings"},
+        "kind": {"$ref": "#/$defs/node_kind"},
+        "conflict_flags": {"$ref": "#/$defs/strings"},
+        "ordered": {"type": "boolean"},
+        "evidence_refs": {"$ref": "#/$defs/strings"},
+        "positions": {"$ref": "#/$defs/strings"}
+      }
+    },
+    "hypothesis": {
+      "type": "object",
+      "required": ["id", "evidence_class", "statement"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"},
+        "kind": {"type": "string"},
+        "statement": {"type": "string"},
+        "evidence_class": {"enum": ["OBSERVED_FACT", "CORRELATED", "MECHANISM_SUPPORTED", "EXPERIMENT_SUPPORTED", "UNKNOWN"]},
+        "supporting_refs": {"$ref": "#/$defs/strings"},
+        "conflicting_refs": {"$ref": "#/$defs/strings"},
+        "missing_evidence": {"$ref": "#/$defs/strings"},
+        "next_observations": {"$ref": "#/$defs/strings"},
+        "origin": {"enum": ["rule", "ai"]},
+        "intervention_candidates": {"$ref": "#/$defs/strings"}
+      }
+    },
+    "divergence": {
+      "type": "object",
+      "required": ["finding_id", "kind", "order", "comparable_cutoff", "statement"],
+      "additionalProperties": false,
+      "properties": {
+        "finding_id": {"type": "string"},
+        "kind": {"enum": ["failure_event", "missing_event", "source_gap", "duplicate_effect", "violated_state", "missing_expected_event", "unknown"]},
+        "node": {"$ref": "#/$defs/opt_string"},
+        "source": {"$ref": "#/$defs/opt_string"},
+        "time": {"$ref": "#/$defs/opt_string"},
+        "layer": {"type": ["integer", "null"], "minimum": 0},
+        "order": {"enum": ["single", "strong_order", "incomparable"]},
+        "candidates": {"$ref": "#/$defs/strings"},
+        "incomparable_with": {"$ref": "#/$defs/strings"},
+        "outside_window": {"$ref": "#/$defs/strings"},
+        "comparable_cutoff": {"type": "string"},
+        "evidence_refs": {"$ref": "#/$defs/strings"},
+        "hypotheses": {"$ref": "#/$defs/strings"},
+        "next_observations": {"$ref": "#/$defs/strings"},
+        "statement": {"type": "string"}
+      }
+    },
+    "impact": {
+      "type": "object",
+      "required": ["rule", "category", "affected_count", "uncertain_count", "complete", "statement"],
+      "additionalProperties": false,
+      "properties": {
+        "rule": {"type": "string"},
+        "category": {"$ref": "#/$defs/category"},
+        "affected_count": {"type": "integer", "minimum": 0},
+        "affected_sample": {"$ref": "#/$defs/strings"},
+        "uncertain_count": {"type": "integer", "minimum": 0},
+        "incomplete_sources": {"$ref": "#/$defs/strings"},
+        "complete": {"type": "boolean"},
+        "statement": {"type": "string"},
+        "scope": {
+          "type": "object",
+          "required": ["rule", "category", "cutoff", "sources"],
+          "additionalProperties": false,
+          "properties": {
+            "rule": {"type": "string"},
+            "category": {"$ref": "#/$defs/category"},
+            "entity_type": {"type": "string"},
+            "cutoff": {"type": "string"},
+            "comparable_cutoff": {"$ref": "#/$defs/opt_string"},
+            "sources": {"$ref": "#/$defs/strings"},
+            "basis": {"type": "string"}
+          }
+        },
+        "linked": {"$ref": "#/$defs/linked_impact"}
+      }
+    },
+    "linked_impact": {
+      "type": "object",
+      "required": ["anchors", "linked_count", "complete", "statement"],
+      "additionalProperties": false,
+      "properties": {
+        "anchors": {"type": "array", "items": {
+          "type": "object",
+          "required": ["node", "kind"],
+          "additionalProperties": false,
+          "properties": {
+            "node": {"type": "string"},
+            "kind": {"enum": ["shared_upstream_event", "failed_event", "transaction", "missing_upstream", "source_gap"]},
+            "hypotheses": {"$ref": "#/$defs/strings"},
+            "reached": {"type": "integer", "minimum": 0}
+          }
+        }},
+        "linked_count": {"type": "integer", "minimum": 0},
+        "affected_count": {"type": "integer", "minimum": 0},
+        "unaffected_count": {"type": "integer", "minimum": 0},
+        "uncertain_count": {"type": "integer", "minimum": 0},
+        "no_finding_count": {"type": "integer", "minimum": 0},
+        "sample": {"type": "array", "items": {
+          "type": "object",
+          "required": ["logical_id", "status"],
+          "additionalProperties": false,
+          "properties": {
+            "logical_id": {"type": "string"},
+            "status": {"enum": ["affected", "unaffected", "uncertain", "no_finding"]},
+            "category": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/category"}]},
+            "via": {"$ref": "#/$defs/strings"},
+            "evidence_refs": {"$ref": "#/$defs/strings"}
+          }
+        }},
+        "sources": {"$ref": "#/$defs/strings"},
+        "time_window": {"oneOf": [{"type": "null"}, {
+          "type": "object",
+          "required": ["from", "to"],
+          "additionalProperties": false,
+          "properties": {"from": {"type": "string"}, "to": {"type": "string"}}
+        }]},
+        "truncated": {"type": "boolean"},
+        "complete": {"type": "boolean"},
+        "statement": {"type": "string"}
+      }
+    }
   }
 }
