@@ -11,6 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 type Client struct {
@@ -48,6 +53,8 @@ func (c *Client) Call(ctx context.Context, op string, req any, out any) error {
 	}
 	m["op"] = op
 	in, _ := json.Marshal(m)
+	ctx, span := telemetry.Start(ctx, "engine "+op, telemetry.SpanAttributes(attribute.String("sf.engine.op", op)))
+	defer span.End()
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.Bin)
@@ -55,8 +62,13 @@ func (c *Client) Call(ctx context.Context, op string, req any, out any) error {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	cmd.Env = []string{"PATH=/usr/bin:/bin"} // no secrets or tokens inherited
+	// No secrets or tokens inherited; only the W3C traceparent, so the engine runs inside the
+	// caller's trace (SF-FR-34).
+	cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, telemetry.SubprocessEnv(ctx)...)
 	runErr := cmd.Run()
+	if runErr != nil {
+		span.SetStatus(codes.Error, "engine process failed")
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return &Error{Code: "RESOURCE_LIMIT", Message: "engine timeout"}
 	}

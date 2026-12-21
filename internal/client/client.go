@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/stateforensics/stateforensics/internal/service"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 type Client struct {
@@ -24,7 +25,8 @@ type Client struct {
 }
 
 func New(base, token string) *Client {
-	return &Client{Base: strings.TrimRight(base, "/"), Token: token, HTTP: &http.Client{Timeout: 10 * time.Minute}}
+	// Requests carry the caller's W3C traceparent (CLI command span → API → jobs).
+	return &Client{Base: strings.TrimRight(base, "/"), Token: token, HTTP: &http.Client{Timeout: 10 * time.Minute, Transport: telemetry.Transport(nil)}}
 }
 
 // handlerTransport serves requests directly from an in-process handler (local backend).
@@ -58,7 +60,7 @@ func (r *recorder) Flush() {}
 
 // InProcess returns a client bound to a handler without opening a network listener.
 func InProcess(h http.Handler, token string) *Client {
-	return &Client{Base: "http://local", Token: token, HTTP: &http.Client{Transport: handlerTransport{h}}}
+	return &Client{Base: "http://local", Token: token, HTTP: &http.Client{Transport: telemetry.Transport(handlerTransport{h})}}
 }
 
 // Do sends JSON (or raw bytes) and decodes JSON into out. Non-2xx → *service.Error.
@@ -100,15 +102,23 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any, hdr m
 	}
 	if resp.StatusCode >= 300 {
 		var p struct {
-			Code   string            `json:"code"`
-			Detail string            `json:"detail"`
-			Fields map[string]string `json:"fields"`
+			Code           string            `json:"code"`
+			Detail         string            `json:"detail"`
+			Fields         map[string]string `json:"fields"`
+			RequestID      string            `json:"request_id"`
+			CorrelationRef string            `json:"correlation_ref"`
 		}
 		_ = json.Unmarshal(body, &p)
 		if p.Code == "" {
 			p.Code, p.Detail = service.CodeInternal, fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		return &service.Error{Code: p.Code, Status: resp.StatusCode, Message: p.Detail, Fields: p.Fields}
+		if p.RequestID == "" {
+			p.RequestID = resp.Header.Get("X-Request-ID")
+		}
+		if p.CorrelationRef == "" {
+			p.CorrelationRef = resp.Header.Get("X-Correlation-Ref")
+		}
+		return &service.Error{Code: p.Code, Status: resp.StatusCode, Message: p.Detail, Fields: p.Fields, RequestID: p.RequestID, CorrelationRef: p.CorrelationRef}
 	}
 	if out == nil {
 		return nil

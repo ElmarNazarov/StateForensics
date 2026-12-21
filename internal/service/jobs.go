@@ -13,6 +13,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/auth"
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/storage"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 // Handler runs one job kind. Handlers must be idempotent for their logical input because a
@@ -86,7 +87,7 @@ func (j *Jobs) Submit(ctx context.Context, project, kind string, input any, idem
 	actor := subject(ctx)
 	h := hashJSON(map[string]any{"kind": kind, "project": project, "input": json.RawMessage(in)})
 	job := domain.Job{ID: domain.NewID("job"), ProjectID: project, Kind: kind, State: domain.JobQueued, IdempotencyKey: idemKey, InputHash: h, Input: in,
-		CreatedBy: actor, CreatedAt: j.s.Now(), UpdatedAt: j.s.Now()}
+		CreatedBy: actor, CreatedAt: j.s.Now(), UpdatedAt: j.s.Now(), Traceparent: telemetry.Traceparent(ctx), RequestID: RequestID(ctx)}
 	if idemKey != "" {
 		got, err := j.s.Store.ClaimIdempotency(ctx, project+"|"+kind+"|"+actor, idemKey, h, job.ID)
 		if errors.Is(err, storage.ErrConflict) {
@@ -108,6 +109,7 @@ func (j *Jobs) Submit(ctx context.Context, project, kind string, input any, idem
 		return domain.Job{}, err
 	}
 	j.s.audit(ctx, project, "job.submit", job.ID, map[string]string{"kind": kind, "input_hash": h})
+	j.s.Metrics.Inc(telemetry.MJobsSubmitted, kind)
 	if j.Inline {
 		j.execute(ctx, job.ID, "inline")
 		_ = j.s.Store.Get(ctx, storage.KJob, storage.GlobalProject, job.ID, &job)
@@ -167,6 +169,10 @@ func (j *Jobs) execute(parent context.Context, id, worker string) bool {
 	if worker == "inline" {
 		hparent = parent
 	}
+	// The job continues the submitting request's trace and keeps its request id, so the
+	// worker's spans, logs, engine call and lab calls correlate with it (SF-FR-34).
+	hparent, span := jobSpan(hparent, &job, worker)
+	started := time.Now()
 	ctx, cancel := context.WithCancel(hparent)
 	defer cancel()
 	j.mu.Lock()
@@ -216,8 +222,11 @@ func (j *Jobs) execute(parent context.Context, id, worker string) bool {
 		return nil
 	})
 	if stale {
-		j.log.Warn("job lease lost; result dropped", "job", id, "owner", owner)
+		j.log.WarnContext(ctx, "job lease lost; result dropped", "job", id, "owner", owner)
+	} else {
+		j.s.observeJob(&job, result, runErr, time.Since(started))
 	}
+	endJobSpan(span, job.State, job.ErrorCode)
 	return true
 }
 
@@ -299,7 +308,8 @@ func (j *Jobs) Reap(ctx context.Context) int {
 			continue
 		}
 		var job domain.Job
-		_ = j.s.Store.Update(ctx, storage.KJob, storage.GlobalProject, r.ID, &job, func() error {
+		reaped := false
+		err := j.s.Store.Update(ctx, storage.KJob, storage.GlobalProject, r.ID, &job, func() error {
 			if job.State != domain.JobRunning || job.LeaseExpires == nil || job.LeaseExpires.After(j.s.Now()) {
 				return nil
 			}
@@ -311,8 +321,15 @@ func (j *Jobs) Reap(ctx context.Context) int {
 			job.LeaseOwner, job.LeaseExpires = "", nil
 			job.Events = append(job.Events, domain.JobEvent{Seq: len(job.Events) + 1, Time: j.s.Now(), Type: "reaper", Message: "lease expired → " + job.State})
 			n++
+			reaped = true
 			return nil
 		})
+		if reaped && err == nil {
+			j.s.Metrics.Inc(telemetry.MJobLeaseExpired, job.Kind)
+			if job.State == domain.JobFailed {
+				j.s.Metrics.Inc(telemetry.MJobsFinished, job.Kind, job.State, job.ErrorCode)
+			}
+		}
 	}
 	return n
 }
@@ -390,6 +407,7 @@ func (s *Service) CancelJob(ctx context.Context, id string) (domain.Job, error) 
 			return domain.Job{}, err
 		}
 	}
+	requested, cancelledQueued := false, false
 	err = s.Store.Update(ctx, storage.KJob, storage.GlobalProject, id, &job, func() error {
 		if job.State == domain.JobSucceeded || job.State == domain.JobFailed || job.State == domain.JobCancelled {
 			return nil
@@ -397,12 +415,20 @@ func (s *Service) CancelJob(ctx context.Context, id string) (domain.Job, error) 
 		if !job.CancelRequested {
 			job.CancelRequested = true
 			job.Events = append(job.Events, domain.JobEvent{Seq: len(job.Events) + 1, Time: s.Now(), Type: "cancel", Message: "cancel requested by " + subject(ctx)})
+			requested = true
 		}
 		if job.State == domain.JobQueued {
 			job.State = domain.JobCancelled
+			cancelledQueued = true
 		}
 		return nil
 	})
+	if err == nil && requested {
+		s.Metrics.Inc(telemetry.MJobCancellations, job.Kind)
+	}
+	if err == nil && cancelledQueued {
+		s.Metrics.Inc(telemetry.MJobsFinished, job.Kind, domain.JobCancelled, "none")
+	}
 	s.Jobs.mu.Lock()
 	if c, ok := s.Jobs.cancels[id]; ok {
 		c()

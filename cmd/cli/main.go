@@ -15,13 +15,25 @@ import (
 	"os/signal"
 
 	"github.com/stateforensics/stateforensics/internal/service"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	root := newRoot()
+	// Each command is one trace: the root span's traceparent travels with every API call
+	// (remote or in-process), into the jobs it submits, the engine and the lab (SF-FR-34).
+	// Spans are exported only with SF_OTEL_EXPORTER=otlp.
+	shutdown, terr := telemetry.Setup(ctx, telemetry.ConfigFromEnv("stateforensics-cli", service.Version))
+	if terr != nil {
+		fmt.Fprintln(os.Stderr, "error:", terr)
+		os.Exit(2)
+	}
+	ctx, span := telemetry.Start(ctx, "cli")
 	err := root.ExecuteContext(ctx)
+	span.End()
+	_ = shutdown(context.WithoutCancel(ctx))
 	if ctx.Err() != nil {
 		fmt.Fprintln(os.Stderr, "interrupted")
 		os.Exit(130)
@@ -39,6 +51,7 @@ func main() {
 		for k, v := range e.Fields {
 			fmt.Fprintf(os.Stderr, "  %s: %s\n", k, v)
 		}
+		printCorrelation(os.Stderr, e)
 		os.Exit(service.ExitCode(err))
 	}
 }

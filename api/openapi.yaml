@@ -5421,6 +5421,10 @@ components:
           type: "string"
         request_id:
           type: "string"
+        correlation_ref:
+          type: "string"
+          pattern: "^[0-9a-f]{32}$"
+          description: "W3C trace id of the request (also in X-Correlation-Ref, logs and the jobs it submitted)"
         fields:
           type: "object"
           additionalProperties:
@@ -5721,6 +5725,12 @@ components:
           type: "string"
         error_code:
           type: "string"
+        traceparent:
+          type: "string"
+          description: "W3C traceparent of the submitting request; the worker continues this trace"
+        request_id:
+          type: "string"
+          description: "request id of the submitting request"
     ProjectCreate:
       type: "object"
       required:
