@@ -1,7 +1,8 @@
 # ADR-0003: Cutoff semantics, retention, secret scoping and schedule alerts
 
 - Status: accepted for the current build; the cutoff model and audit retention are to be
-  revisited (see "Open")
+  revisited (see "Open"). Decision 1 (cutoff semantics) and the "Knowledge-time cutoffs" open
+  item are superseded by [ADR-0004](0004-knowledge-time-cutoffs.md).
 - Date: 2026-12-20
 
 ## Context
@@ -15,6 +16,11 @@ The technical specification itself is unchanged.
 ## Decisions
 
 ### 1. Cutoff semantics: event time, with "unknown" instead of "absent"
+
+Superseded by [ADR-0004](0004-knowledge-time-cutoffs.md): completeness, gaps and events are
+now taken as known at the reconciliation's `known_at`, a complete read is complete only as of
+its start, and events without an `event_time` count only from their observed time. The text
+below records the earlier decision.
 
 A reconciliation evaluates the state at its cutoff by **event time**:
 

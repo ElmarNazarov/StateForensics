@@ -69,25 +69,42 @@ Unresolved identity blocks absence-based conclusions:
 
 ## Cutoffs
 
-A reconciliation evaluates the state at its cutoff.
+A reconciliation has two times ([ADR-0004](../adr/0004-knowledge-time-cutoffs.md)):
+
+- the **cutoff**: the event-time instant whose state is evaluated;
+- the **knowledge time** `known_at`: only what StateForensics had recorded by then is used.
+  The default is the moment the job starts, which is pinned on the reconciliation. For an
+  exact historical re-run, set it to the cutoff
+  (`stateforensics reconcile run --cutoff T --known-at T`). It must not be in the future.
+
+Rules:
 
 - An omitted cutoff is set when the job starts, not when it is submitted. A retry with the
   same `Idempotency-Key` and no cutoff returns the same job. Schedules use the run time.
+- Events observed after `known_at` are not used.
 - Events whose `event_time` is later than cutoff + the source's `time.clockUncertaintyMs` are
   not projected. When every observation of an entity in a source is that late, the entity
   is *unknown at the cutoff* for that source, never absent: results that depend on it are
   `SOURCE_GAP`, including parent aggregates over it and authorities read from it.
-- Events without an `event_time` (most snapshot reads) are treated as known at the cutoff,
-  because their observed time is the read time.
+- Events without an `event_time` (most snapshot reads) count only from their observed time,
+  which is the read time: at a cutoff before the read they are unknown.
+- Completeness, watermarks, gaps, gap closures and accepted-loss attestations are taken as
+  recorded by `known_at`, from the per-read completeness history. Sources read only by an
+  older build have no history and use their current state.
+- A complete source is complete only up to its bound: the start of the complete read, or
+  the stream watermark. The bound is lowered by the clock uncertainty and
+  `time.allowedLateSeconds`. Every rule uses the earliest bound of the sources it reads
+  (`min(cutoff, bound)`), so a difference after the bound is `PENDING_WINDOW` and an absence
+  after it is `SOURCE_GAP`, never confirmed.
 - Rows missing from a complete snapshot are absent only at cutoffs at or after that
-  snapshot's ingest time; at earlier cutoffs they are `SOURCE_GAP`.
-- Source completeness, watermarks and open gaps are the **current** state of the source,
-  not reconstructed as of the cutoff. One exception: a cutoff earlier than the source's
-  `history_purged_until` (retention) makes the source `gap`.
-
-These are the semantics recorded in [ADR-0003](../adr/0003-cutoffs-retention-and-secret-scoping.md). A
-full knowledge-time model (what was known at the cutoff, as opposed to what happened before
-it) is not built.
+  snapshot's ingest time; at earlier cutoffs they are `SOURCE_GAP`. A snapshot read after
+  `known_at` gives no absence at all.
+- A gap scoped to an entity type (quarantine, ledger conflict) affects only rules that
+  read that entity type of the source.
+- A cutoff earlier than the retention horizon of an entity type of the source
+  (`history_purged_until_by_entity_type`) makes that entity type `gap`, only for rules that
+  read it. A horizon of events without an entity type, or a `history_purged_until` recorded
+  before horizons were kept per entity type, makes the whole source `gap`.
 
 ## Finding lifecycle
 
@@ -126,7 +143,7 @@ produces `CONFIRMED_MISMATCH`.
 | `AMBIGUOUS_IDENTITY` | the entity cannot be identified safely | no |
 | `UNKNOWN_RULE` | no approved rule, authority or conversion applies | no |
 | `EXPECTED_DIFFERENCE` | a declared, approved difference | no |
-| `INFRA_ERROR` | evaluation failed | no |
+| `INFRA_ERROR` | evaluation failed, or every incomplete source the result needs failed to read for an infrastructure reason (network, timeout, auth, TLS) | no |
 
 ## Four-eyes review
 
