@@ -74,3 +74,48 @@ func TestReplayCallerSuppliedKeyIsNotTrusted(t *testing.T) {
 		t.Fatal("signer not in the trusted list must not be trusted")
 	}
 }
+
+// signer_matches_supplied_key is true only when the signer equals a key supplied with the
+// request: a foreign signer with no supplied key, or with a different supplied key, is not a
+// match (the flag used to be set for every valid bundle not signed by the deployment key).
+func TestReplaySignerMatchesSuppliedKeyOnlyForASuppliedSigner(t *testing.T) {
+	s := newBareSvc(t)
+	s.signingKey, s.publicKey, s.keyLoaded = "deploy-sk", "deploy-pk", true
+	fake := func(signer string) func(ctx context.Context, op string, req, out any) error {
+		return func(ctx context.Context, op string, req, out any) error {
+			var b []byte
+			switch op {
+			case "bundle_verify":
+				b, _ = json.Marshal(map[string]any{"manifest": map[string]any{"case_id": "case-1"}, "signer": signer,
+					"files": map[string]string{"replay.json": `{"logical_id":"x","rule_id":"r"}`}})
+			default:
+				b = []byte(`{}`)
+			}
+			return json.Unmarshal(b, out)
+		}
+	}
+	ctx := auth.With(context.Background(), &auth.Principal{Subject: "alice", Kind: "user"})
+	for _, tc := range []struct {
+		name     string
+		signer   string
+		supplied []string
+		want     bool
+	}{
+		{"foreign signer, no supplied key", "foreign-pk", nil, false},
+		{"foreign signer, other supplied key", "foreign-pk", []string{"other-pk"}, false},
+		{"foreign signer, empty supplied key", "foreign-pk", []string{""}, false},
+		{"signer among supplied keys", "foreign-pk", []string{"other-pk", "foreign-pk"}, true},
+		{"deployment signer also supplied", "deploy-pk", []string{"deploy-pk"}, false},
+	} {
+		res, err := s.replayWith(ctx, fake(tc.signer), []byte("zip"), tc.supplied)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if res.SignerMatchesSuppliedKey != tc.want {
+			t.Errorf("%s: signer_matches_supplied_key=%v, want %v", tc.name, res.SignerMatchesSuppliedKey, tc.want)
+		}
+		if res.Trusted != (tc.signer == "deploy-pk") {
+			t.Errorf("%s: trusted=%v", tc.name, res.Trusted)
+		}
+	}
+}

@@ -23,13 +23,25 @@ export const CATEGORIES: Record<string, StatusMeta> = {
   MATCHED: { tone: "ok", glyph: "●", verdict: true },
 };
 
+/** Finding categories that describe a case and can be exported as a bundle. */
+export const EXPORTABLE_CATEGORIES = [
+  "CONFIRMED_MISMATCH",
+  "POSSIBLE_MISMATCH",
+  "AMBIGUOUS_IDENTITY",
+  "SOURCE_GAP",
+  "PENDING_WINDOW",
+  "EXPECTED_DIFFERENCE",
+  "UNKNOWN_RULE",
+];
+
 /**
- * Whether a finding can be exported on its own. Export needs a reviewer's export approval,
- * and approvals are recorded on recovery plans, which exist only for CONFIRMED_MISMATCH
- * findings; the API refuses any other category as UNSUPPORTED.
+ * Whether a finding can be exported on its own. Export needs a reviewer's export approval:
+ * on the finding itself, or (CONFIRMED_MISMATCH) on one of its recovery plans. MATCHED is
+ * not a case and INFRA_ERROR carries no evidence of the data; the API refuses both as
+ * UNSUPPORTED, and any category this UI does not know.
  */
 export function findingExportable(category: string): boolean {
-  return category === "CONFIRMED_MISMATCH";
+  return EXPORTABLE_CATEGORIES.includes(category);
 }
 
 /** Workbench filter order: what needs attention first. */

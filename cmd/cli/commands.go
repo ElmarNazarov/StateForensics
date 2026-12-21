@@ -198,7 +198,7 @@ func newRoot() *cobra.Command {
 		}
 	}
 	root.AddCommand(cmdInit(a), cmdDoctor(a), cmdProject(a), cmdToken(a), cmdSource(a), cmdSnapshot(a), cmdRules(a), cmdReconcile(a), cmdStatus(a), cmdFindings(a), cmdFinding(a), cmdCancel(a),
-		cmdExplain(a), cmdPlan(a), cmdApprove(a), cmdRehearse(a), cmdVerify(a), cmdManifest(a), cmdExperiment(a), cmdExport(a), cmdReplay(a), cmdSchedule(a), cmdCrosswalk(a), cmdBackup(a), cmdRestore(a), cmdAudit(a), cmdKeygen(a))
+		cmdExplain(a), cmdPlan(a), cmdApprove(a), cmdRehearse(a), cmdVerify(a), cmdManifest(a), cmdExperiment(a), cmdExport(a), cmdReplay(a), cmdDetokenize(a), cmdSchedule(a), cmdCrosswalk(a), cmdBackup(a), cmdRestore(a), cmdAudit(a), cmdKeygen(a))
 	return root
 }
 
@@ -1096,9 +1096,9 @@ func cmdPlan(a *app) *cobra.Command {
 }
 
 func cmdApprove(a *app) *cobra.Command {
-	var reject bool
+	var reject, finding bool
 	var scope, comment string
-	c := &cobra.Command{Use: "approve PLAN_ID", Args: cobra.ExactArgs(1), Short: "Record a reviewer decision for lab rehearsal or export", RunE: func(cmd *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "approve PLAN_ID | --finding FINDING_ID", Args: cobra.ExactArgs(1), Short: "Record a reviewer decision for lab rehearsal or export (plan), or for export (finding)", RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 		cl, err := a.conn(ctx)
 		if err != nil {
@@ -1112,8 +1112,13 @@ func cmdApprove(a *app) *cobra.Command {
 		if reject {
 			d = "reject"
 		}
+		path := client.P(p, "recovery-plans", args[0], "approvals")
+		if finding {
+			// A finding approval is always an export approval.
+			path, scope = client.P(p, "findings", args[0], "approvals"), "export"
+		}
 		var out map[string]any
-		if err := cl.Post(ctx, client.P(p, "recovery-plans", args[0], "approvals"), map[string]any{"decision": d, "scope": scope, "comment": comment}, &out); err != nil {
+		if err := cl.Post(ctx, path, map[string]any{"decision": d, "scope": scope, "comment": comment}, &out); err != nil {
 			return err
 		}
 		a.print(out, func(w io.Writer) {
@@ -1122,6 +1127,7 @@ func cmdApprove(a *app) *cobra.Command {
 		return nil
 	}}
 	c.Flags().BoolVar(&reject, "reject", false, "reject instead of approve")
+	c.Flags().BoolVar(&finding, "finding", false, "the argument is a finding id: record an export approval on the finding")
 	c.Flags().StringVar(&scope, "scope", "lab_rehearsal", "lab_rehearsal|export")
 	c.Flags().StringVar(&comment, "comment", "", "review comment")
 	return c
@@ -1255,6 +1261,40 @@ func cmdExport(a *app) *cobra.Command {
 	return c
 }
 
+func cmdDetokenize(a *app) *cobra.Command {
+	return &cobra.Command{Use: "detokenize TOKEN...", Args: cobra.MinimumNArgs(1), Short: "Reverse identifier tokens (idt_...) from this project's bundles with the project key", RunE: func(cmd *cobra.Command, args []string) error {
+		ctx := cmd.Context()
+		cl, err := a.conn(ctx)
+		if err != nil {
+			return err
+		}
+		p, err := a.proj()
+		if err != nil {
+			return err
+		}
+		var out struct {
+			Identifiers map[string]string `json:"identifiers"`
+			Unresolved  []string          `json:"unresolved"`
+		}
+		if err := cl.Post(ctx, client.P(p, "bundles", "detokenize"), map[string]any{"tokens": args}, &out); err != nil {
+			return err
+		}
+		a.print(out, func(w io.Writer) {
+			for _, t := range args {
+				if v, ok := out.Identifiers[t]; ok {
+					fmt.Fprintf(w, "%s\t%s\n", t, v)
+				} else {
+					fmt.Fprintf(w, "%s\t(unresolved)\n", t)
+				}
+			}
+		})
+		if len(out.Unresolved) > 0 {
+			return &service.Error{Code: service.CodeNotFound, Status: 404, Message: fmt.Sprintf("%d token(s) are not identifier tokens of this project", len(out.Unresolved))}
+		}
+		return nil
+	}}
+}
+
 func cmdReplay(a *app) *cobra.Command {
 	var trusted []string
 	return func() *cobra.Command {
@@ -1281,11 +1321,14 @@ func cmdReplay(a *app) *cobra.Command {
 			a.print(res, func(w io.Writer) {
 				fmt.Fprintf(w, "case\t%s\nsignature valid\t%v\nsigner trusted\t%v\nfinding reproduced\t%v (%s)\ngraph digest match\t%v\nfiles\t%d\n", res.CaseID, res.Valid, res.Trusted,
 					res.FindingReproduced, res.ReproducedCategory, res.GraphDigestMatch, len(res.Files))
+				if res.TableDigestMatch != nil {
+					fmt.Fprintf(w, "parquet tables\t%s (digest match %v)\n", strings.Join(res.TablesRead, ","), *res.TableDigestMatch)
+				}
 				for _, n := range res.Notes {
 					fmt.Fprintf(w, "note\t%s\n", n)
 				}
 			})
-			if !res.FindingReproduced || !res.GraphDigestMatch {
+			if !res.FindingReproduced || !res.GraphDigestMatch || (res.TableDigestMatch != nil && !*res.TableDigestMatch) {
 				return &exitError{code: 3, msg: "replay did not reproduce the case"}
 			}
 			if !res.Trusted {

@@ -228,13 +228,22 @@ class Client:
                                           self._experiment_body(hypothesis, fault, profile), h))
 
     def experiments(self, project: str, finding: str) -> list[dict[str, Any]]:
-        return self.request("GET", self._p(project, "findings", finding, "experiments"))["items"]
+        return list(self.paginate(self._p(project, "findings", finding, "experiments")))
 
     # -- bundles -----------------------------------------------------------------------
     def export(self, project: str, plan: str = "", finding: str = "") -> dict[str, Any]:
         if plan:
             return self.request("POST", self._p(project, "recovery-plans", plan, "export"))
         return self.request("POST", self._p(project, "findings", finding, "export"))
+
+    def approve_finding_export(self, project: str, finding: str, comment: str = "", reject: bool = False) -> dict[str, Any]:
+        """Reviewer export approval on a finding (any category that describes a case); another person exports."""
+        return self.request("POST", self._p(project, "findings", finding, "approvals"),
+                            {"decision": "reject" if reject else "approve", "scope": "export", "comment": comment})
+
+    def detokenize(self, project: str, tokens: list[str]) -> dict[str, Any]:
+        """Reverse identifier tokens (idt_...) of this project's bundles with the project key."""
+        return self.request("POST", self._p(project, "bundles", "detokenize"), {"tokens": tokens})
 
     def download_bundle(self, project: str, bundle: str) -> bytes:
         return self.request("GET", self._p(project, "bundles", bundle, "download"), raw=True)

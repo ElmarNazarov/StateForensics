@@ -68,8 +68,10 @@ subject's token id is `NOT_FOUND`). The next request with a revoked token is
   the last owner is `CONFLICT`. Owner changes are serialised per project.
 - `PUT /v1/projects/{p}/ai` returns `INVALID_INPUT` for a provider this deployment does
   not offer.
-- `POST .../findings/{finding}/export` returns `UNSUPPORTED` (400) for findings that are not
-  `CONFIRMED_MISMATCH` ([bundles](bundles.md#who-may-export-what)).
+- `POST .../findings/{finding}/export` needs an export approval on the finding
+  (`POST .../findings/{finding}/approvals`) or on one of its recovery plans, and returns
+  `UNSUPPORTED` (400) for `MATCHED` and `INFRA_ERROR` findings
+  ([bundles](bundles.md#who-may-export-what)).
 - `POST /v1/bundles/replay` trusts only the deployment's key
   ([bundles](bundles.md#replay)).
 
@@ -100,9 +102,11 @@ The Python SDK returns plain dicts. The TypeScript SDK types follow the API: a
 (`VERIFIED_CURRENT_STATE | PARTIAL | UNKNOWN`), `reason`, `changes`, `unaffected` and
 `source_batches`;
 `ReplayResult` has `valid`, `signer`, `trusted`, `signer_matches_supplied_key`,
-`finding_reproduced`, `reproduced_category`, `graph_digest_match`, `files` and `notes`. A
-test checks these types against the API. Finding-level export through either SDK has the
-same approval rules as the API. Neither SDK has a live-execution method.
+`finding_reproduced`, `reproduced_category`, `graph_digest_match`, `tables_read`,
+`table_digest_match`, `files` and `notes`. A test checks these types against the API.
+Finding-level export through either SDK has the same approval rules as the API
+(`approveFindingExport` / `approve_finding_export`); `detokenize` reverses identifier
+tokens of the project's bundles. Neither SDK has a live-execution method.
 
 ## MCP
 

@@ -129,6 +129,10 @@ bench split="all": engine
 bench-ops *args:
     {{go_run}} go run ./benchmarks/sfops -out benchmarks/results {{args}}
 
+# Same suite, plus export and fresh offline replay of every exportable finding (SF-NFR-11).
+bench-replay split="all": engine
+    {{go_run}} go run ./benchmarks/sfbench -split {{split}} -replay -out benchmarks/results
+
 # --- Everything --------------------------------------------------------------------
 test: spec-check spec-contract-check rust-test go-test py-test web-test
 
