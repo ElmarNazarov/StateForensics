@@ -470,6 +470,22 @@ func (s *Server) approvePlan(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.ApprovePlan(r.Context(), pp(r, "project"), pp(r, "plan"), in)
 	s.respond(w, r, 201, v, err)
 }
+func (s *Server) approveFinding(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.ApprovalRequest](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.ApproveFindingExport(r.Context(), pp(r, "project"), pp(r, "finding"), in)
+	s.respond(w, r, 201, v, err)
+}
+func (s *Server) detokenize(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.DetokenizeRequest](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.DetokenizeIdentifiers(r.Context(), pp(r, "project"), in)
+	s.respond(w, r, 200, v, err)
+}
 func (s *Server) rehearse(w http.ResponseWriter, r *http.Request) {
 	in, ok := body[service.RehearseRequest](s, w, r)
 	if !ok {

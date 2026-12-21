@@ -118,3 +118,22 @@ test("replay, verification, finding, plan, job and project types match the API",
   const p = await c.createProject("n");
   assert.equal(p.ai_provider, "local");
 });
+
+test("finding export approval, Parquet replay fields and detokenize", async () => {
+  const { f, calls } = fake({
+    "POST /v1/projects/p/findings/f1/approvals": () => json({ id: "apr_1", decision: "approve", scope: "export" }, 201),
+    "POST /v1/projects/p/bundles/detokenize": () => json({ identifiers: { idt_abc: "10482|1" }, unresolved: ["idt_x"] }),
+    "POST /v1/bundles/replay": () =>
+      json({ valid: true, signer: "pk", trusted: true, case_id: "c", finding_reproduced: true, reproduced_category: "SOURCE_GAP", graph_digest_match: true,
+        tables_read: ["events.parquet", "views.parquet"], table_digest_match: true, files: [], notes: null }),
+  });
+  const c = new Client("http://sf", "t", { fetch: f });
+  await c.approveFindingExport("p", "f1", { comment: "ok" });
+  assert.deepEqual(JSON.parse(String(calls[0].init.body)), { decision: "approve", scope: "export", comment: "ok" });
+  const d = await c.detokenize("p", ["idt_abc", "idt_x"]);
+  assert.equal(d.identifiers.idt_abc, "10482|1");
+  assert.deepEqual(d.unresolved, ["idt_x"]);
+  const r = await c.replay(new Uint8Array([1]));
+  assert.equal(r.table_digest_match, true);
+  assert.deepEqual(r.tables_read, ["events.parquet", "views.parquet"]);
+});

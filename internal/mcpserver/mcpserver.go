@@ -235,7 +235,7 @@ func New(c *client.Client) *mcp.Server {
 			return result(map[string]any{"plan": plan, "trials": trials})
 		})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "export_forensic_case", Description: "Export a signed, offline-replayable Forensic Case Bundle (metadata and download path; bytes stay on the server). Export needs a human export approval on a recovery plan, so only CONFIRMED_MISMATCH findings can be exported; any other category is refused as UNSUPPORTED.", Annotations: labWrite},
+	mcp.AddTool(s, &mcp.Tool{Name: "export_forensic_case", Description: "Export a signed, offline-replayable Forensic Case Bundle (metadata and download path; bytes stay on the server). Export needs a human export approval: on the finding (any category that describes a case) or on one of its recovery plans; MATCHED and INFRA_ERROR findings are refused as UNSUPPORTED. Identifiers in the bundle are project-keyed tokens.", Annotations: labWrite},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in ExportIn) (*mcp.CallToolResult, any, error) {
 			if in.PlanID == "" && in.FindingID == "" {
 				return fail(&service.Error{Code: service.CodeInvalidInput, Status: 400, Message: "plan_id or finding_id is required"})
