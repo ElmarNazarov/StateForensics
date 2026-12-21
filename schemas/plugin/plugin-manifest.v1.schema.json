@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/plugin/plugin-manifest.v1.json",
+  "title": "PluginManifest v1",
+  "description": "Pinned plugin manifest registered by a trusted administrator (POST /v1/plugins). The artifact is installed under SF_PLUGIN_DIR/<name>/<version>/<entrypoint>; nothing is downloaded. Server-set fields (approved, approved_by, conformance_digest, registered_*, revoked*) are ignored on input.",
+  "type": "object",
+  "required": [
+    "name",
+    "version",
+    "kind",
+    "protocol",
+    "contract",
+    "digest",
+    "license",
+    "entrypoint"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]{1,32})?$",
+      "description": "Immutable with name: a new artifact needs a new version and a new approval."
+    },
+    "kind": {
+      "enum": [
+        "transform",
+        "lab-adapter"
+      ],
+      "description": "connector plugins are refused: source adapters are built in."
+    },
+    "protocol": {
+      "const": "sf-plugin/1"
+    },
+    "contract": {
+      "enum": [
+        "sf.transform/v1",
+        "sf.lab-action/v1"
+      ],
+      "description": "transform → sf.transform/v1, lab-adapter → sf.lab-action/v1 (schemas/plugin/plugin-io.v1.schema.json)."
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "sha256 of the installed entrypoint; verified at registration and before every run."
+    },
+    "license": {
+      "type": "string",
+      "description": "SPDX license expression over the accepted identifier list."
+    },
+    "entrypoint": {
+      "type": "string",
+      "description": "Clean relative path of the WebAssembly (WASI preview1 command) module inside the plugin directory (no .., no symlinks)."
+    },
+    "capabilities": {
+      "type": "array",
+      "maxItems": 0,
+      "description": "Must be empty: plugins run in a WebAssembly sandbox (WASI preview1, no pre-opened directories or sockets, no environment, deterministic clocks and randomness), so no capability is grantable."
+    },
+    "entity_types": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,63}$"
+      },
+      "description": "transform: entity types the plugin maps."
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_.-]{0,80}@[0-9]{1,4}$"
+      },
+      "description": "lab-adapter: lab action adapters the plugin implements."
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 600000
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000
+        },
+        "memory_mb": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "output_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 268435456
+        },
+        "max_retries": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        }
+      }
+    },
+    "projects": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Optional allowlist of projects that may reference the plugin."
+    },
+    "approved": {
+      "type": "boolean"
+    },
+    "approved_by": {
+      "type": "string"
+    },
+    "conformance_digest": {
+      "type": "string"
+    },
+    "registered_by": {
+      "type": "string"
+    },
+    "registered_at": {
+      "type": "string"
+    },
+    "approved_at": {
+      "type": "string"
+    },
+    "revoked": {
+      "type": "boolean"
+    },
+    "revoked_by": {
+      "type": "string"
+    },
+    "revoked_at": {
+      "type": "string"
+    }
+  }
+}
