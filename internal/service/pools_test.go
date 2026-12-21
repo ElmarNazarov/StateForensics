@@ -27,7 +27,7 @@ func alice() context.Context {
 // on the job when it is submitted.
 func TestJobPoolRecordedAtSubmit(t *testing.T) {
 	s := newBareSvc(t)
-	if s.Jobs.PoolOf("rehearse") != PoolLab || s.Jobs.PoolOf("ingest") != PoolCore || s.Jobs.PoolOf("reconcile") != PoolCore {
+	if s.Jobs.PoolOf("rehearse") != PoolLab || s.Jobs.PoolOf("experiment") != PoolLab || s.Jobs.PoolOf("ingest") != PoolCore || s.Jobs.PoolOf("reconcile") != PoolCore {
 		t.Fatal("built-in kinds must map rehearse to lab and ingest/reconcile to core")
 	}
 	s.Jobs.Register("t-lab", func(context.Context, *domain.Job) (any, error) { return nil, nil })

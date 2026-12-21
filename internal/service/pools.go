@@ -14,7 +14,7 @@ import (
 
 // Worker pools separate job kinds by the access they need (spec §15 team profile): the core
 // pool runs ingest and reconciliation and needs the metadata store and source egress; the lab
-// pool runs rehearsals and is the only pool that needs a route to the isolated lab network.
+// pool runs rehearsals and cause-injection experiments and is the only pool that needs a route to the isolated lab network.
 // A worker serves the pools it is started with (SF_WORKER_POOLS); a team deployment runs
 // separate core and lab workers so core workers never reach the lab and lab workers never
 // read sources.
@@ -26,7 +26,8 @@ const (
 // KnownPools lists the pools a worker can serve.
 var KnownPools = []string{PoolCore, PoolLab}
 
-var defaultPools = map[string]string{"rehearse": PoolLab}
+// Lab rehearsals and cause-injection experiments call the lab profile, so they run on lab workers.
+var defaultPools = map[string]string{"rehearse": PoolLab, "experiment": PoolLab}
 
 // PoolOf returns the pool of a job kind on this queue.
 func (j *Jobs) PoolOf(kind string) string {

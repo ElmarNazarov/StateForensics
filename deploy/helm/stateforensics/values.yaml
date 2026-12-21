@@ -82,7 +82,7 @@ worker:
   resources:
     requests: { cpu: 250m, memory: 512Mi }
     limits: { memory: 4Gi }
-# Team profile: a separate lab worker pool. When enabled, rehearsals run only on these pods,
+# Team profile: a separate lab worker pool. When enabled, rehearsals and experiments run only on these pods,
 # core workers and the connector get no lab profile, and the lab NetworkPolicy admits only
 # the API and lab workers.
 labWorker:
