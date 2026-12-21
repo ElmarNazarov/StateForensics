@@ -81,6 +81,23 @@ jobs:
       - run: cd apps/web && npm ci --no-audit --no-fund && npm run lint && npm test && npm run build
         env: { NEXT_TELEMETRY_DISABLED: "1" }
 
+  web-e2e:
+    # Keyboard-only review Source -> Mapping -> Case -> Recovery with axe-core (SF-T-31),
+    # against the release image's API, engine and lab fixture on an --internal network.
+    runs-on: ubuntu-24.04
+    needs: [web]
+    steps:
+      - uses: actions/checkout@v5
+      - run: sh scripts/dev/web-e2e.sh
+      - if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: web-e2e-report
+          path: |
+            apps/web-e2e/playwright-report
+            apps/web-e2e/test-results
+          retention-days: 7
+
   audit:
     # Known vulnerabilities in Rust, Go and npm dependencies. "Unmaintained" notices are
     # reported but do not fail the job; vulnerabilities do.

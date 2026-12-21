@@ -98,6 +98,10 @@ audit:
 demo:
     docker compose -f deploy/compose/docker-compose.yml up --build -d
 
+# Keyboard-only web review (SF-T-31) with axe-core, real API + lab fixture, isolated network.
+web-e2e:
+    sh scripts/dev/web-e2e.sh
+
 # Service-level end-to-end tests (S1) against the containerized engine build.
 go-test-service: engine
     docker run --rm -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v {{target_vol}}:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src golang:1.27 go test ./internal/service/ ./internal/lab/
