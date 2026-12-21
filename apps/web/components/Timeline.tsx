@@ -19,18 +19,23 @@ export function Timeline({
   timeline,
   graph,
   highlight = [],
+  divergence = [],
 }: {
   timeline: TimelineNode[];
   graph: { nodes?: GraphNode[]; edges?: GraphEdge[] };
   highlight?: string[];
+  /** Nodes of the divergence point (the point, plus candidates it cannot be ordered against). */
+  divergence?: string[];
 }) {
   const { t, lang } = useI18n();
   const [focus, setFocus] = useState<string | null>(null);
   const L = useMemo(() => layout(timeline, graph), [timeline, graph]);
   const hi = new Set(highlight);
+  const div = new Set(divergence);
   const related = (id: string) => focus !== null && L.edges.some((e) => (e.src === focus && e.dst === id) || (e.dst === focus && e.src === id));
-  const legend: [Strength | "missing" | "evidence", string][] = [
+  const legend: [Strength | "missing" | "evidence" | "divergence", string][] = [
     ["evidence", t("legendEvidence")],
+    ["divergence", t("legendDivergence")],
     ["causal", t("legendCausal")],
     ["sequence", t("legendSequence")],
     ["hypothesis", t("legendHypothesis")],
@@ -81,16 +86,23 @@ export function Timeline({
           })}
           {L.nodes.map((n) => {
             const isHi = hi.has(n.node);
+            const isDiv = div.has(n.node);
+            const notes = [
+              n.missing ? t("legendMissing") : null,
+              isDiv ? t("legendDivergence") : null,
+              n.unordered ? t("unorderedNode") : null,
+              ...n.flags,
+            ].filter((x): x is string => !!x);
             const dim = focus !== null && focus !== n.node && !related(n.node);
             return (
               <g
                 key={n.node}
                 transform={`translate(${n.x},${n.y})`}
-                className={`tnode${n.missing ? " is-missing" : ""}${isHi ? " is-hi" : ""}${dim ? " is-dim" : ""}`}
+                className={`tnode${n.missing ? " is-missing" : ""}${isHi ? " is-hi" : ""}${isDiv ? " is-divergence" : ""}${n.unordered ? " is-unordered" : ""}${n.flags.length ? " is-flagged" : ""}${dim ? " is-dim" : ""}`}
                 tabIndex={0}
                 role="button"
                 aria-pressed={focus === n.node}
-                aria-label={`${n.label ?? n.node}${n.missing ? ", " + t("legendMissing") : ""}`}
+                aria-label={[n.label ?? n.node, ...notes].join(", ")}
                 onClick={() => setFocus(focus === n.node ? null : n.node)}
                 onKeyDown={(ev) => {
                   if (ev.key === "Enter" || ev.key === " ") {
@@ -100,11 +112,12 @@ export function Timeline({
                   if (ev.key === "Escape") setFocus(null);
                 }}
               >
+                {isDiv ? <rect x={-17} y={-17} width={34} height={34} rx={n.missing ? 4 : 17} className="tnode-divergence" /> : null}
                 <rect x={-12} y={-12} width={24} height={24} rx={n.missing ? 2 : 12} className="tnode-mark" />
                 <text y={30} textAnchor="middle" className="tnode-label">
                   {(n.label ?? n.node).replace(`${n.source} `, "")}
                 </text>
-                <title>{`${n.node}\n${fmtTime(n.time, lang)}`}</title>
+                <title>{[n.node, fmtTime(n.time, lang), ...notes].join("\n")}</title>
               </g>
             );
           })}
@@ -116,6 +129,8 @@ export function Timeline({
             <svg width="44" height="12" aria-hidden="true">
               {k === "evidence" ? (
                 <circle cx="21" cy="6" r="5" className="legend-evidence" />
+              ) : k === "divergence" ? (
+                <circle cx="21" cy="6" r="5" className="legend-divergence" />
               ) : k === "missing" ? (
                 <rect x="16" y="1" width="10" height="10" rx="1" className="legend-missing" />
               ) : (
@@ -141,11 +156,19 @@ export function Timeline({
           <tbody>
             {L.nodes.map((n) => (
               <tr key={n.node}>
-                <td className="num">{n.layer}</td>
+                <td className="num">{n.unordered ? "—" : n.layer}</td>
                 <td>{n.source}</td>
                 <td>
                   <code className="mono">{n.node}</code>
                   {n.missing ? <span className="nv"> {t("legendMissing")}</span> : null}
+                  {div.has(n.node) ? <span className="nv"> {t("legendDivergence")}</span> : null}
+                  {n.unordered ? <span className="nv"> {t("unorderedNode")}</span> : null}
+                  {n.flags.map((f) => (
+                    <span key={f} className="nv">
+                      {" "}
+                      {f}
+                    </span>
+                  ))}
                 </td>
                 <td>
                   {fmtTime(n.time, lang)}
