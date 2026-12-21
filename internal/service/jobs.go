@@ -27,14 +27,19 @@ type Jobs struct {
 	Inline      bool
 	LeaseTTL    time.Duration
 	MaxAttempts int
-	wake        chan struct{}
-	mu          sync.Mutex
-	cancels     map[string]context.CancelFunc
-	log         *slog.Logger
+	// Pools this worker serves (empty: every pool). See pools.go.
+	Pools []string
+	// Quota bounds queued and running jobs per project and per pool, cluster-wide.
+	Quota   Quota
+	pools   map[string]string
+	wake    chan struct{}
+	mu      sync.Mutex
+	cancels map[string]context.CancelFunc
+	log     *slog.Logger
 }
 
 func NewJobs(s *Service) *Jobs {
-	j := &Jobs{s: s, handlers: map[string]Handler{}, LeaseTTL: 30 * time.Second, MaxAttempts: 3, wake: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}, log: slog.Default()}
+	j := &Jobs{s: s, handlers: map[string]Handler{}, pools: map[string]string{}, LeaseTTL: 30 * time.Second, MaxAttempts: 3, wake: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}, log: slog.Default()}
 	j.handlers["reconcile"] = func(ctx context.Context, job *domain.Job) (any, error) {
 		var req ReconcileRequest
 		if err := json.Unmarshal(job.Input, &req); err != nil {
@@ -82,9 +87,12 @@ func (j *Jobs) Submit(ctx context.Context, project, kind string, input any, idem
 	if err != nil {
 		return domain.Job{}, Invalid("input: %v", err)
 	}
+	if err := j.checkQueuedQuota(ctx, project); err != nil {
+		return domain.Job{}, err
+	}
 	actor := subject(ctx)
 	h := hashJSON(map[string]any{"kind": kind, "project": project, "input": json.RawMessage(in)})
-	job := domain.Job{ID: domain.NewID("job"), ProjectID: project, Kind: kind, State: domain.JobQueued, IdempotencyKey: idemKey, InputHash: h, Input: in,
+	job := domain.Job{ID: domain.NewID("job"), ProjectID: project, Kind: kind, Pool: j.PoolOf(kind), State: domain.JobQueued, IdempotencyKey: idemKey, InputHash: h, Input: in,
 		CreatedBy: actor, CreatedAt: j.s.Now(), UpdatedAt: j.s.Now()}
 	if idemKey != "" {
 		got, err := j.s.Store.ClaimIdempotency(ctx, project+"|"+kind+"|"+actor, idemKey, h, job.ID)
@@ -140,6 +148,18 @@ func (j *Jobs) execute(parent context.Context, id, worker string) bool {
 	}
 	defer j.s.Store.ReleaseLease(context.WithoutCancel(parent), "job:"+id, owner)
 	var job domain.Job
+	// Pool and quota gate (queued workers only; inline local jobs run for their caller).
+	var slots []string
+	if worker != "inline" {
+		if err := j.s.Store.Get(parent, storage.KJob, storage.GlobalProject, id, &job); err != nil || job.State != domain.JobQueued || !j.Serves(j.jobPool(job)) {
+			return false
+		}
+		var ok bool
+		if slots, ok = j.acquireSlots(parent, job, owner); !ok {
+			return false // at quota: the job stays queued for a later poll
+		}
+		defer j.releaseSlots(parent, slots, owner)
+	}
 	claimed := false
 	err = j.s.Store.Update(parent, storage.KJob, storage.GlobalProject, id, &job, func() error {
 		if job.State != domain.JobQueued {
@@ -173,7 +193,7 @@ func (j *Jobs) execute(parent context.Context, id, worker string) bool {
 	j.mu.Unlock()
 	defer func() { j.mu.Lock(); delete(j.cancels, id); j.mu.Unlock() }()
 	done := make(chan struct{})
-	go j.heartbeat(ctx, id, owner, cancel, done)
+	go j.heartbeat(ctx, id, owner, slots, cancel, done)
 	var result any
 	var runErr error
 	func() {
@@ -220,7 +240,7 @@ func (j *Jobs) execute(parent context.Context, id, worker string) bool {
 	return true
 }
 
-func (j *Jobs) heartbeat(ctx context.Context, id, owner string, cancel context.CancelFunc, done chan struct{}) {
+func (j *Jobs) heartbeat(ctx context.Context, id, owner string, slots []string, cancel context.CancelFunc, done chan struct{}) {
 	t := time.NewTicker(j.LeaseTTL / 3)
 	defer t.Stop()
 	for {
@@ -228,6 +248,9 @@ func (j *Jobs) heartbeat(ctx context.Context, id, owner string, cancel context.C
 		case <-done:
 			return
 		case <-t.C:
+			for _, name := range slots {
+				_, _ = j.s.Store.AcquireLease(ctx, name, owner, j.LeaseTTL) // keep quota slots
+			}
 			ok, err := j.s.Store.AcquireLease(ctx, "job:"+id, owner, j.LeaseTTL)
 			var job domain.Job
 			if err == nil && ok && j.s.Store.Get(ctx, storage.KJob, storage.GlobalProject, id, &job) == nil {
@@ -272,9 +295,7 @@ func (j *Jobs) Run(ctx context.Context, owner string, concurrency int) {
 		case <-tick.C:
 		case <-j.wake:
 		}
-		var queued []domain.Job
-		_, _ = j.s.Store.List(ctx, storage.KJob, storage.GlobalProject, storage.ListQuery{Where: map[string]any{"state": domain.JobQueued}, Limit: 100}, &queued)
-		for _, q := range queued {
+		for _, q := range j.queued(ctx) {
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():

@@ -211,6 +211,14 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 	}
 	svc := service.New(st, cs, eng, cfg)
 	svc.Jobs.Inline = o.InlineJobs
+	// Team profile: which worker pools this process serves and the cluster-wide quotas (every
+	// replica must be given the same quota values).
+	if svc.Jobs.Pools, err = service.ParsePools(os.Getenv("SF_WORKER_POOLS")); err != nil {
+		return nil, err
+	}
+	if svc.Jobs.Quota, err = service.ParseQuota(os.Getenv("SF_QUOTA_PROJECT_RUNNING"), os.Getenv("SF_QUOTA_PROJECT_QUEUED"), os.Getenv("SF_QUOTA_POOL_RUNNING")); err != nil {
+		return nil, err
+	}
 	// Lab profiles: SF_LAB_PROFILES="compose-demo@1=http://labsvc:8099"; local mode starts the
 	// fixture in-process on loopback.
 	// SF_LAB_ALLOW_HOSTS="lab,lab.internal" lists the non-loopback lab hostnames accepted.
@@ -236,6 +244,9 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 			runner.HTTP = defaultHTTP()
 		}
 		svc.Lab = runner
+	}
+	if slices.Contains(svc.Jobs.Pools, service.PoolLab) && svc.Lab == nil {
+		return nil, errors.New("SF_WORKER_POOLS includes lab but no lab profile is configured (SF_LAB_PROFILES)")
 	}
 	if cmd := os.Getenv("SF_AI_CMD"); cmd != "" {
 		svc.AI = &CommandAI{Command: strings.Fields(cmd), Timeout: 60 * time.Second}

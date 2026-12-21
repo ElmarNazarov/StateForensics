@@ -546,6 +546,7 @@ type Job struct {
 	ID              string          `json:"id"`
 	ProjectID       string          `json:"project_id"`
 	Kind            string          `json:"kind"`
+	Pool            string          `json:"pool,omitempty"` // worker pool ("core", "lab"), fixed at submission
 	State           string          `json:"state"`
 	IdempotencyKey  string          `json:"idempotency_key,omitempty"`
 	InputHash       string          `json:"input_hash"`
