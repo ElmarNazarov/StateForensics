@@ -90,18 +90,26 @@ test("keyboard-only review: Source → Mapping → Case → Recovery", async ({ 
     await page.waitForTimeout(1000);
   }
 
-  // --- setup without a UI: project, a separate reviewer, source specs, a draft rule set ---
+  // --- setup without a UI: personal tokens, project, members, source specs, a draft rule set ---
+  // The administrator token only issues personal tokens: the console refuses administrator
+  // tokens and an administrator sees no project it is not a member of.
+  const personal = ["read", "write", "ingest", "reconcile", "lab", "export"];
+  const owner = (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject: "owner", scopes: personal, ttl_hours: 1 })).token;
   const name = `keyboard-review-${Date.now()}`;
-  const project = await api<{ id: string }>(request, ADMIN, "POST", "/v1/projects", { name });
+  const project = await api<{ id: string }>(request, owner, "POST", "/v1/projects", { name });
   const P = `/v1/projects/${encodeURIComponent(project.id)}`;
-  await api(request, ADMIN, "POST", `${P}/members`, { subject: "reviewer", role: "reviewer" });
-  const reviewer = (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject: "reviewer", projects: [project.id], ttl_hours: 1 })).token;
-  await api(request, ADMIN, "POST", `${P}/sources`, erpSource);
-  await api(request, ADMIN, "POST", `${P}/sources`, warehouseSource);
-  await api(request, ADMIN, "POST", `${P}/rulesets`, rules);
+  await api(request, owner, "POST", `${P}/members`, { subject: "reviewer", role: "reviewer" });
+  await api(request, owner, "POST", `${P}/members`, { subject: "developer", role: "developer" });
+  const reviewer = (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject: "reviewer", scopes: personal, projects: [project.id], ttl_hours: 1 })).token;
+  const developer = (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject: "developer", scopes: personal, projects: [project.id], ttl_hours: 1 })).token;
+  // A developer registers the sources and drafts the rules: source approval is four-eyes, so
+  // the owner who approves them in the console is not their registrant.
+  await api(request, developer, "POST", `${P}/sources`, erpSource);
+  await api(request, developer, "POST", `${P}/sources`, warehouseSource);
+  await api(request, developer, "POST", `${P}/rulesets`, rules);
 
-  // --- Source: approve read scopes and pull snapshots (admin) ---
-  await signIn(page, ADMIN);
+  // --- Source: approve read scopes and pull snapshots (owner) ---
+  await signIn(page, owner);
   await expectAccessible(page, "projects");
   await openProject(page, name);
   await expectAccessible(page, "overview");
@@ -129,8 +137,8 @@ test("keyboard-only review: Source → Mapping → Case → Recovery", async ({ 
   await expect(page.getByRole("table").first()).toContainText("approved");
   await signOut(page);
 
-  // --- Case: reconcile, open the confirmed mismatch, walk the evidence graph (admin) ---
-  await signIn(page, ADMIN);
+  // --- Case: reconcile, open the confirmed mismatch, walk the evidence graph (owner) ---
+  await signIn(page, owner);
   await openProject(page, name);
   await nav(page, t.reconciliations);
   await tabTo(page, page.getByLabel(/Cutoff/));
@@ -185,8 +193,8 @@ test("keyboard-only review: Source → Mapping → Case → Recovery", async ({ 
   await expect(page.locator(".page-head")).toContainText("APPROVED_FOR_LAB");
   await signOut(page);
 
-  // --- Recovery: rehearse in the lab and check the live state is still not fixed (admin) ---
-  await signIn(page, ADMIN);
+  // --- Recovery: rehearse in the lab and check the live state is still not fixed (owner) ---
+  await signIn(page, owner);
   await openProject(page, name);
   await nav(page, t.recovery);
   await press(page, page.locator("tbody tr").first().getByRole("link"));
