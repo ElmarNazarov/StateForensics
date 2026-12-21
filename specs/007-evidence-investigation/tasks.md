@@ -12,7 +12,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SF-T-20 — verified
 - [x] SF-T-21 — verified
 
-## Audit gaps closed on 2026-12-20
+## Evidence linkage, contract and divergence
 
 - [x] Correlation hubs, trace/span membership, producer → consumer and outbox links; correlated
       events stay in the focus; correlation alone never supports a mechanism (SF-FR-19, SF-T-18).
@@ -27,5 +27,9 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] Property tests: build determinism, cycle and clock-conflict handling, partial-order
       consistency, no causal edge from time alone (graph part of SF-NFR-19).
 - [x] Evidence schema in sync with engine output, with a conformance test.
+- [x] Case page: the timeline marks the divergence point (and the candidates it cannot be ordered
+      against), cycle members and flagged entries; the hypotheses panel shows the divergence point
+      and graph-linked impact counts, as lower bounds unless the linkage is complete (SF-FR-20,
+      SF-FR-21, SF-FR-24).
 - [ ] EXPERIMENT_SUPPORTED from a lab trial (SF-T-21): owned by the recovery-lab work; `explain`
       keeps accepting `Experiment` unchanged.
