@@ -1,0 +1,32 @@
+# Override used only by scripts/dev/lab-isolation-check.sh (just lab-isolation-check).
+# It starts the lab services of docker-compose.yml on their real networks with a statically
+# built stateforensics-labsvc binary in a small image, plus two probes:
+#   probe-core   - an HTTP server on the core network only (stands in for db/api/egress targets)
+#   probe-runner - attached to core and lab exactly like the api and worker runners
+# Nothing here is used by the demo stack.
+services:
+  lab:
+    image: alpine:3.21
+    entrypoint: ["/opt/lab/stateforensics-labsvc"]
+    volumes: ["labbin:/opt/lab:ro"]
+    restart: "no"
+    depends_on: !reset []
+  lab-shipping:
+    image: alpine:3.21
+    entrypoint: ["/opt/lab/stateforensics-labsvc"]
+    volumes: ["labbin:/opt/lab:ro"]
+    restart: "no"
+    depends_on: !reset []
+  probe-core:
+    image: python:3.12-slim
+    command: ["python", "-m", "http.server", "8080"]
+    networks: [core]
+  probe-runner:
+    image: alpine:3.21
+    command: ["sleep", "900"]
+    networks: [core, lab]
+
+volumes:
+  labbin:
+    external: true
+    name: sf-labiso-bin
