@@ -54,6 +54,7 @@ func main() {
 	outDir := flag.String("out", "benchmarks/results", "result directory")
 	writeDir := flag.String("write-scenarios", "", "also write scenario files here for inspection")
 	lock := flag.Bool("lock", false, "write benchmarks/holdout.lock and exit")
+	replay := flag.Bool("replay", false, "also export every exportable finding and replay it fresh (SF-NFR-11); writes a replay-<split>-<time> artifact")
 	flag.Parse()
 
 	all := Suite()
@@ -72,6 +73,7 @@ func main() {
 	must(err)
 	defer stop()
 	var results []caseResult
+	var replays []replayResult
 	start := time.Now()
 	for _, s := range all {
 		if *split != "all" && s.Split != *split {
@@ -80,7 +82,13 @@ func main() {
 		if *writeDir != "" {
 			writeScenario(*writeDir, s)
 		}
-		r := runCase(s, runner)
+		var hook func(ctx context.Context, svc *service.Service, project string, findings map[string]domain.FindingRecord)
+		if *replay {
+			hook = func(ctx context.Context, svc *service.Service, project string, findings map[string]domain.FindingRecord) {
+				replays = append(replays, replayCase(ctx, svc, s, project, findings)...)
+			}
+		}
+		r := runCase(s, runner, hook)
 		results = append(results, r)
 		mark := "ok"
 		if !r.ExactCategory || r.Error != "" {
@@ -98,6 +106,18 @@ func main() {
 	must(os.WriteFile(filepath.Join(*outDir, name+".md"), []byte(markdown(report, *split)), 0o644))
 	fmt.Println("\n" + markdown(report, *split))
 	fmt.Println("artifact:", filepath.Join(*outDir, name+".json"))
+	if *replay {
+		rs := summarizeReplay(replays)
+		rname := fmt.Sprintf("replay-%s-%s", *split, time.Now().UTC().Format("20060102T150405Z"))
+		b, _ := json.MarshalIndent(map[string]any{"status": "MEASURED", "requirement": "SF-NFR-11", "generated_at": time.Now().UTC().Format(time.RFC3339), "split": *split,
+			"environment":    map[string]any{"goos": runtime.GOOS, "goarch": runtime.GOARCH, "cpus": runtime.NumCPU(), "go": runtime.Version(), "engine_bin": os.Getenv("SF_ENGINE_BIN")},
+			"holdout_digest": holdoutDigest(all), "scenarios": len(results), "summary": rs, "replays": replays}, "", "  ")
+		must(os.WriteFile(filepath.Join(*outDir, rname+".json"), b, 0o644))
+		md := replayMarkdown(rs, *split, len(results))
+		must(os.WriteFile(filepath.Join(*outDir, rname+".md"), []byte(md), 0o644))
+		fmt.Println("\n" + md)
+		fmt.Println("artifact:", filepath.Join(*outDir, rname+".json"))
+	}
 }
 
 func must(err error) {
@@ -142,7 +162,7 @@ func as(sub string) context.Context {
 	return auth.With(context.Background(), &auth.Principal{Subject: sub, Kind: "user"})
 }
 
-func runCase(s *Scenario, runner *lab.Runner) (res caseResult) {
+func runCase(s *Scenario, runner *lab.Runner, replay func(ctx context.Context, svc *service.Service, project string, findings map[string]domain.FindingRecord)) (res caseResult) {
 	res = caseResult{ID: s.ID, Split: s.Split, Category: s.Category, Variant: s.Variant, Want: s.Truth.Categories, Got: map[string]string{},
 		Baseline: baseline(s), CauseWant: s.Truth.Cause, RecoveryWant: s.Truth.Recovery}
 	t0 := time.Now()
@@ -241,6 +261,9 @@ func runCase(s *Scenario, runner *lab.Runner) (res caseResult) {
 			break
 		}
 		cursor = next
+	}
+	if replay != nil {
+		replay(ctx, svc, prj.ID, byLid)
 	}
 	focus, ok := byLid[s.FocusLine]
 	if s.Truth.Cause != "" && ok {
