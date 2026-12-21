@@ -7,6 +7,8 @@ import { ApiError, call, proj, useGet } from "@/lib/api";
 import { fmtTime, useI18n } from "@/lib/i18n";
 import { findingExportable, meta, typedValue } from "@/lib/status";
 import type { GraphEdge, GraphNode, TimelineNode } from "@/lib/timeline";
+import { divergenceNodes, linkedRows, type Divergence, type LinkedImpact } from "@/lib/evidence";
+import type { Key } from "@/lib/dict";
 import { ProjectPage, qs } from "@/components/ProjectPage";
 import { Timeline } from "@/components/Timeline";
 import { Empty, ErrorNote, Id, KV, Load, Section, Status } from "@/components/ui";
@@ -26,8 +28,74 @@ interface Hyp {
 }
 interface HypDoc {
   hypotheses: Hyp[];
-  impact?: { affected_count: number; uncertain_count: number; complete: boolean; statement: string; incomplete_sources: string[] };
+  impact?: {
+    affected_count: number;
+    uncertain_count: number;
+    complete: boolean;
+    statement: string;
+    incomplete_sources: string[];
+    linked?: LinkedImpact;
+  };
   rejected_ai?: { reason?: string; statement?: string }[];
+  divergence?: Divergence | null;
+}
+
+function DivergencePoint({ d }: { d: Divergence }) {
+  const { t, lang } = useI18n();
+  return (
+    <div className="section divergence-point">
+      <h3>{t("divergencePoint")}</h3>
+      <p className="row">
+        <code className="mono">{d.kind}</code>
+        {d.node ? <code className="mono">{d.node}</code> : null}
+        {d.time ? <span className="dim">{fmtTime(d.time, lang)}</span> : null}
+      </p>
+      {d.statement ? <p className="statement">{d.statement}</p> : null}
+      {d.order === "incomparable" && d.incomparable_with?.length ? (
+        <p className="nv">
+          {t("divergenceIncomparable")}: {d.incomparable_with.join(", ")}
+        </p>
+      ) : null}
+      {d.comparable_cutoff ? (
+        <p className="dim">
+          {t("comparableCutoff")}: {fmtTime(d.comparable_cutoff, lang)}
+        </p>
+      ) : null}
+      {d.outside_window?.length ? (
+        <p className="dim">
+          {t("outsideWindow")}: {d.outside_window.join(", ")}
+        </p>
+      ) : null}
+      {d.next_observations?.length ? (
+        <>
+          <h4 className="dim">{t("nextObservations")}</h4>
+          <ul className="reflist">
+            {d.next_observations.map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function Linked({ l }: { l: LinkedImpact }) {
+  const { t } = useI18n();
+  return (
+    <div className="linked-impact">
+      <h4 className="dim">{t("linkedImpact")}</h4>
+      <ul className="row">
+        {linkedRows(l).map((r) => (
+          <li key={r.status}>
+            {r.atLeast ? `${t("atLeast")} ` : ""}
+            <strong>{r.count}</strong> {t(`linked_${r.status}` as Key)}
+          </li>
+        ))}
+      </ul>
+      <p>{l.statement}</p>
+    </div>
+  );
 }
 
 function Investigation({ p, id, highlight, onNew }: { p: string; id: string; highlight: string[]; onNew: number }) {
@@ -36,15 +104,17 @@ function Investigation({ p, id, highlight, onNew }: { p: string; id: string; hig
   const graph = useGet<{ nodes: GraphNode[]; edges: GraphEdge[]; digest: string }>(proj(p, "findings", id, "graph") + `?v=${onNew}`);
   const hyp = useGet<HypDoc>(proj(p, "findings", id, "hypotheses") + `?v=${onNew}`);
   if (tl.error?.code === "NOT_FOUND") return <Empty>{t("notInvestigated")}</Empty>;
+  const divergence = divergenceNodes(hyp.data?.divergence);
   return (
     <>
       <Section title={t("timeline")} id="timeline" aside={graph.data ? <Id v={graph.data.digest} /> : undefined}>
-        <Load q={tl}>{(nodes) => <Load q={graph}>{(g) => <Timeline timeline={nodes} graph={g} highlight={highlight} />}</Load>}</Load>
+        <Load q={tl}>{(nodes) => <Load q={graph}>{(g) => <Timeline timeline={nodes} graph={g} highlight={highlight} divergence={divergence} />}</Load>}</Load>
       </Section>
       <Section title={t("hypotheses")} id="hyp">
         <Load q={hyp}>
           {(h) => (
             <>
+              {h.divergence ? <DivergencePoint d={h.divergence} /> : null}
               {h.hypotheses.length === 0 ? (
                 <Empty>{t("noHypotheses")}</Empty>
               ) : (
@@ -104,6 +174,7 @@ function Investigation({ p, id, highlight, onNew }: { p: string; id: string; hig
                       </span>
                     ) : null}
                   </p>
+                  {h.impact.linked ? <Linked l={h.impact.linked} /> : null}
                 </div>
               ) : null}
               {h.rejected_ai?.length ? (
