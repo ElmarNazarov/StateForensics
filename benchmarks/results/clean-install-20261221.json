@@ -1,0 +1,161 @@
+{
+  "kind": "measured",
+  "requirement": "SF-NFR-22",
+  "title": "Clean install from a fresh clone, following README only",
+  "performed_at": "2026-12-21",
+  "source": {
+    "repository": "https://github.com/ElmarNazarov/StateForensics",
+    "ref": "main",
+    "commit": "688c76d23e8e5ad78c62316980b55dcada704514 2026-12-21T23:56:35+04:00"
+  },
+  "environment": {
+    "host": "Windows 11 with Git Bash (MINGW64), Docker Desktop",
+    "docker_server": "29.7.2",
+    "just": "just 1.59.0",
+    "toolchains": "pinned images from the justfile (rust:1.100-trixie, golang:1.27, node:22-bookworm, python:3.12-slim)"
+  },
+  "steps": [
+    {
+      "step": "clone",
+      "rc": 0,
+      "seconds": 6,
+      "note": "git clone --depth 1 https://github.com/ElmarNazarov/StateForensics into an empty directory"
+    },
+    {
+      "step": "engine",
+      "rc": 0,
+      "seconds": 51,
+      "note": "README quickstart: just engine"
+    },
+    {
+      "step": "go-build",
+      "rc": 127,
+      "seconds": 4,
+      "note": "README quickstart: just go-build. FAILED: recipe body was double-quoted, so the host bash expanded $c under -u (\"c: unbound variable\"). Fixed in this branch."
+    },
+    {
+      "step": "test",
+      "rc": 0,
+      "seconds": 401,
+      "note": "README quickstart: just test (spec gates, Rust, Go, Python, web suites) - all passed"
+    },
+    {
+      "step": "erp-demo-windows-exe",
+      "rc": 1,
+      "seconds": 4,
+      "note": "README: sh examples/erp-demo/run.sh with SF=bin/windows/stateforensics.exe - binary missing because go-build failed"
+    },
+    {
+      "step": "erp-demo-linux-container",
+      "rc": 1,
+      "seconds": 5,
+      "note": "same, Linux CLI in golang:1.27 container - binary missing because go-build failed"
+    },
+    {
+      "step": "compose-up",
+      "rc": 0,
+      "seconds": 79,
+      "note": "README team mode: docker compose up --build -d (project name sf-clean-install so no existing local stack or volume is touched)"
+    },
+    {
+      "step": "compose-ps",
+      "rc": 0,
+      "seconds": 7,
+      "note": "db healthy; api, worker, connector, lab up"
+    },
+    {
+      "step": "healthz",
+      "rc": 0,
+      "seconds": 3,
+      "note": "GET /healthz -> {\"status\":\"ok\"}"
+    },
+    {
+      "step": "readyz",
+      "rc": 0,
+      "seconds": 1,
+      "note": "GET /readyz -> {\"status\":\"ready\"}"
+    },
+    {
+      "step": "token-and-api",
+      "rc": 23,
+      "seconds": 5,
+      "note": "bootstrap token read with docker compose exec api cat /data/bootstrap-admin.token; GET /v1/projects with it -> 200. rc 23 is the harness writing curl output to /dev/null on Windows, not a product failure"
+    },
+    {
+      "step": "web-ui",
+      "rc": 0,
+      "seconds": 2,
+      "note": "GET / serves the static web UI"
+    },
+    {
+      "step": "compose-down",
+      "rc": 0,
+      "seconds": 8,
+      "note": "docker compose down -v"
+    },
+    {
+      "step": "go-build-after-fix",
+      "rc": 0,
+      "seconds": 24,
+      "note": "just go-build with the recipe fix from this branch applied to the clone (only change to the clone)"
+    },
+    {
+      "step": "erp-demo-windows-exe-after-fix",
+      "rc": 1,
+      "seconds": 6,
+      "note": "Windows CLI exists but this host blocks unsigned native binaries (Windows Application Control: Permission denied). Host policy, not a product defect"
+    },
+    {
+      "step": "erp-demo-linux-container-after-fix",
+      "rc": 1,
+      "seconds": 8,
+      "note": "Linux CLI in a container: fails with sf-engine not on PATH. The README does not say the engine from just engine lives in a Docker volume and must be passed via SF_ENGINE_BIN"
+    },
+    {
+      "step": "erp-demo-linux-container-with-engine",
+      "rc": 0,
+      "seconds": 8,
+      "note": "same with SF_ENGINE_BIN pointing at the engine volume: S1 OK (CONFIRMED_MISMATCH, MODEL_ONLY plan, LAB_VERIFIED, STILL_MISMATCHED, signed bundle replays). Wrapped as the new recipe just example"
+    },
+    {
+      "step": "deploy-check",
+      "rc": 0,
+      "seconds": 73,
+      "note": "just deploy-check: helm lint/template and compose config checks pass"
+    }
+  ],
+  "outcome": {
+    "local_quickstart": "passes after two fixes: just go-build recipe (fixed here) and running the example with SF_ENGINE_BIN (new recipe just example)",
+    "tests": "just test passed on the fresh clone",
+    "team_mode_compose": "passes: stack healthy, readiness ok, bootstrap token authenticates, web UI served",
+    "kubernetes": "helm lint/template only (just deploy-check); no cluster install performed"
+  },
+  "defects_found": [
+    {
+      "id": "go-build-recipe",
+      "severity": "high",
+      "summary": "just go-build always failed (unbound $c); README step 2 could not succeed",
+      "fix": "justfile go-build recipe quoted for the container shell; outputs named stateforensics and stateforensics-<service>",
+      "status": "fixed in this branch"
+    },
+    {
+      "id": "demo-engine-path",
+      "severity": "medium",
+      "summary": "README runs examples/erp-demo/run.sh with only SF=...; the engine built by just engine is in a Docker volume, so the demo fails with sf-engine not found",
+      "fix": "new recipe just example [name]; README Quickstart should say: just example   # runs examples/erp-demo with the built CLI and engine",
+      "status": "recipe added; README wording pending (README edits are out of scope for this change)"
+    },
+    {
+      "id": "native-binaries-on-locked-hosts",
+      "severity": "low",
+      "summary": "hosts with application allow-listing cannot run the unsigned Windows CLI",
+      "fix": "documented; just example runs everything in containers",
+      "status": "known limit"
+    }
+  ],
+  "limitations": [
+    "Performed by automation on a single development machine, not by an independent person on a separate machine; SF-NFR-22 acceptance still needs an independent run.",
+    "Docker image layers and the shared module/package caches (sf-gomod, sf-npm, sf-cargo, sf-pip) were warm, so durations are not cold-install times; the Cargo target volume was fresh (sf-target-clean).",
+    "No certified team profile beyond the Compose demo was exercised; Helm was linted and templated, not installed."
+  ]
+}

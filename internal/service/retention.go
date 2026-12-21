@@ -84,7 +84,7 @@ func (s *Service) purgeSupersededEvents(ctx context.Context, project string, src
 		}
 		t, err := time.Parse(time.RFC3339Nano, h.ObservedTime)
 		if err != nil {
-			return nil // unreadable observed time: keep the event
+			return nil //nolint:nilerr // unreadable observed time: keep the event
 		}
 		re.observed = t
 		if h.Offset != nil {
