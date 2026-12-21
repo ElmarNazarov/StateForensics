@@ -187,7 +187,8 @@ func httpEnv(srv *httptest.Server) Env {
 func TestODataPaginationAndDelta(t *testing.T) {
 	srv := odataServer(t, false)
 	defer srv.Close()
-	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_SECRET_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}, EventID: domain.EventIDSpec{Field: "Ref_Key"}}
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_SECRET_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}, EventID: domain.EventIDSpec{Field: "Ref_Key"},
+		Completeness: "declared-complete"}
 	c, err := Open(spec, httpEnv(srv))
 	if err != nil {
 		t.Fatal(err)
@@ -195,6 +196,315 @@ func TestODataPaginationAndDelta(t *testing.T) {
 	recs, _, gaps, last := readAll(t, c, 2)
 	if len(recs) != 3 || len(gaps) != 0 || last.Boundary["delta:Orders"] != "delta-abc" || last.Completeness != "declared-complete" {
 		t.Fatalf("recs=%d gaps=%v last=%+v", len(recs), gaps, last)
+	}
+}
+
+// A paginated API read is complete only when the source owner
+// declared it (approved spec.completeness); otherwise it is heuristic and never supports
+// absence inference.
+func TestHTTPWithoutDeclarationIsHeuristic(t *testing.T) {
+	srv := odataServer(t, false)
+	defer srv.Close()
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_SECRET_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}}
+	c, _ := Open(spec, httpEnv(srv))
+	recs, _, _, last := readAll(t, c, 2)
+	if len(recs) != 3 || last.Completeness != "heuristic" {
+		t.Fatalf("undeclared API read must be heuristic: recs=%d completeness=%q", len(recs), last.Completeness)
+	}
+}
+
+// pagedODataServer is a standard-conformant OData v4 service: $top caps the total result,
+// the page size follows Prefer: odata.maxpagesize, and paging is server-driven (nextLink).
+func pagedODataServer(t *testing.T, rows int, seen *[]*http.Request) *httptest.Server {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*seen = append(*seen, r)
+		q := r.URL.Query()
+		total := rows
+		if v := q.Get("$top"); v != "" {
+			fmt.Sscan(v, &total)
+		}
+		size := 1000
+		if p := r.Header.Get("Prefer"); strings.HasPrefix(p, "odata.maxpagesize=") {
+			fmt.Sscan(strings.TrimPrefix(p, "odata.maxpagesize="), &size)
+		}
+		skip := 0
+		fmt.Sscan(q.Get("$skiptoken"), &skip)
+		var items []string
+		for i := skip; i < total && i < skip+size; i++ {
+			items = append(items, fmt.Sprintf(`{"Ref_Key":"%d","Amount":"1.00"}`, i))
+		}
+		next := ""
+		if skip+size < total {
+			nq := url.Values{"$skiptoken": {fmt.Sprint(skip + size)}}
+			if f := q.Get("$filter"); f != "" {
+				nq.Set("$filter", f)
+			}
+			next = fmt.Sprintf(`,"@odata.nextLink":%q`, srv.URL+r.URL.Path+"?"+nq.Encode())
+		}
+		fmt.Fprintf(w, `{"value":[%s]%s}`, strings.Join(items, ","), next)
+	}))
+	return srv
+}
+
+// The connector never sends $top (which caps the total in
+// standard OData); it asks for server-driven pages and follows nextLink until the end, and
+// keeps a query the approved location already carries.
+func TestODataReadsWholeCollectionWithServerPaging(t *testing.T) {
+	var seen []*http.Request
+	srv := pagedODataServer(t, 7, &seen)
+	defer srv.Close()
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL + "/odata?$filter=" + url.QueryEscape("Posted eq true"), Scope: domain.SourceScope{EntitySets: []string{"Orders"}},
+		EventID: domain.EventIDSpec{Field: "Ref_Key"}, Completeness: "declared-complete"}
+	env := httpEnv(srv)
+	spec.SecretRef = ""
+	c, err := Open(spec, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, _, gaps, last := readAll(t, c, 3)
+	if len(recs) != 7 || len(gaps) != 0 || last.Completeness != "declared-complete" {
+		t.Fatalf("whole collection must be read: recs=%d gaps=%v completeness=%q", len(recs), gaps, last.Completeness)
+	}
+	if len(seen) != 3 {
+		t.Fatalf("expected 3 server-driven pages, got %d requests", len(seen))
+	}
+	first := seen[0]
+	if first.URL.Path != "/odata/Orders" || first.URL.Query().Get("$filter") != "Posted eq true" || first.URL.Query().Has("$top") {
+		t.Fatalf("first request %s must keep the location query and carry no $top", first.URL)
+	}
+	if first.Header.Get("Prefer") != "odata.maxpagesize=3" {
+		t.Fatalf("Prefer header = %q", first.Header.Get("Prefer"))
+	}
+}
+
+// A page that failed in one read leaves a
+// "gap:" cursor; the next read restarts that collection from its start (a fresh read) instead
+// of carrying the gap forever.
+func TestHTTPNewReadRestartsCollectionAfterFailedPage(t *testing.T) {
+	fail := true
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("$skiptoken") == "2" {
+			if fail {
+				w.WriteHeader(503)
+				return
+			}
+			fmt.Fprint(w, `{"value":[{"Ref_Key":"3"}]}`)
+			return
+		}
+		fmt.Fprintf(w, `{"value":[{"Ref_Key":"1"},{"Ref_Key":"2"}],"@odata.nextLink":"%s/Orders?$skiptoken=2"}`, srv.URL)
+	}))
+	defer srv.Close()
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, Scope: domain.SourceScope{EntitySets: []string{"Orders"}}, EventID: domain.EventIDSpec{Field: "Ref_Key"}, Completeness: "declared-complete"}
+	c1, _ := Open(spec, httpEnv(srv))
+	_, _, gaps, last := readAll(t, c1, 2)
+	if len(gaps) != 1 || !strings.HasPrefix(last.Next["set:Orders"], "gap:") {
+		t.Fatalf("first read: gaps=%v next=%v", gaps, last.Next)
+	}
+	fail = false
+	c2, _ := Open(spec, httpEnv(srv))
+	cur := last.Next
+	var recs []RawRecord
+	fresh := false
+	for i := 0; i < 10; i++ {
+		pg, err := c2.ReadPage(context.Background(), cur, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			fresh = pg.Fresh
+		}
+		if len(pg.Gaps) != 0 {
+			t.Fatalf("second read must not report the old gap again: %v", pg.Gaps)
+		}
+		recs = append(recs, pg.Records...)
+		cur = pg.Next
+		if pg.Done {
+			break
+		}
+	}
+	if len(recs) != 3 || !fresh || !strings.HasPrefix(cur["set:Orders"], "done:") {
+		t.Fatalf("the new read must re-read the collection from its start: recs=%d fresh=%v next=%v", len(recs), fresh, cur)
+	}
+}
+
+// Retry-After on 429/503 is honoured before the next attempt.
+func TestHTTPHonoursRetryAfter(t *testing.T) {
+	var times []time.Time
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		times = append(times, time.Now())
+		if len(times) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(429)
+			return
+		}
+		fmt.Fprint(w, `{"value":[{"Ref_Key":"1"}]}`)
+	}))
+	defer srv.Close()
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, Scope: domain.SourceScope{EntitySets: []string{"Orders"}}}
+	c, _ := Open(spec, httpEnv(srv))
+	recs, _, gaps, _ := readAll(t, c, 10)
+	if len(recs) != 1 || len(gaps) != 0 || len(times) != 2 {
+		t.Fatalf("recs=%d gaps=%v requests=%d", len(recs), gaps, len(times))
+	}
+	if d := times[1].Sub(times[0]); d < 900*time.Millisecond {
+		t.Fatalf("retried after %s, Retry-After asked for 1s", d)
+	}
+}
+
+// Delta links are followed by the next read: changed entities are new observations, removed
+// entities with their key properties become deletions, removed entities identified only by
+// @id are quarantined (their key is unknown), and an expired delta link falls back to a full
+// fresh read of the collection.
+func TestODataFollowsDeltaLink(t *testing.T) {
+	expired := false
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("$deltatoken") {
+		case "":
+			fmt.Fprintf(w, `{"value":[{"Ref_Key":"1","Amount":"10.00"},{"Ref_Key":"2","Amount":"20.00"}],"@odata.deltaLink":"%s/Orders?$deltatoken=d1"}`, srv.URL)
+		case "d1":
+			if expired {
+				w.WriteHeader(410)
+				return
+			}
+			fmt.Fprintf(w, `{"value":[{"Ref_Key":"1","Amount":"11.00"},{"@removed":{"reason":"deleted"},"Ref_Key":"2"},{"@odata.removed":{"reason":"deleted"},"@id":"Orders('9')"}],"@odata.deltaLink":"%s/Orders?$deltatoken=d2"}`, srv.URL)
+		default:
+			fmt.Fprint(w, `{"value":[]}`)
+		}
+	}))
+	defer srv.Close()
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, Scope: domain.SourceScope{EntitySets: []string{"Orders"}, EntityType: "order"},
+		Keys: map[string][]string{"order": {"Ref_Key"}}, Completeness: "declared-complete"}
+	c1, _ := Open(spec, httpEnv(srv))
+	_, _, _, last := readAll(t, c1, 10)
+	if last.Next["set:Orders"] != "done:"+srv.URL+"/Orders?$deltatoken=d1" {
+		t.Fatalf("delta link not kept: %v", last.Next)
+	}
+	c2, _ := Open(spec, httpEnv(srv))
+	pg, err := c2.ReadPage(context.Background(), last.Next, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pg.Fresh || pg.Method != "api-delta" || !pg.Done || pg.Completeness != "declared-complete" {
+		t.Fatalf("delta read: fresh=%v method=%q done=%v completeness=%q", pg.Fresh, pg.Method, pg.Done, pg.Completeness)
+	}
+	if len(pg.Records) != 2 || *pg.Records[0].Fields["Amount"] != "11.00" || *pg.Records[1].Op != "DELETE" || *pg.Records[1].Fields["Ref_Key"] != "2" {
+		t.Fatalf("delta records: %+v", pg.Records)
+	}
+	if len(pg.Rejects) != 1 || !strings.Contains(pg.Rejects[0].Reason, "key") {
+		t.Fatalf("a removed entity without key properties must be quarantined: %+v", pg.Rejects)
+	}
+	if pg.Next["set:Orders"] != "done:"+srv.URL+"/Orders?$deltatoken=d2" {
+		t.Fatalf("next delta link: %v", pg.Next)
+	}
+	// Expired delta link: a full fresh read of the collection.
+	expired = true
+	c3, _ := Open(spec, httpEnv(srv))
+	pg, err = c3.ReadPage(context.Background(), last.Next, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pg.Records) != 2 || !pg.Fresh || len(pg.Gaps) != 0 || pg.Method != "api-pagination" {
+		t.Fatalf("expired delta must fall back to a full read: %+v", pg)
+	}
+}
+
+// HTTP Basic (the standard 1C publication auth) and OAuth2
+// client credentials with an allowlisted token URL, refreshed once on 401; credentials never
+// appear in errors or gaps.
+func TestHTTPBasicAndOAuth2ClientCredentials(t *testing.T) {
+	tokens, tokenReqs := 0, 0
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			tokenReqs++
+			user, pass, ok := r.BasicAuth()
+			_ = r.ParseForm()
+			if r.Method != http.MethodPost || !ok || user != "client-a" || pass != "s3cr3t-c" || r.PostForm.Get("grant_type") != "client_credentials" || r.PostForm.Get("scope") != "orders.read" {
+				w.WriteHeader(400)
+				return
+			}
+			tokens++
+			fmt.Fprintf(w, `{"access_token":"tok-%d","token_type":"Bearer","expires_in":3600}`, tokens)
+		case "/basic/Orders":
+			if u, p, ok := r.BasicAuth(); !ok || u != "svc-reader" || p != "pa55:word" {
+				w.WriteHeader(401)
+				return
+			}
+			fmt.Fprint(w, `{"value":[{"Ref_Key":"1"}]}`)
+		case "/oauth/Orders":
+			if r.Method != http.MethodGet {
+				t.Errorf("data request with %s", r.Method)
+			}
+			// tok-1 has expired at the server: the connector must fetch tok-2 once.
+			if r.Header.Get("Authorization") != "Bearer tok-2" {
+				w.WriteHeader(401)
+				return
+			}
+			fmt.Fprint(w, `{"value":[{"Ref_Key":"1"},{"Ref_Key":"2"}]}`)
+		}
+	}))
+	defer srv.Close()
+	env := httpEnv(srv)
+	os.Setenv("SF_SECRET_TEST_BASIC", "svc-reader:pa55:word")
+	os.Setenv("SF_SECRET_TEST_CLIENT", "client-a:s3cr3t-c")
+	basic := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v3", Location: srv.URL + "/basic", SecretRef: "env://SF_SECRET_TEST_BASIC", Scope: domain.SourceScope{EntitySets: []string{"Orders"}},
+		Auth: &domain.HTTPAuth{Type: "basic"}}
+	c, err := Open(basic, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recs, _, gaps, _ := readAll(t, c, 10); len(recs) != 1 || len(gaps) != 0 {
+		t.Fatalf("basic auth read: recs=%d gaps=%v", len(recs), gaps)
+	}
+	oauth := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL + "/oauth", SecretRef: "env://SF_SECRET_TEST_CLIENT", Scope: domain.SourceScope{EntitySets: []string{"Orders"}},
+		Auth: &domain.HTTPAuth{Type: "oauth2-client-credentials", TokenURL: srv.URL + "/token", Scopes: []string{"orders.read"}}}
+	c, err = Open(oauth, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, _, gaps, _ := readAll(t, c, 10)
+	if len(recs) != 2 || len(gaps) != 0 || tokenReqs != 2 {
+		t.Fatalf("oauth2 read: recs=%d gaps=%v token requests=%d (want one refresh after 401)", len(recs), gaps, tokenReqs)
+	}
+	// A token endpoint outside the egress allowlist is refused.
+	bad := oauth
+	bad.Auth = &domain.HTTPAuth{Type: "oauth2-client-credentials", TokenURL: "http://idp.example.invalid/token"}
+	if _, err := Open(bad, env); err == nil || !strings.Contains(err.Error(), "allowlist") {
+		t.Fatalf("token URL outside the allowlist: %v", err)
+	}
+	// ... and so is one with another scheme than the approved location.
+	bad.Auth = &domain.HTTPAuth{Type: "oauth2-client-credentials", TokenURL: strings.Replace(srv.URL, "http://", "https://", 1) + "/token"}
+	if _, err := Open(bad, env); err == nil || !strings.Contains(err.Error(), "scheme") {
+		t.Fatalf("token URL with another scheme: %v", err)
+	}
+	// A refused token request is a failed read classified as an authentication problem
+	// (INFRA_ERROR, not a data gap), and never leaks the client secret.
+	os.Setenv("SF_SECRET_TEST_CLIENT", "client-a:wrong-secret-x")
+	c, _ = Open(oauth, env)
+	_, err = c.ReadPage(context.Background(), map[string]string{}, 10)
+	if err == nil || InfraCode(err) != "auth" || strings.Contains(err.Error(), "wrong-secret-x") || strings.Contains(err.Error(), "tok-") {
+		t.Fatalf("failed token request: %v (code %q)", err, InfraCode(err))
+	}
+}
+
+// A source that cannot be reached at all fails the read
+// with an infrastructure classification instead of reporting a data gap.
+func TestHTTPUnreachableSourceIsInfraError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }))
+	env := httpEnv(srv)
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, Scope: domain.SourceScope{EntitySets: []string{"Orders"}}}
+	c, _ := Open(spec, env)
+	if _, err := c.ReadPage(context.Background(), map[string]string{}, 10); InfraCode(err) != "network" {
+		t.Fatalf("503 on every first page: %v (code %q)", err, InfraCode(err))
+	}
+	srv.Close()
+	c, _ = Open(spec, env)
+	if _, err := c.ReadPage(context.Background(), map[string]string{}, 10); InfraCode(err) != "network" {
+		t.Fatalf("connection refused: %v (code %q)", err, InfraCode(err))
 	}
 }
 
@@ -262,6 +572,69 @@ func TestDebeziumFixtureBoundaryAndOffsetGap(t *testing.T) {
 	}
 }
 
+// The stream watermark is the start time of a read
+// that caught up with the end offsets captured when it started (provider-offered completion),
+// never the wall-clock time of each message; a read that stopped before the end reports
+// partial completeness and no watermark.
+func TestStreamWatermarkIsReadStartOfCaughtUpRead(t *testing.T) {
+	dir := t.TempDir()
+	var lines []string
+	for p := 0; p < 2; p++ {
+		for o := 0; o < 3; o++ {
+			lines = append(lines, fmt.Sprintf(`{"topic":"wms","partition":%d,"offset":%d,"value":{"event_id":"E-%d-%d","ts":"2026-02-01T00:00:00Z"}}`, p, o, p, o))
+		}
+	}
+	writeFile(t, dir, "events.jsonl", strings.Join(lines, "\n"))
+	spec := domain.SourceSpec{SourceID: "wms", Adapter: "kafka-v1", Location: "events.jsonl", EventID: domain.EventIDSpec{Field: "event_id"}, Scope: domain.SourceScope{EntityType: "reservation"}}
+	clock := fixedNow()
+	env := Env{ImportRoot: dir, Now: func() time.Time { return clock }}
+	c, err := Open(spec, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, err := c.ReadPage(context.Background(), map[string]string{}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pg.Done || pg.Watermark != "" || pg.Completeness != "partial" {
+		t.Fatalf("a page before the end offsets: done=%v watermark=%q completeness=%q", pg.Done, pg.Watermark, pg.Completeness)
+	}
+	clock = clock.Add(time.Minute) // later pages of the same read keep the read-start bound
+	pg2, _ := c.ReadPage(context.Background(), pg.Next, 4)
+	want := fixedNow().UTC().Format(time.RFC3339Nano)
+	if !pg2.Done || pg2.Watermark != want || pg2.Completeness != "offset-watermark" {
+		t.Fatalf("caught-up read: done=%v watermark=%q (want %s) completeness=%q", pg2.Done, pg2.Watermark, want, pg2.Completeness)
+	}
+	if pg2.PartitionWatermarks["wms:0"] != want || pg2.PartitionWatermarks["wms:1"] != want {
+		t.Fatalf("per-partition watermarks: %v", pg2.PartitionWatermarks)
+	}
+	// A new read with nothing new: caught up at its own start.
+	c2, _ := Open(spec, env)
+	pg3, _ := c2.ReadPage(context.Background(), pg2.Next, 4)
+	if !pg3.Done || len(pg3.Records) != 0 || pg3.Watermark != clock.UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("empty caught-up read: %+v", pg3)
+	}
+}
+
+// Offsets the broker no longer holds (retention) before the first read, or between the
+// checkpoint and the earliest retained offset, are gaps: never silently skipped.
+func TestStreamRetentionBeforeReadIsGap(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "events.jsonl", `{"topic":"wms","partition":0,"offset":5,"value":{"event_id":"E5"}}
+{"topic":"wms","partition":0,"offset":6,"value":{"event_id":"E6"}}`)
+	spec := domain.SourceSpec{SourceID: "wms", Adapter: "kafka-v1", Location: "events.jsonl", EventID: domain.EventIDSpec{Field: "event_id"}}
+	c, _ := Open(spec, Env{ImportRoot: dir, Now: fixedNow})
+	pg, _ := c.ReadPage(context.Background(), map[string]string{}, 10)
+	if len(pg.Gaps) != 1 || pg.Gaps[0].From != "0" || pg.Gaps[0].To != "5" || len(pg.Records) != 2 || pg.Next["wms:0"] != "7" {
+		t.Fatalf("first read after retention: gaps=%+v records=%d next=%v", pg.Gaps, len(pg.Records), pg.Next)
+	}
+	c2, _ := Open(spec, Env{ImportRoot: dir, Now: fixedNow})
+	pg, _ = c2.ReadPage(context.Background(), map[string]string{"wms:0": "2"}, 10)
+	if len(pg.Gaps) != 1 || pg.Gaps[0].From != "2" || pg.Gaps[0].To != "5" {
+		t.Fatalf("checkpoint before the earliest retained offset: %+v", pg.Gaps)
+	}
+}
+
 func TestRabbitRefusesNonMirrorQueue(t *testing.T) {
 	_, err := Open(domain.SourceSpec{Adapter: "rabbitmq-mirror-v1", Scope: domain.SourceScope{Queue: "orders"}}, Env{})
 	if err == nil || !strings.Contains(err.Error(), "mirror") {
@@ -312,15 +685,17 @@ func TestWebhookSignatureReplayAndStale(t *testing.T) {
 }
 
 // A new read of an OData/REST source re-reads collections an earlier read
-// finished; an unchanged item keeps its event id, a changed one gets a new id.
+// finished; an unchanged item keeps its event id, a changed one gets a new id. (A collection
+// that returned a delta link is followed by its delta link instead: TestODataFollowsDeltaLink.)
 func TestHTTPReReadsFinishedCollection(t *testing.T) {
 	amount := "10.00"
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"value":[{"Ref_Key":"1","Amount":"%s"},{"Ref_Key":"2","Amount":"20.00"}],"@odata.deltaLink":"delta-1"}`, amount)
+		fmt.Fprintf(w, `{"value":[{"Ref_Key":"1","Amount":"%s"},{"Ref_Key":"2","Amount":"20.00"}]}`, amount)
 	}))
 	defer srv.Close()
-	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_SECRET_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}}}
+	spec := domain.SourceSpec{SourceID: "1c", Adapter: "odata-v4", Location: srv.URL, SecretRef: "env://SF_SECRET_TEST_ODATA_TOKEN", Scope: domain.SourceScope{EntitySets: []string{"Orders"}},
+		Completeness: "declared-complete"}
 	c1, _ := Open(spec, httpEnv(srv))
 	first, _, _, last := readAll(t, c1, 10)
 	if len(first) != 2 || !strings.HasPrefix(last.Next["set:Orders"], "done:") || !last.Fresh {
@@ -385,5 +760,49 @@ func TestBuildRecordCarriesDeclaredClassification(t *testing.T) {
 	spec.FieldClassifications = map[string]string{"token": "secret"}
 	if c := buildRecord(spec, "p0", "1", fields, now).Classification; c != "restricted" {
 		t.Fatalf("record of a source with a secret field labelled %q, want restricted", c)
+	}
+}
+
+// A REST collection that returns a delta link (a URL) is followed by the next read, like an
+// OData v4 delta link; an opaque delta token is never turned into a request.
+func TestRESTFollowsDeltaLink(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("since") {
+		case "":
+			fmt.Fprint(w, `{"items":[{"id":"1","amount":"10.00"},{"id":"2","amount":"20.00"}],"deltaLink":"/orders?since=d1"}`)
+		case "d1":
+			fmt.Fprint(w, `{"items":[{"id":"2","amount":"21.00"},{"@removed":{"reason":"deleted"},"id":"1"}],"delta_link":"/orders?since=d2"}`)
+		default:
+			fmt.Fprint(w, `{"items":[]}`)
+		}
+	}))
+	defer srv.Close()
+	spec := domain.SourceSpec{SourceID: "api", Adapter: "rest-v1", Location: srv.URL + "/orders", Scope: domain.SourceScope{EntityType: "order"},
+		Keys: map[string][]string{"order": {"id"}}, Completeness: "declared-complete"}
+	c1, _ := Open(spec, httpEnv(srv))
+	_, _, _, last := readAll(t, c1, 10)
+	if last.Next["set:"] != "done:/orders?since=d1" {
+		t.Fatalf("delta link not kept: %v", last.Next)
+	}
+	c2, _ := Open(spec, httpEnv(srv))
+	pg, err := c2.ReadPage(context.Background(), last.Next, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pg.Fresh || pg.Method != "api-delta" || len(pg.Records) != 2 || *pg.Records[0].Fields["amount"] != "21.00" || *pg.Records[1].Op != "DELETE" {
+		t.Fatalf("delta read: fresh=%v method=%q records=%+v", pg.Fresh, pg.Method, pg.Records)
+	}
+	if pg.Next["set:"] != "done:/orders?since=d2" {
+		t.Fatalf("next delta link: %v", pg.Next)
+	}
+	// An opaque token (not a link) is not followed: the next read is a full fresh read.
+	c3, _ := Open(spec, httpEnv(srv))
+	pg, err = c3.ReadPage(context.Background(), map[string]string{"set:": "done:opaque-token"}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pg.Fresh || pg.Method != "api-pagination" || len(pg.Records) != 2 {
+		t.Fatalf("opaque delta token must fall back to a full read: %+v", pg)
 	}
 }

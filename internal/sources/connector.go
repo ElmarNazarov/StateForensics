@@ -64,6 +64,10 @@ type Page struct {
 	// Fresh marks the first page of a full snapshot read from its beginning (no resumed
 	// cursor): a run that starts fresh and reaches Done saw the whole snapshot.
 	Fresh bool `json:"fresh,omitempty"`
+	// PartitionWatermarks (streams): every partition known at the start of the read, with
+	// the read-start time when this read caught up with the end offset the partition had at
+	// that start, or "" when it did not (ADR-0004).
+	PartitionWatermarks map[string]string `json:"partition_watermarks,omitempty"`
 }
 
 type Discovery struct {
