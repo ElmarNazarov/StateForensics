@@ -19,6 +19,12 @@ surface end to end on a single Docker host (ADR-0001), with no external clusters
   as derived, rebuildable indexes, not sources of truth.
 - The web UI uses React state, fetch and SVG.
 - Plugins: registry and approval now, execution later.
+- Telemetry follows the specification's OpenTelemetry/Prometheus/Grafana stack (this item
+  no longer deviates): OpenTelemetry tracing with W3C trace-context propagation and an
+  OTLP/HTTP exporter that is off by default, Prometheus metrics from one catalogue with
+  bounded labels, and Prometheus alert rules plus a Grafana dashboard in
+  `deploy/observability/`. No collector, Prometheus or Grafana is bundled into the
+  binaries; the Compose `observability` profile runs Prometheus and Grafana for local use.
 
 ## Consequences
 

@@ -420,6 +420,7 @@ func (s *Service) Ingest(ctx context.Context, project, id string, maxPages int) 
 
 // ingest is Ingest after authorization (read-only towards the source; appends to the ledger).
 func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) (res IngestResult, err error) {
+	defer func() { s.observeIngest(project, id, res, err) }()
 	var src domain.Source
 	if err := s.Store.Get(ctx, storage.KSource, project, id, &src); err != nil {
 		return IngestResult{}, err
@@ -1148,5 +1149,6 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 		return 0, err
 	}
 	s.audit(ctx, project, "webhook.receive", src.ID, map[string]int{"accepted": batch.Accepted, "quarantined": batch.Quarantined})
+	s.observeBatch(project, src.ID, batch, min(batch.Quarantined, 1))
 	return batch.Accepted, nil
 }

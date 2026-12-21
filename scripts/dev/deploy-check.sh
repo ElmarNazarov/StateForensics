@@ -21,6 +21,8 @@ if [ $? -ne 0 ]; then bad "helm template (defaults): $out"; else
   ok "helm template (defaults)"
   has "$out" "kind: PersistentVolumeClaim" && has "$out" "ReadWriteMany" && ok "defaults create a shared ReadWriteMany data claim" || bad "defaults must create a shared data claim"
   has "$out" "claimName: sf-stateforensics-data" && ok "pods mount the shared data claim" || bad "pods must mount the shared data claim"
+  has "$out" "prometheus.io/scrape" && has "$out" "SF_METRICS_LISTEN" && ok "pods expose /metrics with scrape annotations" || bad "pods must expose /metrics (metrics.enabled)"
+  has "$out" 'SF_OTEL_EXPORTER' && has "$out" '"none"' && ! has "$out" "OTEL_EXPORTER_OTLP_ENDPOINT" && ok "trace export is off by default" || bad "trace export must be off by default"
 
 fi
 
@@ -58,10 +60,21 @@ helm lint "$CHART" $multi >/dev/null 2>&1 && ok "helm lint (replicas>1 + s3)" ||
 out=$(helm template sf "$CHART" --set persistence.enabled=false 2>&1) && bad "no shared storage must be refused" || { has "$out" "s3.enabled" && ok "no shared storage refused" || bad "unexpected error: $out"; }
 out=$(helm template sf "$CHART" --set persistence.enabled=false --set s3.enabled=true --set s3.endpoint=https://s3.example.test 2>&1) && bad "per-pod signing keys must be refused" || { has "$out" "stateforensics keygen" && ok "per-pod signing keys refused with keygen hint" || bad "unexpected error: $out"; }
 
+out=$(helm template sf "$CHART" --set otel.exporter=otlp --set otel.otlpEndpoint=http://otel-collector:4318 --set metrics.tokenSecret=sf-metrics 2>&1)
+if [ $? -ne 0 ]; then bad "helm template (otlp + metrics token): $out"; else
+  has "$out" "OTEL_EXPORTER_OTLP_ENDPOINT" && has "$out" "name: \"sf-metrics\", key: SF_METRICS_TOKEN" && ok "otlp exporter and metrics token secret wired" || bad "otlp exporter / metrics token not wired"
+fi
+
+# Prometheus scrape config and alert rules (promtool in the pinned Prometheus image).
+PROM_IMAGE=${PROM_IMAGE:-prom/prometheus:v3.5.0}
+promtool() { docker run --rm -v "$ROOT:/src" -w /src --entrypoint promtool "$PROM_IMAGE" "$@"; }
+promtool check rules deploy/observability/prometheus/alerts.yaml >/dev/null 2>&1 && ok "promtool check rules" || bad "promtool check rules: $(promtool check rules deploy/observability/prometheus/alerts.yaml 2>&1 | tail -5)"
+
 grep -rn "sf-engine keygen" deploy >/dev/null && bad "deploy/ refers to a non-existent 'sf-engine keygen'" || ok "no reference to 'sf-engine keygen'"
 
 if grep -q '\${SF_IMPORTS_DIR:-./imports}:/imports:ro' deploy/compose/docker-compose.yml; then ok "compose bind-mounts the import directory"; else bad "compose must bind-mount an explicit import directory"; fi
 if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
   docker compose -f deploy/compose/docker-compose.yml config -q 2>/dev/null && ok "docker compose config" || bad "docker compose config"
+  docker compose -f deploy/compose/docker-compose.yml --profile observability config -q 2>/dev/null && ok "docker compose config (observability profile)" || bad "docker compose config (observability profile)"
 fi
 [ $fail -eq 0 ] && echo "deploy-check OK" || { echo "deploy-check FAILED"; exit 1; }

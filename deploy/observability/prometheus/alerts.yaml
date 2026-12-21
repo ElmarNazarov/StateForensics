@@ -1,0 +1,167 @@
+# Prometheus alert rules for StateForensics. Every metric used here is declared in the
+# metric catalogue (internal/telemetry/metrics.go); internal/telemetry/deploy_assets_test.go
+# checks that, and promtool checks the syntax (just deploy-check).
+#
+# Thresholds are starting points for a reference install, not measured service levels: tune
+# them to the input rate, retention and schedules of your installation. Store-derived gauges
+# (queue, sources, backup, clock, disk) are reported by every replica, so the rules aggregate
+# them with max/min instead of sum. Runbook: docs/guides/operations.md (Observability).
+groups:
+  - name: stateforensics.availability
+    rules:
+      - alert: StateForensicsTargetDown
+        expr: up{job=~"stateforensics.*"} == 0
+        for: 5m
+        labels: { severity: critical, topic: availability }
+        annotations:
+          summary: "StateForensics target {{ $labels.instance }} is not being scraped"
+          description: "Prometheus cannot reach /metrics of {{ $labels.job }} on {{ $labels.instance }} for 5 minutes."
+      - alert: StateForensicsStateMetricsFailing
+        expr: max by (instance) (sf_state_metrics_up) == 0
+        for: 10m
+        labels: { severity: warning, topic: availability }
+        annotations:
+          summary: "Store-derived gauges cannot be computed on {{ $labels.instance }}"
+          description: "The metadata store did not answer the queries behind queue, source, backup and clock gauges; those alerts are blind until it does."
+      - alert: StateForensicsAPIErrorRate
+        expr: |
+          sum(rate(sf_http_requests_total{class="5xx"}[5m]))
+            / clamp_min(sum(rate(sf_http_requests_total[5m])), 1e-9) > 0.05
+        for: 10m
+        labels: { severity: critical, topic: availability }
+        annotations:
+          summary: "More than 5% of API requests fail with 5xx"
+          description: "Search the API logs by request_id or trace_id (correlation_ref) of failed calls."
+      - alert: StateForensicsAPILatencyHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(sf_http_request_seconds_bucket[5m]))) > 0.5
+        for: 15m
+        labels: { severity: warning, topic: resource-limits }
+        annotations:
+          summary: "API p95 latency above 500 ms"
+          description: "p95 over all routes is {{ $value | humanizeDuration }} (SF-NFR-16 target: 500 ms at 50 clients)."
+      - alert: StateForensicsLoadShedding
+        expr: sum by (status) (rate(sf_load_shed_total[5m])) > 0.1
+        for: 10m
+        labels: { severity: warning, topic: resource-limits }
+        annotations:
+          summary: "Requests refused by resource limits (HTTP {{ $labels.status }})"
+          description: "Server-enforced limits (body size, time budget, quota) are refusing requests: raise limits or capacity, or find the caller."
+
+  - name: stateforensics.jobs
+    rules:
+      - alert: StateForensicsJobBacklog
+        expr: max(sf_job_queue_oldest_age_seconds) > 900
+        for: 10m
+        labels: { severity: warning, topic: backlog }
+        annotations:
+          summary: "Oldest queued job has waited more than 15 minutes"
+          description: "Queue lag is {{ $value | humanizeDuration }}; check that workers run (sf_job_queue_depth{state=\"RUNNING\"}) and scale workers."
+      - alert: StateForensicsJobLeaseExpired
+        expr: sum by (kind) (increase(sf_job_lease_expired_total[15m])) > 0
+        labels: { severity: warning, topic: lease-expiry }
+        annotations:
+          summary: "{{ $labels.kind }} job leases expired"
+          description: "A worker stopped renewing its lease (crash, OOM kill or network partition); the reaper re-queued the job. Check worker restarts."
+      - alert: StateForensicsJobFailures
+        expr: sum by (kind, code) (increase(sf_jobs_finished_total{state="FAILED"}[30m])) > 3
+        labels: { severity: warning, topic: provider-failures }
+        annotations:
+          summary: "{{ $labels.kind }} jobs failing with {{ $labels.code }}"
+          description: "More than 3 {{ $labels.kind }} jobs failed in 30 minutes; inspect them with stateforensics status <job-id>."
+
+  - name: stateforensics.sources
+    rules:
+      - alert: StateForensicsSourceStale
+        expr: max by (project, source) (sf_source_freshness_lag_seconds) > 3600
+        for: 15m
+        labels: { severity: warning, topic: data-gap }
+        annotations:
+          summary: "Source {{ $labels.source }} has not advanced its watermark for over an hour"
+          description: "Freshness lag {{ $value | humanizeDuration }}; findings for this source stay PENDING until it catches up."
+      - alert: StateForensicsSourceGap
+        expr: max by (project, source) (sf_source_open_gaps) > 0
+        for: 5m
+        labels: { severity: warning, topic: data-gap }
+        annotations:
+          summary: "Source {{ $labels.source }} has {{ $value }} unresolved gap(s)"
+          description: "No CONFIRMED_MISMATCH can rest on the gap's range; resolve or re-snapshot the source."
+      - alert: StateForensicsSourceUnhealthy
+        expr: max by (state) (sf_sources{state=~"FAILED|QUARANTINED|GAP_DETECTED"}) > 0
+        for: 10m
+        labels: { severity: warning, topic: data-gap }
+        annotations:
+          summary: "{{ $value }} source(s) in state {{ $labels.state }}"
+          description: "List them with stateforensics source list and check their last ingest batch."
+      - alert: StateForensicsQuarantineGrowth
+        expr: sum by (project, source) (increase(sf_ingest_records_total{outcome="quarantined"}[1h])) > 100
+        labels: { severity: warning, topic: data-gap }
+        annotations:
+          summary: "Source {{ $labels.source }} quarantined {{ $value }} records in an hour"
+          description: "Records fail parsing or validation (changed source schema or mapping); quarantined records are excluded from reconciliation."
+      - alert: StateForensicsUnresolvedIdentities
+        expr: max by (project) (sf_unresolved_identities) > 100
+        for: 1h
+        labels: { severity: info, topic: data-gap }
+        annotations:
+          summary: "{{ $value }} match candidates await identity review in {{ $labels.project }}"
+          description: "Ambiguous identities keep findings AMBIGUOUS_IDENTITY until reviewed."
+
+  - name: stateforensics.lab-and-ai
+    rules:
+      - alert: StateForensicsLabRehearsalErrors
+        expr: sum by (profile) (increase(sf_lab_rehearsals_total{outcome="error",environment="lab"}[30m])) > 0
+        labels: { severity: warning, topic: provider-failures }
+        annotations:
+          summary: "Lab rehearsals failing on profile {{ $labels.profile }}"
+          description: "The lab endpoint is unreachable or failed; run stateforensics doctor (lab check). Lab results are never live recovery."
+      - alert: StateForensicsModelProviderFailures
+        expr: |
+          sum by (provider) (rate(sf_model_calls_total{outcome="error"}[15m]))
+            / clamp_min(sum by (provider) (rate(sf_model_calls_total[15m])), 1e-9) > 0.2
+        for: 15m
+        labels: { severity: warning, topic: provider-failures }
+        annotations:
+          summary: "More than 20% of AI calls to {{ $labels.provider }} fail"
+          description: "AI assistance degrades to deterministic output; check the helper configuration and provider status."
+
+  - name: stateforensics.operations
+    rules:
+      - alert: StateForensicsBackupTooOld
+        expr: time() - max(sf_backup_last_success_timestamp_seconds) > 26 * 3600
+        labels: { severity: warning, topic: backup }
+        annotations:
+          summary: "No successful metadata backup for more than 26 hours"
+          description: "Last backup {{ $value | humanizeDuration }} ago. Run stateforensics backup on a schedule."
+      - alert: StateForensicsBackupNeverRecorded
+        expr: absent(sf_backup_last_success_timestamp_seconds) and on() max(sf_state_metrics_up) == 1
+        for: 24h
+        labels: { severity: info, topic: backup }
+        annotations:
+          summary: "No metadata backup has ever been recorded"
+          description: "Set up scheduled backups before relying on this installation."
+      - alert: StateForensicsClockSkew
+        expr: max by (instance) (abs(sf_clock_skew_seconds)) > 2
+        for: 5m
+        labels: { severity: critical, topic: clock }
+        annotations:
+          summary: "Clock of {{ $labels.instance }} differs from the database by more than 2 s"
+          description: "Leases, cutoffs and retention depend on agreeing clocks; fix NTP on the host."
+      - alert: StateForensicsDataDirLowSpace
+        expr: min by (instance) (sf_data_dir_free_bytes / sf_data_dir_capacity_bytes) < 0.10
+        for: 15m
+        labels: { severity: warning, topic: resource-limits }
+        annotations:
+          summary: "Less than 10% free on the data directory of {{ $labels.instance }}"
+          description: "Job temporary files and the local CAS live there; extend the volume or shorten retention."
+      - alert: StateForensicsCleanupFailures
+        expr: sum by (operation) (increase(sf_cleanup_failures_total[1h])) > 0
+        labels: { severity: warning, topic: cleanup }
+        annotations:
+          summary: "{{ $labels.operation }} cleanup failed"
+          description: "Retention or object removal did not complete; storage grows and deleted data may persist longer than its retention."
+      - alert: StateForensicsScheduleBudgetNearlyUsed
+        expr: max by (project) (sf_schedule_runs_used) / max by (project) (sf_schedule_runs_budget > 0) > 0.9
+        labels: { severity: info, topic: resource-limits }
+        annotations:
+          summary: "Schedules of {{ $labels.project }} used more than 90% of their run budget"
+          description: "Scheduled reconciliations stop when the budget is used; approve a new budget if they should continue."

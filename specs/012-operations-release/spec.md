@@ -4,7 +4,9 @@ Status: see `docs/specifications/traceability.yaml`.
 
 ## Scope
 
-Durable state, backup/restore, worker leases, deployment (Compose, Helm), performance targets, release.
+Durable state, backup/restore, worker leases, deployment (Compose, Helm), observability
+(OpenTelemetry traces, Prometheus metrics, alert rules, Grafana dashboard, `doctor`),
+performance targets, release.
 
 ## Requirements
 
