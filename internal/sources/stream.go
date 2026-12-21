@@ -12,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/stateforensics/stateforensics/internal/domain"
 )
@@ -136,32 +138,104 @@ func (c *streamConnector) Discover(ctx context.Context) (Discovery, error) {
 	return d, nil
 }
 
+// startOffsets resolves every partition of the approved topics and starts each at its
+// checkpoint (the next offset to read), or at the beginning when the partition has none. A
+// read therefore resumes where the last committed one stopped instead of re-fetching the topic
+// from offset zero on every run.
+func (c *streamConnector) startOffsets(ctx context.Context, cursor map[string]string) (map[string]map[int32]kgo.Offset, error) {
+	meta, err := kgo.NewClient(kgo.SeedBrokers(c.brokers...), kgo.Dialer(egressDialer(c.env.AllowHosts)))
+	if err != nil {
+		return nil, err
+	}
+	defer meta.Close()
+	req := kmsg.NewPtrMetadataRequest()
+	for _, t := range c.spec.Scope.Topics {
+		rt := kmsg.NewMetadataRequestTopic()
+		rt.Topic = kmsg.StringPtr(t)
+		req.Topics = append(req.Topics, rt)
+	}
+	mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	resp, err := req.RequestWith(mctx, meta)
+	if err != nil {
+		return nil, fmt.Errorf("kafka metadata: %w", err)
+	}
+	out := map[string]map[int32]kgo.Offset{}
+	for _, t := range resp.Topics {
+		name := ""
+		if t.Topic != nil {
+			name = *t.Topic
+		}
+		if err := kerr.ErrorForCode(t.ErrorCode); err != nil {
+			return nil, fmt.Errorf("kafka topic %s: %w", name, err)
+		}
+		parts := map[int32]kgo.Offset{}
+		for _, p := range t.Partitions {
+			off := kgo.NewOffset().AtStart()
+			if cur, ok := cursor[partKey(name, p.Partition)]; ok {
+				if next, err := strconv.ParseInt(cur, 10, 64); err == nil && next >= 0 {
+					off = kgo.NewOffset().At(next)
+				}
+			}
+			parts[p.Partition] = off
+		}
+		out[name] = parts
+	}
+	return out, nil
+}
+
 func (c *streamConnector) kafka(ctx context.Context, cursor map[string]string, limit int) ([]stream, error) {
 	if c.client == nil {
-		cl, err := kgo.NewClient(kgo.SeedBrokers(c.brokers...), kgo.ConsumeTopics(c.spec.Scope.Topics...),
-			kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.DisableAutoCommit(),
+		offs, err := c.startOffsets(ctx, cursor)
+		if err != nil {
+			return nil, err
+		}
+		// Direct partition consumption: no consumer group is joined and no offset is ever
+		// committed to the cluster; positions live only in StateForensics checkpoints. An
+		// offset below the log start (retention) resets to the earliest record and the jump is
+		// reported as a gap by ReadPage.
+		cl, err := kgo.NewClient(kgo.SeedBrokers(c.brokers...), kgo.ConsumePartitions(offs),
+			kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+			// Short broker long-poll: a fetch parked on a caught-up partition must not hold
+			// back partitions that join the session once their start offset is resolved.
+			kgo.FetchMaxWait(200*time.Millisecond),
 			kgo.Dialer(egressDialer(c.env.AllowHosts)))
 		if err != nil {
 			return nil, err
 		}
 		c.client = cl
 	}
+	// Up to 3 s for the first records, then keep reading while more arrive within the idle
+	// window. A poll can come back empty while some partitions are still resolving their start
+	// offsets, so an empty poll alone does not end the page.
 	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	const idle = 250 * time.Millisecond
 	var out []stream
+	got := false
 	for len(out) < limit {
-		fs := c.client.PollRecords(pctx, limit-len(out))
-		if pctx.Err() != nil && fs.NumRecords() == 0 {
-			break
+		wctx, wcancel := pctx, context.CancelFunc(func() {})
+		if got {
+			wctx, wcancel = context.WithTimeout(pctx, idle)
 		}
+		fs := c.client.PollRecords(wctx, limit-len(out))
+		wcancel()
 		for _, e := range fs.Errors() {
 			if !errors.Is(e.Err, context.DeadlineExceeded) && !errors.Is(e.Err, context.Canceled) {
 				return out, fmt.Errorf("kafka %s/%d: %v", e.Topic, e.Partition, e.Err)
 			}
 		}
-		n := 0
+		if fs.NumRecords() == 0 {
+			if got || pctx.Err() != nil {
+				break
+			}
+			if wctx.Err() == nil {
+				time.Sleep(10 * time.Millisecond) // empty fetch without waiting: avoid spinning
+			}
+			continue
+		}
+		got = true
 		fs.EachRecord(func(r *kgo.Record) {
-			n++
 			if cur, ok := cursor[partKey(r.Topic, r.Partition)]; ok {
 				if next, _ := strconv.ParseInt(cur, 10, 64); r.Offset < next {
 					return
@@ -169,9 +243,6 @@ func (c *streamConnector) kafka(ctx context.Context, cursor map[string]string, l
 			}
 			out = append(out, stream{topic: r.Topic, partition: r.Partition, offset: r.Offset, key: r.Key, value: r.Value})
 		})
-		if n == 0 {
-			break
-		}
 	}
 	return out, nil
 }
