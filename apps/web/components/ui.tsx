@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApiError, call, idempotencyKey, waitJob, type Job, type Loaded, TERMINAL, enc } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { meta, short } from "@/lib/status";
@@ -103,6 +103,8 @@ export function ConfirmAction({
 }) {
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
+  // A generated id: labels contain spaces, and aria-labelledby splits on whitespace.
+  const titleId = useId();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<ApiError | null>(null);
   return (
@@ -110,7 +112,7 @@ export function ConfirmAction({
       <button type="button" className={danger ? "btn btn-danger" : "btn"} disabled={disabled} onClick={() => ref.current?.showModal()}>
         {label}
       </button>
-      <dialog ref={ref} className="dialog" aria-labelledby={`dlg-${label}`}>
+      <dialog ref={ref} className="dialog" aria-labelledby={titleId}>
         <form
           method="dialog"
           onSubmit={async (e) => {
@@ -127,7 +129,7 @@ export function ConfirmAction({
             }
           }}
         >
-          <h2 id={`dlg-${label}`}>{label}</h2>
+          <h2 id={titleId}>{label}</h2>
           <div className="dialog-body">{explain}</div>
           {children}
           {err ? <ErrorNote error={err} /> : null}

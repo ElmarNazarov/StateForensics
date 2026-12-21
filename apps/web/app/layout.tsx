@@ -4,7 +4,7 @@ import "@fontsource/golos-text/500.css";
 import "@fontsource/golos-text/600.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "./globals.css";
-import { I18nProvider } from "@/lib/i18n";
+import { Providers } from "@/components/Providers";
 
 export const metadata: Metadata = {
   title: "StateForensics",
@@ -18,7 +18,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en">
       <body>
-        <I18nProvider>{children}</I18nProvider>
+        <Providers>{children}</Providers>
       </body>
     </html>
   );
