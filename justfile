@@ -14,6 +14,9 @@ py_image := "python:3.12-slim"
 node_image := "node:22-bookworm"
 redpanda_image := "redpandadata/redpanda:v25.2.10"
 clickhouse_image := "clickhouse/clickhouse-server:25.8"
+golangci_image := "golangci/golangci-lint:v2.16.0"
+ruff_version := "0.17.8"
+mypy_version := "2.5.0"
 
 go_run := "docker run --rm -v '" + root + ":/src' -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v " + target_vol + ":/target -e SF_ENGINE_BIN=/target/release/sf-engine -e GOFLAGS -e CARGO_BUILD_JOBS -w /src " + go_image
 rust_run := "docker run --rm -v '" + root + ":/src' -v sf-cargo:/usr/local/cargo/registry -v " + target_vol + ":/target -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_JOBS -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -w /src " + rust_image
@@ -104,12 +107,32 @@ go-test-clickhouse:
 go-vet:
     {{go_run}} go vet {{go_pkgs}}
 
+# gofmt must report no files (the CI lint job runs the same check).
+go-fmt-check:
+    {{go_run}} sh -c 'out=$(gofmt -l cmd internal benchmarks examples); if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi'
+
+# golangci-lint with the repository config (.golangci.yml), pinned image.
+go-lint:
+    docker run --rm -v '{{root}}:/src' -v sf-gomod:/go/pkg/mod -v sf-golangci:/root/.cache -e GOFLAGS=-buildvcs=false -w /src {{golangci_image}} golangci-lint run {{go_pkgs}}
+
 go-build:
-    {{go_run}} sh -c "mkdir -p bin && for c in cli api worker connector mcp labsvc; do CGO_ENABLED=0 go build -o bin/linux/$c ./cmd/$c || exit 1; done && GOOS=windows CGO_ENABLED=0 go build -o bin/windows/stateforensics.exe ./cmd/cli"
+    {{go_run}} sh -c 'mkdir -p bin/linux bin/windows && CGO_ENABLED=0 go build -buildvcs=false -o bin/linux/stateforensics ./cmd/cli && for c in api worker connector mcp labsvc; do CGO_ENABLED=0 go build -buildvcs=false -o bin/linux/stateforensics-$c ./cmd/$c || exit 1; done && GOOS=windows CGO_ENABLED=0 go build -buildvcs=false -o bin/windows/stateforensics.exe ./cmd/cli'
+
+# Run an example scenario (default: S1, examples/erp-demo) with the built Linux CLI and engine
+# in a container, so it works on hosts that cannot run native binaries.
+example name="erp-demo": engine go-build
+    docker run --rm -v '{{root}}:/src' -v {{target_vol}}:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src {{go_image}} sh -c 'SF=/src/bin/linux/stateforensics sh examples/{{name}}/run.sh'
 
 # --- Python AI ----------------------------------------------------------------
 py-test:
     {{py_run}} sh -c "pip install -q 'pydantic>=2.7,<3' pytest && (cd ai && python -m pytest -q -p no:cacheprovider) && (cd sdk/python && python -m pytest -q -p no:cacheprovider)"
+
+# Ruff (lint + format check, ruff.toml) and mypy for ai/, sdk/python and the repo scripts.
+py-lint:
+    {{py_run}} sh -c "pip install -q ruff=={{ruff_version}} mypy=={{mypy_version}} 'pydantic>=2.7,<3' pytest && ruff check ai sdk/python scripts/license scripts/coverage && ruff format --check ai sdk/python scripts/license scripts/coverage && (cd ai && mypy src) && (cd sdk/python && mypy src) && mypy scripts/license/check.py scripts/coverage/summarize.py && python -m unittest scripts/license/test_check.py"
+
+# All static checks: gofmt, golangci-lint, Ruff, mypy, rustfmt, clippy.
+lint: go-fmt-check go-lint py-lint rust-fmt rust-lint
 
 # --- Web + TS SDK ---------------------------------------------------------------
 web-test:
@@ -193,6 +216,22 @@ audit:
 lab-isolation-check:
     sh scripts/dev/lab-isolation-check.sh
 
+# Dependency licence policy (scripts/license/allowlist.toml); fails on a disallowed licence.
+license-check:
+    sh scripts/license/run.sh
+
+# CycloneDX and SPDX SBOMs of the source tree into build/sbom/ (syft, pinned image).
+sbom:
+    sh scripts/dev/sbom.sh
+
+# Test coverage for Rust, Go, web lib and Python into build/coverage/ (SF-NFR-19).
+coverage:
+    sh scripts/coverage/run.sh
+
+# Same, and record the measured artifact benchmarks/results/coverage-<date>.json.
+coverage-record:
+    sh scripts/coverage/run.sh --record
+
 demo:
     docker compose -f deploy/compose/docker-compose.yml up --build -d
 
@@ -205,4 +244,4 @@ go-test-service: engine
     docker run --rm -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v {{target_vol}}:/target -e SF_ENGINE_BIN=/target/release/sf-engine -w /src golang:1.27 go test ./internal/service/ ./internal/lab/
 
 # Formatting, lints, vet and the full test suite: what every change must pass.
-verify: rust-fmt rust-lint go-vet test
+verify: lint go-vet test

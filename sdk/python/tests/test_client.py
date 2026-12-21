@@ -1,6 +1,7 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any, ClassVar
 
 import pytest
 
@@ -8,7 +9,7 @@ from stateforensics import APIError, Client
 
 
 class Fake(BaseHTTPRequestHandler):
-    calls = []
+    calls: ClassVar[list[Any]] = []
 
     def log_message(self, *a):
         pass
@@ -24,7 +25,10 @@ class Fake(BaseHTTPRequestHandler):
     def do_GET(self):
         Fake.calls.append(("GET", self.path, self.headers.get("Authorization")))
         if self.path == "/v1/tokens?subject=%2A":
-            return self._send(200, {"items": [{"id": "tok_1", "subject": "alice"}, {"id": "tok_2", "subject": "bob", "kind": "session"}]})
+            return self._send(
+                200,
+                {"items": [{"id": "tok_1", "subject": "alice"}, {"id": "tok_2", "subject": "bob", "kind": "session"}]},
+            )
         if self.path == "/v1/tokens":
             return self._send(200, {"items": [{"id": "tok_1", "subject": "alice"}]})
         if self.path == "/v1/projects/p/findings/f1/experiments":
@@ -45,8 +49,18 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(200, {"items": [{"id": "prj_1"}], "next": "c1_x"})
         if self.path == "/v1/projects?cursor=c1_x":
             return self._send(200, {"items": [{"id": "prj_2"}]})
-        self._send(404, {"type": "x", "title": "Not Found", "status": 404, "code": "NOT_FOUND", "detail": "not found", "request_id": "req_1"},
-                   "application/problem+json")
+        self._send(
+            404,
+            {
+                "type": "x",
+                "title": "Not Found",
+                "status": 404,
+                "code": "NOT_FOUND",
+                "detail": "not found",
+                "request_id": "req_1",
+            },
+            "application/problem+json",
+        )
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -59,14 +73,27 @@ class Fake(BaseHTTPRequestHandler):
         if self.path.endswith("/reconciliations"):
             return self._send(202, {"id": "job_1", "state": "QUEUED"})
         if self.path == "/v1/tokens":
-            return self._send(201, {"token": "sf_new", "id": "tok_3", "expires_at": "2026-12-27T00:00:00Z", "scopes": body.get("scopes"), "sources": body.get("sources")})
+            return self._send(
+                201,
+                {
+                    "token": "sf_new",
+                    "id": "tok_3",
+                    "expires_at": "2026-12-27T00:00:00Z",
+                    "scopes": body.get("scopes"),
+                    "sources": body.get("sources"),
+                },
+            )
         if self.path == "/v1/tokens/tok_1/revoke":
             return self._send(200, {"id": "tok_1", "subject": "s", "revoked": True, "revoked_at": "2026-12-20T00:00:00Z", "revoked_by": "alice"})
         if self.path.endswith("/bundles/detokenize"):
             return self._send(200, {"identifiers": {t: "clear" for t in body["tokens"] if t.startswith("idt_")},
                                     "unresolved": [t for t in body["tokens"] if not t.startswith("idt_")]})
         if self.path.endswith("/approvals"):
-            return self._send(403, {"code": "POLICY_DENIED", "detail": "author cannot approve", "status": 403, "request_id": "req_2"}, "application/problem+json")
+            return self._send(
+                403,
+                {"code": "POLICY_DENIED", "detail": "author cannot approve", "status": 403, "request_id": "req_2"},
+                "application/problem+json",
+            )
         self._send(404, {"code": "NOT_FOUND", "detail": "nope"})
 
 
@@ -132,7 +159,13 @@ def test_tokens_list_issue_and_revoke(client):
     issued = client.issue_token(scopes=["read", "ingest"], projects=["prj_1"], sources=["src_erp"], ttl_hours=24)
     assert issued["token"] == "sf_new" and issued["sources"] == ["src_erp"]
     post = [c for c in Fake.calls if c[0] == "POST" and c[1] == "/v1/tokens"][-1]
-    assert post[3] == {"subject": "", "scopes": ["read", "ingest"], "projects": ["prj_1"], "sources": ["src_erp"], "ttl_hours": 24}
+    assert post[3] == {
+        "subject": "",
+        "scopes": ["read", "ingest"],
+        "projects": ["prj_1"],
+        "sources": ["src_erp"],
+        "ttl_hours": 24,
+    }
     revoked = client.revoke_token("tok_1")
     assert revoked["revoked_at"] and revoked["revoked_by"] == "alice"
     with pytest.raises(APIError) as e:

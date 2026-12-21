@@ -1,0 +1,153 @@
+# Release pipeline (SF-FR-40). Runs only when the owner pushes a v* tag; nothing here runs on
+# branches or pull requests. It builds the artifacts, generates SBOMs and checksums, signs
+# them with Sigstore cosign (keyless, GitHub OIDC identity of this workflow) and creates a
+# DRAFT GitHub release. The owner reviews and publishes the draft; see docs/guides/release.md.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - id: v
+        name: tag must be semver and point at a commit on main
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "not a semver tag: $tag"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag is not on main"; exit 1; }
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+  engine:
+    needs: guard
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    container: rust:1.100-trixie
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p sf-engine
+      - run: mkdir -p out && cp target/release/sf-engine out/sf-engine
+      - uses: actions/upload-artifact@v5
+        with: { name: engine-linux-${{ matrix.arch }}, path: out/sf-engine, retention-days: 3 }
+
+  go:
+    needs: guard
+    runs-on: ubuntu-24.04
+    container: golang:1.27
+    env:
+      GOFLAGS: -buildvcs=false
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - name: build CLI and services
+        run: |
+          ver="${{ needs.guard.outputs.version }}"
+          for os_arch in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
+            os=${os_arch%/*}; arch=${os_arch#*/}; ext=""; [ "$os" = windows ] && ext=".exe"
+            d="out/$os-$arch"; mkdir -p "$d"
+            GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "$d/stateforensics$ext" ./cmd/cli
+            if [ "$os" = linux ]; then
+              for c in api worker connector mcp labsvc; do
+                GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "$d/stateforensics-$c" ./cmd/$c
+              done
+            fi
+          done
+      - uses: actions/upload-artifact@v5
+        with: { name: go-binaries, path: out/, retention-days: 3 }
+
+  web:
+    needs: guard
+    runs-on: ubuntu-24.04
+    container: node:22-bookworm
+    env: { NEXT_TELEMETRY_DISABLED: "1" }
+    steps:
+      - uses: actions/checkout@v5
+      - run: cd apps/web && npm ci --no-audit --no-fund && npm test && npm run build
+      - uses: actions/upload-artifact@v5
+        with: { name: web, path: apps/web/out/, retention-days: 3 }
+
+  package:
+    needs: [guard, engine, go, web]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the draft release
+      id-token: write # Sigstore keyless signing
+    env:
+      VERSION: ${{ needs.guard.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { path: in }
+      - name: assemble archives
+        run: |
+          set -eu
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            d="stateforensics-$VERSION-linux-$arch"; mkdir -p "stage/$d"
+            cp in/go-binaries/linux-$arch/* "stage/$d/"
+            cp in/engine-linux-$arch/sf-engine "stage/$d/"
+            cp LICENSE NOTICE README.md "stage/$d/"
+            chmod +x "stage/$d"/stateforensics* "stage/$d/sf-engine"
+            tar -C stage -czf "dist/$d.tar.gz" "$d"
+          done
+          cp in/go-binaries/windows-amd64/stateforensics.exe "dist/stateforensics-$VERSION-windows-amd64.exe"
+          cp in/go-binaries/darwin-arm64/stateforensics "dist/stateforensics-$VERSION-darwin-arm64"
+          tar -C in/web -czf "dist/stateforensics-$VERSION-web.tar.gz" .
+          git archive --format=tar.gz --prefix="stateforensics-$VERSION/" -o "dist/stateforensics-$VERSION-source.tar.gz" "$GITHUB_SHA"
+      - name: SBOMs (CycloneDX and SPDX)
+        run: |
+          set -eu
+          syft="docker run --rm -v $PWD:/w -w /w anchore/syft:v1.58.0"
+          $syft scan dir:/w --exclude ./.git --exclude ./dist --exclude ./in --exclude ./stage \
+            --source-name stateforensics --source-version "$VERSION" \
+            -o cyclonedx-json="dist/stateforensics-$VERSION-source.cdx.json" \
+            -o spdx-json="dist/stateforensics-$VERSION-source.spdx.json"
+          for arch in amd64 arm64; do
+            $syft scan "dir:/w/stage/stateforensics-$VERSION-linux-$arch" \
+              --source-name stateforensics --source-version "$VERSION" \
+              -o cyclonedx-json="dist/stateforensics-$VERSION-linux-$arch.cdx.json"
+          done
+      - name: licence policy
+        run: sh scripts/license/run.sh
+      - name: checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: sigstore/cosign-installer@v3
+      - name: sign (keyless)
+        run: |
+          set -eu
+          cd dist
+          for f in *; do
+            case "$f" in *.sigstore.json) continue ;; esac
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+          done
+      - name: verify signatures
+        run: |
+          set -eu
+          cd dist
+          id="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
+          for b in *.sigstore.json; do
+            cosign verify-blob --bundle "$b" \
+              --certificate-identity "$id" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "${b%.sigstore.json}"
+          done
+      - name: draft release (owner publishes)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "StateForensics $VERSION" \
+            --notes "Draft created by the release workflow. Verify with docs/guides/release.md before publishing."

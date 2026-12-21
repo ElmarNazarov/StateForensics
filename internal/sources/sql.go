@@ -38,7 +38,6 @@ type sqlConnector struct {
 	rows   []row
 	tables []string
 	bound  map[string]string
-	warn   []string
 }
 
 // sqlQueryer is what a snapshot reads through: the read-only transaction (PostgreSQL) or the

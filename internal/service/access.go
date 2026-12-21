@@ -131,7 +131,7 @@ func (s *Service) CreateSession(ctx context.Context, req SessionRequest) (string
 	}
 	ttl := s.Cfg.SessionTTL
 	if !p.ExpiresAt.IsZero() {
-		left := p.ExpiresAt.Sub(time.Now()) - time.Second
+		left := time.Until(p.ExpiresAt) - time.Second
 		if left <= 0 {
 			return "", Session{}, auth.ErrUnauthenticated
 		}

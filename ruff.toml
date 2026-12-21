@@ -1,0 +1,20 @@
+# Ruff lint and format settings for the Python packages (ai/, sdk/python/). Run with
+# `just py-lint` (pinned versions, see justfile).
+line-length = 120
+target-version = "py310"
+# Code blocks in Markdown are documentation, not formatted source.
+extend-exclude = ["*.md"]
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "RUF", "S"]
+ignore = [
+    "S101", # assert is the pytest idiom
+    "E501", # line length is the formatter's job; long string literals stay whole
+]
+
+[lint.per-file-ignores]
+"*/tests/*" = ["S"]
+
+[lint.isort]
+known-first-party = ["stateforensics", "stateforensics_ai"]
+extra-standard-library = ["tomllib"] # scripts run on Python 3.12

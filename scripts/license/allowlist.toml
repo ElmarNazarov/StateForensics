@@ -1,0 +1,35 @@
+# Licence policy for third-party dependencies (SF-NFR-21). `just license-check` fails when a
+# dependency's licence expression cannot be satisfied by the allowed list below and the
+# package is not listed under [exceptions] with a reviewed reason.
+#
+# Changing this file is a governance decision: add a licence or an exception only with a
+# reason a reviewer can check.
+
+allowed = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",       # file-level copyleft; we ship unmodified upstream files only
+    "OFL-1.1",       # bundled web fonts
+    "PSF-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Unlicense",
+    "Zlib",
+]
+
+# Packages whose licence metadata is missing or not machine-readable, or which need an
+# explicit decision. Key: "<ecosystem>:<package name>" (any version); a trailing "*" matches
+# a name prefix.
+[exceptions]
+"go:github.com/segmentio/asm/*" = "MIT-0 (MIT No Attribution); go-licenses does not classify it. LICENSE reviewed at v1.2.1."
+"npm:@img/sharp-*" = "LGPL-3.0-or-later libvips binaries: optional Next.js image-optimisation dependency used only at build time; the UI ships as a static export and these binaries are not in the runtime image or release archives. Needs owner confirmation (SF-NFR-21)."
+"npm:caniuse-lite" = "CC-BY-4.0 browser-support data used at build time by browserslist; attribution kept in the package."
