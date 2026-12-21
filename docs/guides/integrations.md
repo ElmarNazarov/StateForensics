@@ -119,8 +119,20 @@ instructions, and evidence classes (`OBSERVED_FACT`, `CORRELATED`, `MECHANISM_SU
 Over HTTP the token is checked with `GET /v1/whoami` and every call acts as that principal;
 a missing, invalid or revoked token gets `401` (revocation applies to open sessions at once). Listening on anything other than loopback requires
 `-tls-cert` and `-tls-key` (`SF_MCP_TLS_CERT`, `SF_MCP_TLS_KEY`); the server refuses to
-start otherwise. Authentication uses StateForensics tokens, not the MCP OAuth
-protected-resource-metadata flow.
+start otherwise.
+
+The HTTP endpoint is an OAuth 2.0 protected resource (RFC 9728), as the MCP authorization
+specification requires: it serves its Protected Resource Metadata without authentication at
+`/.well-known/oauth-protected-resource` (with the endpoint's path appended, e.g.
+`/.well-known/oauth-protected-resource/mcp` for `https://host/mcp`), and every `401` carries
+`WWW-Authenticate: Bearer resource_metadata="…"` naming that document. The metadata lists
+the resource URL, the scopes (`read`, `write`, `ingest`, `reconcile`, `lab`, `export`), the
+`header` bearer method and, when `SF_OIDC_ISSUER` is set, that issuer as the authorization
+server. Set `-public-url` (`SF_MCP_PUBLIC_URL`) to the endpoint's public URL when it runs
+behind a proxy; otherwise the URL is derived from each request's scheme, `Host` and path.
+The bearer tokens accepted are those the API accepts: StateForensics `sf_` tokens, and OIDC
+ID tokens of the configured issuer and client (`SF_OIDC_CLIENT_ID`). The server does not run
+an authorization server or dynamic client registration of its own.
 
 ```json
 {

@@ -31,6 +31,7 @@ func main() {
 	httpAddr := flag.String("http", os.Getenv("SF_MCP_HTTP"), "serve Streamable HTTP on this address (loopback unless -tls-cert/-tls-key are set); default stdio")
 	certFile := flag.String("tls-cert", os.Getenv("SF_MCP_TLS_CERT"), "TLS certificate for -http")
 	keyFile := flag.String("tls-key", os.Getenv("SF_MCP_TLS_KEY"), "TLS key for -http")
+	publicURL := flag.String("public-url", os.Getenv("SF_MCP_PUBLIC_URL"), "public URL of the -http endpoint, its OAuth resource identifier (RFC 9728); default: derived from each request")
 	flag.Parse()
 	// stdout carries the stdio protocol: logs go to stderr only.
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
@@ -87,7 +88,7 @@ func main() {
 		}
 		return
 	}
-	if err := serveHTTP(ctx, *httpAddr, *certFile, *keyFile, mcpserver.HTTPHandler(newClient)); err != nil {
+	if err := serveHTTP(ctx, *httpAddr, *certFile, *keyFile, mcpserver.HTTPHandler(newClient, httpOptions(*publicURL, os.Getenv("SF_OIDC_ISSUER")))); err != nil {
 		fail(err)
 	}
 }
@@ -118,6 +119,16 @@ func serveHTTP(ctx context.Context, addr, cert, key string, h http.Handler) erro
 		return nil
 	}
 	return err
+}
+
+// httpOptions is the OAuth discovery configuration of the HTTP endpoint: its public URL and
+// the OpenID issuer the API accepts tokens from (the same SF_OIDC_ISSUER as the API).
+func httpOptions(publicURL, issuer string) mcpserver.HTTPOptions {
+	o := mcpserver.HTTPOptions{ResourceURL: publicURL}
+	if issuer != "" {
+		o.AuthorizationServers = []string{issuer}
+	}
+	return o
 }
 
 func fail(err error) {
