@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -60,9 +61,13 @@ func Connector(ctx context.Context, svc *service.Service, interval time.Duration
 // source is polled in the STREAMING state, and a streaming adapter (CDC, Kafka, RabbitMQ) also
 // when its last run failed or found a gap: one transient error or quarantined record must not
 // end ingestion, and the next good read recovers the source.
+//
+// A source whose previous ingest job is still queued or running is skipped: overlapping reads
+// of one source would fetch the same records twice and race on its checkpoint.
 func pollStreaming(ctx context.Context, svc *service.Service, interval time.Duration) []string {
 	var polled []string
 	bucket := time.Now().Unix() / int64(interval.Seconds())
+	busy := ingestInFlight(ctx, svc)
 	for _, state := range []string{domain.SrcStreaming, domain.SrcFailed, domain.SrcGapDetected} {
 		q := storage.ListQuery{Where: map[string]any{"state": state, "approved": true}, Limit: 1000}
 		for {
@@ -79,6 +84,9 @@ func pollStreaming(ctx context.Context, svc *service.Service, interval time.Dura
 				if state != domain.SrcStreaming && !service.IsStreamingAdapter(src.Spec.Adapter) {
 					continue
 				}
+				if busy[src.ProjectID+"/"+src.ID] {
+					continue
+				}
 				polled = append(polled, src.ID)
 				actor := auth.With(ctx, &auth.Principal{Subject: orDefault(src.ApprovedBy, "svc:connector"), Kind: "service"})
 				key := fmt.Sprintf("stream-%s-%d", src.ID, bucket)
@@ -93,6 +101,34 @@ func pollStreaming(ctx context.Context, svc *service.Service, interval time.Dura
 		}
 	}
 	return polled
+}
+
+// ingestInFlight returns project/source keys with an ingest job queued or running.
+func ingestInFlight(ctx context.Context, svc *service.Service) map[string]bool {
+	busy := map[string]bool{}
+	for _, state := range []string{domain.JobQueued, domain.JobRunning} {
+		q := storage.ListQuery{Where: map[string]any{"kind": "ingest", "state": state}, Limit: 1000}
+		for {
+			var jobs []domain.Job
+			next, err := svc.Store.List(ctx, storage.KJob, storage.GlobalProject, q, &jobs)
+			if err != nil {
+				break
+			}
+			for _, j := range jobs {
+				var in struct {
+					SourceID string `json:"source_id"`
+				}
+				if json.Unmarshal(j.Input, &in) == nil && in.SourceID != "" {
+					busy[j.ProjectID+"/"+in.SourceID] = true
+				}
+			}
+			if next == "" {
+				break
+			}
+			q.After = next
+		}
+	}
+	return busy
 }
 
 func orDefault(s, d string) string {
