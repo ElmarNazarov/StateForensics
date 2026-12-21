@@ -464,7 +464,7 @@ fn timeline_shows_conflicts_order_and_coverage() {
     ]);
     inp.gaps = vec![GapMarker { source: "warehouse".into(), partition: "p0".into(), from: "9".into(), to: "12".into(), reason: "lag".into() }];
     inp.cutoff = Some("2026-12-20T01:00:00Z".into());
-    let st = |s: CompletenessStatus, w: Option<&str>| Completeness { status: s, watermark: w.map(Into::into), clock_uncertainty_ms: 0, note: None };
+    let st = |s: CompletenessStatus, w: Option<&str>| Completeness { status: s, watermark: w.map(Into::into), clock_uncertainty_ms: 0, note: None, ..Default::default() };
     inp.completeness = BTreeMap::from([("erp".to_string(), st(CompletenessStatus::Complete, None)), ("warehouse".to_string(), st(CompletenessStatus::Watermark, Some("2026-12-20T00:00:50Z")))]);
     let g = build(&inp);
     let t = timeline(&g);
@@ -490,6 +490,18 @@ fn timeline_shows_conflicts_order_and_coverage() {
     assert_eq!((wh.first_time.as_deref(), wh.last_time.as_deref()), (Some("2026-12-20T00:00:00Z"), Some("2026-12-20T00:00:00Z")));
     let lg = cov("logistics");
     assert_eq!((lg.status.as_str(), lg.absence_is_evidence), ("not_declared", false));
+
+    // Knowledge time (ADR-0004): a complete read whose boundary precedes the cutoff covers
+    // the state only up to that boundary; a failed read is never evidence of absence.
+    let mut erp_as_of = st(CompletenessStatus::Complete, None);
+    erp_as_of.as_of = Some("2026-12-20T00:30:00Z".into());
+    inp.completeness = BTreeMap::from([("erp".to_string(), erp_as_of), ("warehouse".to_string(), st(CompletenessStatus::InfraError, None))]);
+    let g = build(&inp);
+    let cov = |s: &str| g.coverage.iter().find(|c| c.source == s).unwrap_or_else(|| panic!("coverage for {s}: {:?}", g.coverage)).clone();
+    let erp = cov("erp");
+    assert_eq!((erp.covered_until.as_deref(), erp.absence_is_evidence), (Some("2026-12-20T00:30:00Z"), false));
+    let wh = cov("warehouse");
+    assert_eq!((wh.covered_until.as_deref(), wh.absence_is_evidence), (None, false));
 }
 
 /// SF-FR-24 / SF-T-23: the impact set follows graph linkage (shared failed upstream event or

@@ -145,7 +145,12 @@ pub fn coverage(g: &Graph, input: &GraphInput) -> Vec<SourceCoverage> {
             let c = input.completeness.get(&s);
             let status = c.map_or_else(|| "not_declared".to_string(), |c| serde_json::to_value(&c.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default());
             let (covered_until, reliable, what) = match c.map(|c| &c.status) {
-                Some(CompletenessStatus::Complete) => (cutoff.clone(), true, "declared complete at the snapshot boundary"),
+                Some(CompletenessStatus::Complete) => match c.and_then(|c| c.as_of.clone()) {
+                    // Knowledge time (ADR-0004): a complete read covers the state only up to its
+                    // boundary; before the cutoff, later changes may be unknown.
+                    Some(a) if parse_t(a.as_str()).zip(cut).is_some_and(|(a, cut)| a < cut) => (Some(a), false, "complete read whose boundary precedes the cutoff"),
+                    _ => (cutoff.clone(), true, "declared complete at the snapshot boundary"),
+                },
                 Some(CompletenessStatus::Watermark) => {
                     let w = c.and_then(|c| c.watermark.clone());
                     let covers = w.as_deref().and_then(parse_t).zip(cut).is_some_and(|(w, cut)| w >= cut);
@@ -156,6 +161,7 @@ pub fn coverage(g: &Graph, input: &GraphInput) -> Vec<SourceCoverage> {
                 Some(CompletenessStatus::Gap) => (None, false, "feed has a gap"),
                 Some(CompletenessStatus::Unavailable) => (None, false, "source unavailable"),
                 Some(CompletenessStatus::Unknown) => (None, false, "completeness unknown"),
+                Some(CompletenessStatus::InfraError) => (None, false, "latest read failed (infrastructure error): not a data gap"),
                 None => (None, false, "completeness not declared for this source"),
             };
             let mut note = what.to_string();
