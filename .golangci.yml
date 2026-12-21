@@ -1,0 +1,50 @@
+# golangci-lint v2 configuration. Run with `just go-lint` (pinned image, see justfile).
+version: "2"
+
+run:
+  timeout: 10m
+  tests: true
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - copyloopvar
+    - misspell
+    - nilerr
+    - unconvert
+  settings:
+    errcheck:
+      # The std-error-handling exclusion preset below already skips Close, Flush, fmt.Print*
+      # and os.Remove*; where a close can lose written data the code checks it explicitly.
+      exclude-functions:
+        # bufio.Writer errors are sticky: every caller checks the final Flush.
+        - (*bufio.Writer).Write
+        - (*bufio.Writer).WriteByte
+        - (*bufio.Writer).WriteString
+    misspell:
+      ignore-rules:
+        - whn # persisted webhook nonce id prefix
+    staticcheck:
+      checks:
+        - all
+        - -ST1000 # package comments
+        - -ST1003 # initialisms in names (existing public API)
+        - -ST1020 # comment form on exported functions
+        - -ST1021
+        - -ST1022
+        - -QF1001 # De Morgan rewrites: the allowlist expressions read better as written
+        - -ST1005 # error strings may start with a product name (Vault, OData)
+  exclusions:
+    generated: lax
+    presets:
+      - std-error-handling
+    rules:
+      # Test helpers close fixtures and write to httptest recorders without checking, and
+      # read and close response bodies inside shared request helpers.
+      - path: _test\.go
+        linters: [errcheck, bodyclose]
+
+formatters:
+  enable:
+    - gofmt

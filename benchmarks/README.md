@@ -128,6 +128,13 @@ The latency benchmark re-reconciles the whole ledger on every run, so latency gr
 ledger (about 7 s of the 8.5 s p95 is the reconciliation of 2 × 100k lines); the connector poll
 interval of a deployment adds to it and is not included.
 
+## Other measured artifacts
+
+* `coverage-<date>.json` (SF-NFR-19): test coverage per unit and for the critical engine set,
+  from `just coverage-record`. Floors in `scripts/coverage/floors.json` stop regressions in CI.
+* `clean-install-<date>.json` (SF-NFR-22): a clean install from a fresh clone following the
+  README, with each step's exit code, the defects it found and its limitations.
+
 ## Honest limitations
 
 * The public split was used during development; the first run on it found two real

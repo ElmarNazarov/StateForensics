@@ -8,7 +8,10 @@
 3. Write a failing test first (SD-05). It must cover the positive, negative,
    missing-information and denial cases that apply.
 4. Implement, then run `just test`. It runs the spec gates and the Rust, Go, Python and
-   web suites in pinned containers (ADR-0001).
+   web suites in pinned containers (ADR-0001). Run `just lint` too (gofmt, golangci-lint,
+   Ruff, mypy, rustfmt, clippy); `just verify` runs both. A new dependency must pass
+   `just license-check`, and coverage must stay above the floors checked by
+   `just coverage`.
 5. Keep `docs/specifications/traceability.yaml` truthful. `verified` needs passing tests or
    an artifact. `accepted` needs an independent reviewer. Mark measured and planned
    results explicitly.

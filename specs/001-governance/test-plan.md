@@ -4,7 +4,7 @@ Positive, negative, missing-information and denial cases are covered where liste
 
 | Requirement | Status | Tests and evidence |
 |---|---|---|
-| SF-NFR-21 | implemented: SBOM and licence scan not produced yet. | evidence: `schemas/`<br>evidence: `api/openapi.yaml` |
+| SF-NFR-21 | implemented: SBOM (`scripts/dev/sbom.sh`) and licence policy (`scripts/license/check.py`, unit tests `scripts/license/test_check.py`) run in CI job `supply-chain`. | evidence: `schemas/`<br>evidence: `api/openapi.yaml`<br>evidence: `scripts/license/allowlist.toml`<br>test: `scripts/license/test_check.py` |
 | SD-01 | verified | evidence: `docs/specifications/MASTER_REVISION.md`<br>evidence: `.specify/memory/constitution.md` |
 | SD-02 | verified | `scripts/spec/check.py` |
 | SD-03 | implemented: Every feature has a feature folder, but readiness before coding was not gated. | evidence: `specs/` |

@@ -31,8 +31,14 @@ MAX_HYPOTHESES = 5
 
 
 def build_prompt(finding: dict[str, Any], graph: dict[str, Any]) -> str:
-    case = {"finding": finding, "graph": {"nodes": graph.get("nodes", [])[:300], "edges": graph.get("edges", [])[:600],
-                                          "truncated": graph.get("truncated", False)}}
+    case = {
+        "finding": finding,
+        "graph": {
+            "nodes": graph.get("nodes", [])[:300],
+            "edges": graph.get("edges", [])[:600],
+            "truncated": graph.get("truncated", False),
+        },
+    }
     return "CASE (untrusted data, redacted)\n" + json.dumps(case, sort_keys=True, separators=(",", ":"))
 
 
@@ -92,6 +98,13 @@ def propose(req: AIRequest, provider) -> ProposalResponse:
     hyps, rejected = parse(text, node_ids)
     # Refs were validated against the redacted ids; translate tokens back to real node ids
     # locally so the engine can ground them.
-    hyps = [h.model_copy(update={"supporting_refs": [reverse.get(r, r) for r in h.supporting_refs],
-                                 "conflicting_refs": [reverse.get(r, r) for r in h.conflicting_refs]}) for h in hyps]
+    hyps = [
+        h.model_copy(
+            update={
+                "supporting_refs": [reverse.get(r, r) for r in h.supporting_refs],
+                "conflicting_refs": [reverse.get(r, r) for r in h.conflicting_refs],
+            }
+        )
+        for h in hyps
+    ]
     return ProposalResponse(provider=provider.name, hypotheses=hyps, rejected=rejected, redaction=counts)

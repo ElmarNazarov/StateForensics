@@ -23,9 +23,11 @@ def _require(name: str) -> str:
 
 
 def _post(url: str, headers: dict[str, str], body: dict, timeout: float) -> dict:
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", **headers})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - fixed https endpoint from config
+    # The URL is the operator-configured https endpoint (SF_AI_BASE_URL), never case data.
+    req = urllib.request.Request(  # noqa: S310
+        url, data=json.dumps(body).encode(), method="POST", headers={"Content-Type": "application/json", **headers}
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
         raw = resp.read(MAX_RESPONSE + 1)
     if len(raw) > MAX_RESPONSE:
         raise RuntimeError("provider response exceeds 1 MiB")
@@ -41,16 +43,26 @@ class OpenAICompatible:
     name: str = "openai"
 
     @classmethod
-    def from_env(cls) -> "OpenAICompatible":
-        return cls(base_url=os.environ.get("SF_AI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
-                   model=_require("SF_AI_MODEL"), api_key=os.environ.get("OPENAI_API_KEY", ""))
+    def from_env(cls) -> OpenAICompatible:
+        return cls(
+            base_url=os.environ.get("SF_AI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
+            model=_require("SF_AI_MODEL"),
+            api_key=os.environ.get("OPENAI_API_KEY", ""),
+        )
 
     def complete(self, system: str, user: str) -> str:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        out = _post(f"{self.base_url}/chat/completions", headers, {
-            "model": self.model, "temperature": 0, "response_format": {"type": "json_object"},
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        }, self.timeout)
+        out = _post(
+            f"{self.base_url}/chat/completions",
+            headers,
+            {
+                "model": self.model,
+                "temperature": 0,
+                "response_format": {"type": "json_object"},
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            },
+            self.timeout,
+        )
         return out["choices"][0]["message"]["content"]
 
 
@@ -63,13 +75,23 @@ class AnthropicMessages:
     name: str = "anthropic"
 
     @classmethod
-    def from_env(cls) -> "AnthropicMessages":
-        return cls(base_url=os.environ.get("SF_AI_BASE_URL", "https://api.anthropic.com/v1").rstrip("/"),
-                   model=_require("SF_AI_MODEL"), api_key=_require("ANTHROPIC_API_KEY"))
+    def from_env(cls) -> AnthropicMessages:
+        return cls(
+            base_url=os.environ.get("SF_AI_BASE_URL", "https://api.anthropic.com/v1").rstrip("/"),
+            model=_require("SF_AI_MODEL"),
+            api_key=_require("ANTHROPIC_API_KEY"),
+        )
 
     def complete(self, system: str, user: str) -> str:
-        out = _post(f"{self.base_url}/messages", {"x-api-key": self.api_key, "anthropic-version": "2023-06-01"}, {
-            "model": self.model, "max_tokens": 2048, "system": system,
-            "messages": [{"role": "user", "content": user}],
-        }, self.timeout)
+        out = _post(
+            f"{self.base_url}/messages",
+            {"x-api-key": self.api_key, "anthropic-version": "2023-06-01"},
+            {
+                "model": self.model,
+                "max_tokens": 2048,
+                "system": system,
+                "messages": [{"role": "user", "content": user}],
+            },
+            self.timeout,
+        )
         return "".join(b.get("text", "") for b in out.get("content", []) if b.get("type") == "text")

@@ -155,6 +155,53 @@ jobs:
         run: docker run --rm -v sf-target:/target -v "$PWD:/src" golang:1.27 sh -c 'mkdir -p /target/release && install -m 0755 /src/sf-engine /target/release/sf-engine'
       - run: ENGINE_VOL=sf-target sh tests/parity/run.sh "$PWD"
 
+  lint:
+    # Static checks; same commands as `just lint` (rustfmt and clippy run in the rust job).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: gofmt
+        run: |
+          out=$(docker run --rm -v "$PWD:/src" -w /src golang:1.27 gofmt -l cmd internal benchmarks examples)
+          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+      - name: golangci-lint
+        run: docker run --rm -v "$PWD:/src" -w /src -e GOFLAGS=-buildvcs=false golangci/golangci-lint:v2.16.0 golangci-lint run ./cmd/... ./internal/... ./benchmarks/... ./examples/...
+      - name: ruff and mypy
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src python:3.12-slim sh -c '
+            pip install -q ruff==0.17.8 mypy==2.5.0 "pydantic>=2.7,<3" pytest &&
+            ruff check ai sdk/python scripts/license scripts/coverage &&
+            ruff format --check ai sdk/python scripts/license scripts/coverage &&
+            (cd ai && mypy src) && (cd sdk/python && mypy src) &&
+            mypy scripts/license/check.py scripts/coverage/summarize.py &&
+            python -m unittest scripts/license/test_check.py'
+
+  supply-chain:
+    # SF-NFR-21: licence policy over Rust, Go, npm and Python dependencies (fails on a
+    # licence outside scripts/license/allowlist.toml) and CycloneDX/SPDX SBOMs.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: sh scripts/license/run.sh
+      - run: sh scripts/dev/sbom.sh
+      - uses: actions/upload-artifact@v5
+        with:
+          name: sbom-and-licences
+          path: |
+            build/sbom/
+            build/licenses/inventory.json
+          retention-days: 14
+
+  coverage:
+    # SF-NFR-19: Rust, Go (with the PostgreSQL contract tests), web lib and Python coverage;
+    # fails if a component drops below its floor in scripts/coverage/floors.json.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: sh scripts/coverage/run.sh
+      - uses: actions/upload-artifact@v5
+        with: { name: coverage, path: build/coverage/summary.json, retention-days: 14 }
+
   audit:
     # Known vulnerabilities in Rust, Go and npm dependencies. "Unmaintained" notices are
     # reported but do not fail the job; vulnerabilities do.
