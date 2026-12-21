@@ -158,13 +158,13 @@ test("bundle download uses the API base, sends the token and surfaces HTTP error
 });
 
 test("finding-level export is offered only where an export approval can exist", () => {
-  // Export approvals live on recovery plans, which only CONFIRMED_MISMATCH findings get.
-  assert.equal(findingExportable("CONFIRMED_MISMATCH"), true);
-  for (const c of Object.keys(CATEGORIES).filter((k) => k !== "CONFIRMED_MISMATCH")) {
-    assert.equal(findingExportable(c), false, c);
+  // A finding-scoped export approval exists for every category that describes a case;
+  // MATCHED and INFRA_ERROR are not cases and get none.
+  for (const c of Object.keys(CATEGORIES)) {
+    assert.equal(findingExportable(c), c !== "MATCHED" && c !== "INFRA_ERROR", c);
   }
   assert.equal(findingExportable("SOMETHING_NEW"), false);
-  assert.ok(en.exportUnavailable.includes("CONFIRMED_MISMATCH"));
+  assert.ok(en.exportUnavailable.includes("MATCHED") && en.exportUnavailable.includes("INFRA_ERROR"));
 });
 
 // §17.2 / SF-FR-39: the console exchanges a personal token once for an HttpOnly session
