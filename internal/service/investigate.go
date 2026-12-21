@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -41,7 +42,13 @@ func reconcileRequest(rules any, cutoff string, views []json.RawMessage, complet
 	return req
 }
 
-// loadCase rebuilds the focused case from the ledger with the same rules/cutoff as the run.
+// loadCase rebuilds the focused case of a finding. Without an explicit cutoff it is the
+// case as the finding's reconciliation saw it: the same rule set, the ledger up to the
+// run's high-water sequence (digest-checked), the run's crosswalk revision, completeness
+// and snapshot-absent keys (SF-FR-23, SF-NFR-05). Later ingests, crosswalk reviews or
+// source state never change an old case silently; when those frozen inputs can no longer
+// be reproduced (retention purged events, expired artifact) the case is INCONCLUSIVE.
+// With an explicit cutoff (verify-current-state) it uses the current inputs.
 func (s *Service) loadCase(ctx context.Context, project, findingID string, cutoff string) (*caseContext, error) {
 	var f domain.FindingRecord
 	if err := s.Store.Get(ctx, storage.KFinding, project, findingID, &f); err != nil {
@@ -59,24 +66,13 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 	if err != nil {
 		return nil, err
 	}
-	if cutoff == "" {
-		cutoff = rec.Cutoff
-	}
-	completeness, _, err := s.completenessFor(ctx, project, rec.Sources, cutoff)
-	if err != nil {
-		return nil, err
-	}
 	dir, err := s.tempDir()
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
 	evPath := filepath.Join(dir, "events.jsonl")
-	_, absent, err := s.writeEvents(ctx, project, rec.Sources, evPath)
-	if err != nil {
-		return nil, err
-	}
-	xw, err := s.latestCrosswalk(ctx, project)
+	in, err := s.caseInputs(ctx, project, rec, cutoff, evPath)
 	if err != nil {
 		return nil, err
 	}
@@ -85,8 +81,8 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 		matching = doc.Matching
 	}
 	var out struct {
-		Views     []json.RawMessage `json:"views"`
-		Events    []json.RawMessage `json:"events"`
+		Views      []json.RawMessage          `json:"views"`
+		Events     []json.RawMessage          `json:"events"`
 		Parents    map[string]string          `json:"parents"`
 		CaseInputs map[string]json.RawMessage `json:"case_inputs"`
 		Reconcile  struct {
@@ -95,8 +91,8 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 			} `json:"summary"`
 		} `json:"reconcile"`
 	}
-	err = s.Engine.Call(ctx, "pipeline", map[string]any{"rules": doc.engineRules(), "matching": matching, "events_path": evPath, "crosswalk": crosswalkForEngine(xw),
-		"cutoff": cutoff, "completeness": completeness, "include_matched": false, "include_views": true, "include_events": true, "focus": []string{f.LogicalID}, "snapshot_absent": absent}, &out)
+	err = s.Engine.Call(ctx, "pipeline", map[string]any{"rules": doc.engineRules(), "matching": matching, "events_path": evPath, "crosswalk": crosswalkForEngine(in.crosswalk),
+		"cutoff": in.cutoff, "completeness": in.completeness, "include_matched": false, "include_views": true, "include_events": true, "focus": []string{f.LogicalID}, "snapshot_absent": in.absent}, &out)
 	if err != nil {
 		return nil, err
 	}
@@ -106,14 +102,83 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 	for _, g := range gaps {
 		gm = append(gm, map[string]string{"source": g.Source, "partition": g.Partition, "from": g.From, "to": g.To, "reason": g.Reason})
 	}
-	var sib []domain.FindingRecord
-	_ = listAll(ctx, s.Store, storage.KFinding, project, map[string]any{"reconciliation_id": rec.ID, "superseded": false}, &sib)
+	// Siblings: what the same reconciliation reported (its immutable occurrences).
+	var occ []domain.FindingOccurrence
+	_ = listAll(ctx, s.Store, storage.KFindingOccurrence, project, map[string]any{"reconciliation_id": rec.ID}, &occ)
 	sibs := []json.RawMessage{}
-	for _, x := range sib {
+	for _, x := range occ {
 		sibs = append(sibs, x.Finding)
 	}
 	return &caseContext{Finding: f, Rec: rec, Doc: doc, Events: out.Events, Views: out.Views, Parents: out.Parents, Gaps: gm, Incomplete: out.Reconcile.Summary.Incomplete,
-		Completeness: completeness, Siblings: sibs, CaseInputs: out.CaseInputs}, nil
+		Completeness: in.completeness, Siblings: sibs, CaseInputs: out.CaseInputs}, nil
+}
+
+// pipelineInputs are the inputs of a case besides the rules: cutoff, completeness,
+// crosswalk revision and snapshot-absent keys (the events are written to a file).
+type pipelineInputs struct {
+	cutoff       string
+	completeness map[string]any
+	crosswalk    domain.CrosswalkRevision
+	absent       []snapshotAbsentKey
+}
+
+// caseInputs writes the case's events to evPath and returns the other pipeline inputs:
+// frozen ones of the reconciliation without an explicit cutoff, current ones with it.
+func (s *Service) caseInputs(ctx context.Context, project string, rec domain.Reconciliation, cutoff, evPath string) (pipelineInputs, error) {
+	if cutoff != "" {
+		completeness, _, err := s.completenessFor(ctx, project, rec.Sources, cutoff)
+		if err != nil {
+			return pipelineInputs{}, err
+		}
+		_, absent, err := s.writeEvents(ctx, project, rec.Sources, evPath)
+		if err != nil {
+			return pipelineInputs{}, err
+		}
+		xw, err := s.latestCrosswalk(ctx, project)
+		if err != nil {
+			return pipelineInputs{}, err
+		}
+		return pipelineInputs{cutoff: cutoff, completeness: completeness, crosswalk: xw, absent: absent}, nil
+	}
+	in := pipelineInputs{cutoff: rec.Cutoff, completeness: rec.Completeness}
+	unavailable := func(why string) error {
+		return errf(CodeInconclusive, 409, "the inputs of reconciliation %s can no longer be reproduced (%s); run a new reconciliation to examine the current state", rec.ID, why)
+	}
+	if rec.EventsDigest == "" {
+		// A reconciliation recorded before inputs were pinned: its ledger bound is unknown,
+		// so the case cannot be shown as that run saw it.
+		return in, unavailable("the run predates pinned inputs")
+	}
+	if rec.LedgerSeq > 0 || rec.EventCount > 0 {
+		got, err := s.streamEvents(ctx, project, rec.Sources, evPath, rec.LedgerSeq)
+		if err != nil {
+			return in, err
+		}
+		if got.Digest != rec.EventsDigest {
+			return in, unavailable(fmt.Sprintf("the ledger up to sequence %d changed since the run (%d events now)", rec.LedgerSeq, got.N))
+		}
+	} else if err := os.WriteFile(evPath, nil, 0o600); err != nil {
+		return in, err
+	}
+	xw, err := s.crosswalkRevision(ctx, project, rec.CrosswalkRevision)
+	if err != nil {
+		return in, unavailable(fmt.Sprintf("crosswalk revision %d: %v", rec.CrosswalkRevision, err))
+	}
+	in.crosswalk = xw
+	in.absent = []snapshotAbsentKey{}
+	if rec.SnapshotAbsentArtifact != "" {
+		b, err := s.CAS.Get(ctx, "sanitized", rec.SnapshotAbsentArtifact)
+		if err != nil {
+			return in, unavailable("snapshot membership artifact: " + err.Error())
+		}
+		if err := json.Unmarshal(b, &in.absent); err != nil {
+			return in, unavailable("snapshot membership artifact: " + err.Error())
+		}
+	}
+	if in.completeness == nil {
+		in.completeness = map[string]any{}
+	}
+	return in, nil
 }
 
 type InvestigateRequest struct {

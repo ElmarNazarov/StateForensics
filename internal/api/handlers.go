@@ -338,6 +338,7 @@ func findingFilter(r *http.Request) service.FindingFilter {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	return service.FindingFilter{ReconciliationID: q.Get("reconciliation_id"), Category: q.Get("category"), RuleID: q.Get("rule_id"),
+		Status: q.Get("status"), Source: q.Get("source"), Cutoff: q.Get("cutoff"),
 		IncludeSuperseded: q.Get("include_superseded") == "true", After: q.Get("cursor"), Limit: limit}
 }
 func (s *Server) recFindings(w http.ResponseWriter, r *http.Request) {

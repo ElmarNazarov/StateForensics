@@ -233,7 +233,7 @@ mod tests {
     use crate::normalize::FieldType;
 
     pub fn schema() -> RecordSchema {
-        let f = |ty| FieldSpec { ty, unit: None, scale: None, source: None, null_tokens: vec![] };
+        let f = |ty| FieldSpec { ty, unit: None, scale: None, source: None, null_tokens: vec![], items: None };
         RecordSchema {
             entity_type: "reservation".into(),
             key: vec!["order_id".into(), "sku".into()],
@@ -302,7 +302,7 @@ mod tests {
     fn numeric_key_keeps_source_text() {
         let mut sc = schema();
         sc.key = vec!["order_id".into()];
-        sc.fields.insert("order_id".into(), FieldSpec { ty: FieldType::Integer, unit: Some("pcs".into()), scale: None, source: None, null_tokens: vec![] });
+        sc.fields.insert("order_id".into(), FieldSpec { ty: FieldType::Integer, unit: Some("pcs".into()), scale: None, source: None, null_tokens: vec![], items: None });
         let key_of = |v: &str| {
             let mut r = raw();
             r.fields.insert("order_id".into(), Some(v.into()));
