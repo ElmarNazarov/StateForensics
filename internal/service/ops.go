@@ -508,6 +508,33 @@ func (s *Service) IssueToken(ctx context.Context, subj string, scopes, projects 
 	return tok, t, err
 }
 
+// RevokeToken revokes an API token by id. A global admin may revoke any token; anyone else
+// only tokens issued to their own subject. A token the caller may not see is NOT_FOUND, so
+// token ids of other subjects cannot be probed. Revocation is idempotent and takes effect on
+// the next request on every surface (REST, CLI, SDKs and MCP authenticate per request).
+func (s *Service) RevokeToken(ctx context.Context, id string) (domain.APIToken, error) {
+	p := auth.From(ctx)
+	if p == nil {
+		return domain.APIToken{}, auth.ErrUnauthenticated
+	}
+	var t domain.APIToken
+	if err := s.Store.Get(ctx, storage.KToken, storage.GlobalProject, id, &t); err != nil {
+		return domain.APIToken{}, err
+	}
+	if !p.Admin && t.Subject != p.Subject {
+		return domain.APIToken{}, NotFound()
+	}
+	if !t.Revoked {
+		if err := auth.RevokeToken(ctx, s.Store, id); err != nil {
+			return domain.APIToken{}, err
+		}
+		s.audit(ctx, storage.GlobalProject, "token.revoke", id, map[string]any{"subject": t.Subject})
+		t.Revoked = true
+	}
+	t.Hash = ""
+	return t, nil
+}
+
 // ---------------------------------------------------------------- plugins
 
 var spdxRe = regexp.MustCompile(`^[A-Za-z0-9.+-]+( (AND|OR|WITH) [A-Za-z0-9.+-]+)*$`)

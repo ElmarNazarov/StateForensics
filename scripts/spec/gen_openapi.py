@@ -19,6 +19,7 @@ ROUTES = [
     ("get", "/v1/capabilities", "meta", "Adapters, lab profiles, AI providers and limits of this deployment", None, 200, "Object", ""),
     ("get", "/v1/whoami", "meta", "The authenticated principal", None, 200, "Principal", ""),
     ("post", "/v1/tokens", "auth", "Issue an API token (shown once; scopes cannot exceed the caller's)", "TokenRequest", 201, "TokenIssued", ""),
+    ("post", "/v1/tokens/{token}/revoke", "auth", "Revoke a token by id (global admin: any token; others: only their own; refused on every surface from the next request)", None, 200, "TokenRevoked", ""),
     ("get", "/v1/jobs/{job}", "jobs", "Job state, attempts, result and error code", None, 200, "Job", ""),
     ("post", "/v1/jobs/{job}/cancel", "jobs", "Cancel a queued or running job (idempotent)", None, 200, "Job", ""),
     ("get", "/v1/jobs/{job}/events", "jobs", "Ordered job events as Server-Sent Events; resumes after Last-Event-ID", None, 200, None, "S"),
@@ -42,7 +43,7 @@ ROUTES = [
     ("get", "/v1/projects/{project}/members", "projects", "List members and roles", None, 200, "Page", ""),
     ("post", "/v1/projects/{project}/members", "projects", "Add a member with a role", "Member", 201, "Member", ""),
     ("delete", "/v1/projects/{project}/members/{subject}", "projects", "Remove a member", None, 200, "Object", ""),
-    ("get", "/v1/projects/{project}/audit", "projects", "Hash-chained audit trail (paged by ?after=seq)", None, 200, "Page", ""),
+    ("get", "/v1/projects/{project}/audit", "projects", "Hash-chained audit trail in sequence order (at most 500 per page; ?after=seq is still accepted)", None, 200, "Page", ""),
     ("get", "/v1/projects/{project}/jobs", "jobs", "Jobs of the project", None, 200, "Page", ""),
     ("post", "/v1/projects/{project}/sources", "sources", "Register a source from SourceSpec v1 (read-only scopes only)", "SourceSpec", 201, "Source", ""),
     ("get", "/v1/projects/{project}/sources", "sources", "List sources", None, 200, "Page", ""),
@@ -118,7 +119,9 @@ SCHEMAS = {
         "code": {"type": "string", "enum": ["INVALID_INPUT", "POLICY_DENIED", "APPROVAL_REQUIRED", "CONFLICT", "RESOURCE_LIMIT", "UNSUPPORTED",
                                               "INCONCLUSIVE", "INTERNAL_ERROR", "NOT_FOUND", "UNAUTHENTICATED"]},
         "detail": {"type": "string"}, "request_id": {"type": "string"}, "fields": {"type": "object", "additionalProperties": {"type": "string"}}}},
-    "Page": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": OBJ}, "next": {"type": "string"}}},
+    "Page": {"type": "object", "required": ["items"], "description": "One page of a list resource, ordered by the resource's stable id. Pass next back unchanged as ?cursor= for the following page; it is absent on the last page.",
+             "properties": {"items": {"type": "array", "items": OBJ}, "next": {"type": "string", "description": "Opaque cursor bound to this list and its filters; absent on the last page"}}},
+    "TokenRevoked": {"type": "object", "properties": {"id": {"type": "string"}, "subject": {"type": "string"}, "revoked": {"type": "boolean"}}},
     "Principal": {"type": "object", "properties": {"subject": {"type": "string"}, "kind": {"type": "string"}, "admin": {"type": "boolean"}, "scopes": {"type": "array", "items": {"type": "string"}}}},
     "TokenRequest": {"type": "object", "properties": {"subject": {"type": "string"}, "scopes": {"type": "array", "items": {"type": "string",
         "enum": ["read", "write", "ingest", "reconcile", "lab", "export", "admin"]}}, "projects": {"type": "array", "items": {"type": "string"}},
@@ -179,6 +182,15 @@ SCHEMAS = {
 }
 
 
+# Cursor pagination of every list resource (internal/api/pagination.go).
+PAGE_PARAMS = [
+    {"name": "limit", "in": "query", "required": False, "schema": {"type": "integer", "minimum": 1, "default": 1000},
+     "description": "Page size; values above 1000 are capped"},
+    {"name": "cursor", "in": "query", "required": False, "schema": {"type": "string", "maxLength": 2048},
+     "description": "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"},
+]
+
+
 def ref(name: str) -> dict:
     return {"$ref": f"#/components/schemas/{name}"}
 
@@ -195,6 +207,11 @@ def build() -> dict:
         if "J" in flags:
             params.append({"name": "Idempotency-Key", "in": "header", "required": False, "schema": {"type": "string", "maxLength": 200},
                            "description": "Same key + same input returns the same job; same key + different input is 409 CONFLICT"})
+        if method == "get" and resp == "Page":
+            params += PAGE_PARAMS
+            if path.endswith("/audit"):
+                params.append({"name": "after", "in": "query", "required": False, "schema": {"type": "integer", "minimum": 0},
+                               "description": "Legacy: return events after this sequence number (ignored when cursor is given)"})
         if "S" in flags:
             params.append({"name": "Last-Event-ID", "in": "header", "required": False, "schema": {"type": "string"}})
         if "W" in flags:

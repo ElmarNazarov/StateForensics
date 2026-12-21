@@ -219,6 +219,7 @@ func (s *Server) routes(r chi.Router) {
 	r.Get("/capabilities", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Svc.Capabilities(r.Context())) })
 	r.Get("/whoami", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, auth.From(r.Context())) })
 	r.Post("/tokens", s.issueToken)
+	r.Post("/tokens/{token}/revoke", s.revokeToken)
 	r.Get("/jobs/{job}", s.getJob)
 	r.Post("/jobs/{job}/cancel", s.cancelJob)
 	r.Get("/jobs/{job}/events", s.jobEvents)
