@@ -20,7 +20,7 @@ part; `012-operations-release`), **SF-NFR-13** (TLS listener, secret resolution;
 `008-recovery-lab`), **SF-FR-02** (secret references of the source registry;
 `003-sources-ingest`), **SF-T-33** (cross-project lab attacks; `012-operations-release`).
 
-## Behaviour (auth-security work package)
+## Behaviour (access and security)
 
 1. **Tokens.** `POST /v1/tokens` issues; `GET /v1/tokens` lists the caller's tokens and
    sessions (global admins: `?subject=` or `*`), never hashes; `POST /v1/tokens/{id}/revoke`

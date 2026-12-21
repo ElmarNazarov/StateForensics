@@ -13,8 +13,8 @@
   and token/session lifetimes.
 - `cmd/cli` (`token list|revoke`, `project policy`, `project break-glass`), `sdk/python`,
   `sdk/typescript` (`tokens`, `revoke_token`/`revokeToken`, `issue_token`/`issueToken`).
-- `apps/web` — sign-in exchanges the token for a session cookie (minimal change; the UI is
-  rebuilt by a later work package).
+- `apps/web` — sign-in exchanges the token for a session cookie (minimal change; a fuller UI
+  rebuild is separate).
 - `crates/artifact/src/bundle.rs` — export policy.
 
 ## Contracts
@@ -26,4 +26,4 @@
 ## Decisions
 
 - Toolchains and container builds: `docs/adr/0001-toolchain-and-build-environment.md`.
-- This work package: `decisions.md`.
+- Access and security: `decisions.md`.
