@@ -689,8 +689,7 @@ func TestWebhookSignatureReplayAndStale(t *testing.T) {
 // that returned a delta link is followed by its delta link instead: TestODataFollowsDeltaLink.)
 func TestHTTPReReadsFinishedCollection(t *testing.T) {
 	amount := "10.00"
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"value":[{"Ref_Key":"1","Amount":"%s"},{"Ref_Key":"2","Amount":"20.00"}]}`, amount)
 	}))
 	defer srv.Close()
