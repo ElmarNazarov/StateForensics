@@ -101,9 +101,7 @@ func TestAPISubmittedJobKeepsTrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApproveSource(actx, pid, src.ID); err != nil {
-		t.Fatal(err)
-	}
+	approveAsSecondMember(t, svc, actx, pid, src.ID)
 	const tid = "0af7651916cd43dd8448eb211c80319c"
 	hdr := map[string]string{"traceparent": "00-" + tid + "-b7ad6b7169203331-01", "X-Request-ID": "req_trace_1"}
 	code, job, _ := alice.do("POST", "/v1/projects/"+pid+"/sources/"+src.ID+"/snapshot", map[string]any{"max_pages": 1}, hdr)
@@ -296,9 +294,7 @@ func TestSpansCarryNoSecretsOrBusinessValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApproveSource(actx, pid, src.ID); err != nil {
-		t.Fatal(err)
-	}
+	approveAsSecondMember(t, svc, actx, pid, src.ID)
 	hdr := map[string]string{"X-Request-ID": "alice@example.com"}
 	if code, job, h := alice.do("POST", "/v1/projects/"+pid+"/sources/"+src.ID+"/snapshot", map[string]any{"max_pages": 1}, hdr); code != 202 {
 		t.Fatalf("snapshot: %d %v", code, job)
@@ -345,5 +341,18 @@ func TestSpansCarryNoSecretsOrBusinessValues(t *testing.T) {
 	joined := strings.Join(kinds, ",")
 	if !strings.Contains(joined, "job ingest") || !strings.Contains(joined, "POST /v1/projects/{project}/sources/{source}/snapshot") {
 		t.Fatalf("missing request or job span: %s", joined)
+	}
+}
+
+// approveAsSecondMember approves a source as a second project admin: source approval is
+// four-eyes, so the registrant cannot approve their own source.
+func approveAsSecondMember(t *testing.T, svc *service.Service, author context.Context, project, id string) {
+	t.Helper()
+	if err := svc.AddMember(author, project, "src-approver", domain.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	approver := auth.With(context.Background(), &auth.Principal{Subject: "src-approver", Kind: "user"})
+	if _, err := svc.ApproveSource(approver, project, id); err != nil {
+		t.Fatal(err)
 	}
 }
