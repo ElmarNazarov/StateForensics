@@ -89,6 +89,12 @@ test: spec-check spec-contract-check rust-test go-test py-test web-test
 deploy-check:
     sh scripts/dev/deploy-check.sh
 
+# Known vulnerabilities in Rust, Go and npm dependencies (same checks as the CI audit job).
+audit:
+    {{rust_run}} sh -c "cargo install cargo-audit --version 0.23.0 --locked -q && cargo audit"
+    {{go_run}} sh -c "go install golang.org/x/vuln/cmd/govulncheck@v1.11.0 && govulncheck ./cmd/... ./internal/..."
+    {{node_run}} sh -c "cd apps/web && npm audit --omit=dev --audit-level=high && cd ../../sdk/typescript && npm audit --omit=dev --audit-level=high"
+
 demo:
     docker compose -f deploy/compose/docker-compose.yml up --build -d
 
