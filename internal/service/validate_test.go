@@ -37,7 +37,7 @@ func TestValidateBeforeApprovalReadsNoData(t *testing.T) {
 	if len(d.Fields) != 0 || d.Sample != 0 {
 		t.Fatalf("pre-approval validation read data: %+v", d)
 	}
-	m(svc.ApproveSource(alice, prj.ID, src.ID))
+	approveSrc(t, svc, alice, prj.ID, src.ID)
 	d = m(svc.ValidateSource(alice, prj.ID, src.ID))
 	if len(d.Fields) == 0 || d.Sample != 3 {
 		t.Fatalf("approved validation must discover fields: %+v", d)

@@ -47,6 +47,29 @@ go-test-pg:
     docker run --rm --network sf-test -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -e SF_TEST_PG_DSN=postgres://postgres:test@sf-test-pg:5432/sf?sslmode=disable -w /src {{go_image}} go test -run PG ./internal/...
     docker rm -f sf-test-pg >/dev/null
 
+# Read-only SQL snapshot connector tests (T-04) against throwaway PostgreSQL and MySQL
+# containers: READ ONLY transaction, consistent boundary, unchanged data and the least-privilege
+# check for both engines. SF_REQUIRE_LIVE_TESTS=1 makes a missing database a failure, not a
+# skip. Container and network names start with SF_SQL_TEST_PREFIX (default sf-sql-test).
+sql_prefix := env_var_or_default("SF_SQL_TEST_PREFIX", "sf-sql-test")
+
+go-test-sql-live:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    p="{{sql_prefix}}"
+    cleanup() { docker rm -f "$p-pg" "$p-mysql" >/dev/null 2>&1 || true; docker network rm "$p-net" >/dev/null 2>&1 || true; }
+    trap cleanup EXIT
+    cleanup
+    docker network create "$p-net" >/dev/null
+    docker run -d --name "$p-pg" --network "$p-net" -e POSTGRES_PASSWORD=test-admin -e POSTGRES_DB=erp postgres:17-alpine >/dev/null
+    docker run -d --name "$p-mysql" --network "$p-net" -e MYSQL_ROOT_PASSWORD=test-admin -e MYSQL_DATABASE=erp mysql:8.4 >/dev/null
+    for i in $(seq 1 60); do docker exec "$p-pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 2; done
+    for i in $(seq 1 120); do docker exec "$p-mysql" mysqladmin ping -h 127.0.0.1 -uroot -ptest-admin --silent >/dev/null 2>&1 && break; sleep 2; done
+    docker run --rm --network "$p-net" -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -e GOFLAGS -e SF_REQUIRE_LIVE_TESTS=1 \
+      -e "SF_TEST_SQL_PG_DSN=postgres://postgres:test-admin@$p-pg:5432/erp?sslmode=disable" \
+      -e "SF_TEST_SQL_MYSQL_DSN=root:test-admin@tcp($p-mysql:3306)/erp" \
+      -w /src {{go_image}} go test -count=1 -v -run SQLLive ./internal/sources/
+
 go-vet:
     {{go_run}} go vet {{go_pkgs}}
 

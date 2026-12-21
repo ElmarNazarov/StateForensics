@@ -264,6 +264,18 @@ type Capabilities struct {
 	LiveExecution bool                `json:"live_execution"`
 	ErrorCodes    []string            `json:"error_codes"`
 	BundleVersion string              `json:"bundle_version"`
+	// Limits are the deployment's resource limits; a project may lower its event budget.
+	Limits CapabilityLimits `json:"limits"`
+}
+
+// CapabilityLimits are the deployment resource limits discoverable by clients.
+type CapabilityLimits struct {
+	// ReconcileEventBudget is the default event budget of a reconciliation.
+	ReconcileEventBudget int `json:"reconcile_event_budget"`
+	// ReconcileEventBudgetMax is the highest budget a project may set (SF_MAX_EVENTS).
+	ReconcileEventBudgetMax int `json:"reconcile_event_budget_max"`
+	// ProjectOverride names the endpoint that sets a project's budget.
+	ProjectOverride string `json:"project_override"`
 }
 
 var Version = "0.9.0"
@@ -279,7 +291,8 @@ func (s *Service) Capabilities(ctx context.Context) Capabilities {
 		Verdicts:      []string{domain.VerdictModelOnly, domain.VerdictLabVerified, domain.VerdictFailed, domain.VerdictUnknown, domain.VerdictPolicyDenied, domain.VerdictNeedsReview},
 		Categories:    []string{"MATCHED", "PENDING_WINDOW", "CONFIRMED_MISMATCH", "POSSIBLE_MISMATCH", "AMBIGUOUS_IDENTITY", "SOURCE_GAP", "EXPECTED_DIFFERENCE", "UNKNOWN_RULE", "INFRA_ERROR"},
 		ErrorCodes:    []string{CodeInvalidInput, CodePolicyDenied, CodeApprovalRequired, CodeConflict, CodeResourceLimit, CodeUnsupported, CodeInconclusive, CodeInternal},
-		BundleVersion: BundleVersion}
+		BundleVersion: BundleVersion,
+		Limits:        CapabilityLimits{ReconcileEventBudget: s.Cfg.MaxEvents, ReconcileEventBudgetMax: s.Cfg.MaxEvents, ProjectOverride: "PUT /v1/projects/{project}/limits"}}
 }
 
 type DoctorCheck struct {

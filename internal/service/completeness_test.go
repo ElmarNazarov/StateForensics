@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"os"
+	"time"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -146,5 +147,43 @@ func TestFindingExportOfNonConfirmedFindingIsUnsupported(t *testing.T) {
 	_, err := w.svc.ExportBundle(w.alice, w.project, service.ExportRequest{FindingID: fs[0].ID})
 	if code(err) != service.CodeUnsupported || !strings.Contains(err.Error(), "CONFIRMED_MISMATCH") {
 		t.Fatalf("export of a SOURCE_GAP finding: %v", err)
+	}
+}
+
+// A complete snapshot shows its source as of the time it was taken. At a cutoff after that
+// time the source is comparable only up to min(cutoff, snapshot time) (SF-FR-04): a change
+// observed elsewhere after the snapshot cannot be compared with it, so a difference it shows
+// stays pending instead of becoming a confirmed mismatch; at a
+// cutoff before the snapshot the source covers the cutoff.
+func TestSnapshotComparableUpToMinCutoffAndSnapshotTime(t *testing.T) {
+	w := setup(t, s1ERP, "")
+	w.ingest(t, w.erp) // ERP snapshot taken at 11:00 (the service clock)
+	put(t, w.dir, "wms_reservations.jsonl", `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"10","ts":"2026-12-19T10:00:05Z"}
+{"event_id":"W-2","external_order_id":"10483","line_no":"1","reserved_qty":"3","ts":"2026-12-19T11:30:00Z"}
+`)
+	w.svc.Now = func() time.Time { return time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC) }
+	w.ingest(t, w.wms) // warehouse snapshot taken at 12:00
+
+	completeness := func() map[string]any {
+		t.Helper()
+		rec := m(w.svc.GetReconciliation(w.alice, w.project, w.lastRec))
+		c, _ := rec.Completeness["erp"].(map[string]any)
+		return c
+	}
+
+	got := w.reconcile(t, "2026-12-19T12:30:00Z")
+	if c := completeness(); c["status"] != "watermark" || c["watermark"] != "2026-12-19T11:00:00Z" {
+		t.Fatalf("ERP snapshot at 11:00 must bound a 12:30 cutoff at 11:00: %v", c)
+	}
+	if got["order_line:10483|1"] != "PENDING_WINDOW" {
+		t.Fatalf("the short 11:30 reservation is after the ERP snapshot (comparable up to 11:00): want PENDING_WINDOW, got %v %v", got, w.lastCounts)
+	}
+	if _, ok := got["order_line:10482|1"]; ok {
+		t.Fatalf("10482 changed before 11:00 in both sources and must match: %v", got)
+	}
+
+	w.reconcile(t, "2026-12-19T10:30:00Z")
+	if c := completeness(); c["status"] != "complete" {
+		t.Fatalf("a snapshot taken after the cutoff covers it: %v", c)
 	}
 }

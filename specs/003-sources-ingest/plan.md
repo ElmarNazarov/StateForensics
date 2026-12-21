@@ -11,6 +11,9 @@
 - `internal/api/api_test.go`
 - `internal/sources/sources_test.go`
 - `internal/storage/store_test.go`
+- `internal/sources/file.go`, `internal/sources/sql.go`, `internal/sources/connector.go` (routing, encodings, limits, privileges)
+- `internal/service/source_lifecycle.go`, `internal/service/source_schema.go`, `internal/service/snapshot_dedup.go`, `internal/service/quarantine.go`, `internal/service/source_profile.go`, `internal/service/limits.go`
+- `internal/sources/sql_live_test.go` (run with `just go-test-sql-live`)
 
 ## Contracts
 
@@ -19,3 +22,4 @@
 ## Decisions
 
 - Toolchains and container builds: `docs/adr/0001-toolchain-and-build-environment.md`.
+- Source lifecycle, schema history, SQL dedup, raw quarantine, four-eyes, event budget, encodings: `decisions.md` (D-01 to D-09); review checklist in `checklists.md`.
