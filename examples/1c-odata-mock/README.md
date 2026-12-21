@@ -19,6 +19,12 @@ approves the read scope. `<PROJECT>` is the project id upper-cased with every ot
 (project `prj_01abc` → `SF_SECRET_PRJ_01ABC__ONEC_TOKEN`); a project can name only its own
 env secrets.
 
+The mock pages like a real OData service: the page size comes from
+`Prefer: odata.maxpagesize` (2 rows by default), `__next` carries a `$skiptoken`, and `$top`
+limits the total number of rows. The connector never sends `$top`. Most 1C publications
+use HTTP Basic: start the mock with `MOCK_BASIC=user:password` and declare
+`auth: {type: basic}` with a secret holding `user:password`.
+
 ```sh
 sh examples/1c-odata-mock/run.sh
 ```
