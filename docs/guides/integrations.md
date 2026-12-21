@@ -48,7 +48,8 @@ the next request (another subject's token is `404`). The SDKs have `tokens()`,
 - `POST .../sources/{id}/validate` does only static checks until the source is approved
   ([sources](sources.md#validation-before-approval-is-static)).
 - `POST .../schedules` returns `APPROVAL_REQUIRED` for a rule set that is not approved and
-  `UNSUPPORTED` for `alert_webhook`.
+  `UNSUPPORTED` for `alert_webhook`; schedule results are pulled from
+  `GET .../alerts`, `GET .../alerts/stream` (SSE) or the `sf_schedule_alerts_total` metric.
 - Membership: a non-owner who changes an owner gets `POLICY_DENIED`; removing or demoting
   the last owner is `CONFLICT`. Owner changes are serialised per project.
 - `PUT /v1/projects/{p}/ai` returns `INVALID_INPUT` for a provider this deployment does

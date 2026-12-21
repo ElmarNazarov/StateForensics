@@ -29,6 +29,8 @@ Every environment variable the Go binaries read:
 | `SF_ENGINE_BIN` | all | `sf-engine` next to the binary, else on `PATH` | the Rust engine |
 | `SF_BUNDLE_SIGNING_KEY` | all | (generated in `$SF_DATA_DIR/keys`) | base64 32-byte Ed25519 seed shared by every pod; generate with `stateforensics keygen` |
 | `SF_BUNDLE_PUBLIC_KEY` | all | (derived) | optional; must match the seed, otherwise start-up of signing fails |
+| `SF_SCHEDULE_SIGNING_KEY` | all | (derived from `SF_BUNDLE_SIGNING_KEY`, else generated in `$SF_DATA_DIR/keys`) | base64 key (at least 32 bytes) for the HMAC that signs approved schedules; every API and worker pod must agree |
+| `SF_PLUGIN_DIR` | all | (off) | directory of installed plugin artifacts (`<name>/<version>/`); unset, plugins can be registered but never run. See [plugins](adapters.md#plugins) |
 | `SF_ALLOW_SELF_APPROVAL` | all | `false` | `true` lets authors approve their own rules, plans, schedules, sources and source revisions (personal deployments only; audited as `self_approved`); local CLI mode on a file store always allows it |
 | `SF_MAX_EVENTS` | all | `5000000` | reconciliation event budget: the default for every project and the most a project may set (see [Project limits](#project-limits)); a value that is not a positive integer stops start-up |
 | `SF_LAB_PROFILES` | all | (none) | `profile=url` pairs, for example `compose-demo@1=http://lab:8099,shipping-demo@1=http://lab-shipping:8099` |
@@ -104,6 +106,10 @@ schedule budgets. Labels hold only generated project and source ids or bounded e
 value outside its rule is recorded as `other` or `invalid`, so a business key, a raw path or
 a source name never becomes a label. Store-derived gauges are recomputed at most every 15 s
 and are reported by every replica; aggregate them with `max`, not `sum`.
+
+Sanitized schedule alerts are counted in `sf_schedule_alerts_total{project,severity}` with
+`sf_schedule_alert_last_timestamp_seconds` (example alerting rules:
+`deploy/prometheus/schedule-alerts.rules.yml`; see [rules](rules.md#schedules)).
 
 ### Traces and correlation ids
 

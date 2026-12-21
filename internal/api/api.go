@@ -48,7 +48,7 @@ type Server struct {
 
 func New(svc *service.Service) *Server {
 	s := &Server{Svc: svc, Log: slog.Default(), MaxBody: 32 << 20, reg: prometheus.NewRegistry()}
-	s.reg.MustRegister(collectors.NewGoCollector())
+	s.reg.MustRegister(collectors.NewGoCollector(), newAlertCollector(svc))
 	return s
 }
 
@@ -250,6 +250,9 @@ func (s *Server) routes(r chi.Router) {
 	r.Get("/plugins", s.listPlugins)
 	r.Post("/plugins", s.registerPlugin)
 	r.Post("/plugins/{plugin}/approve", s.approvePlugin)
+	r.Post("/plugins/{plugin}/conformance", s.pluginConformance)
+	r.Get("/plugins/{plugin}/conformance", s.listPluginConformance)
+	r.Post("/plugins/{plugin}/revoke", s.revokePlugin)
 	r.Get("/ops/connector-health", s.connectorHealth)
 	r.Get("/ops/worker-pools", s.workerPools)
 	r.Post("/ops/purge", s.purge)
@@ -348,5 +351,7 @@ func (s *Server) routes(r chi.Router) {
 		r.Get("/schedules", s.listSchedules)
 		r.Post("/schedules/{schedule}/approve", s.approveSchedule)
 		r.Post("/schedules/{schedule}/revoke", s.revokeSchedule)
+		r.Get("/alerts", s.listAlerts)
+		r.Get("/alerts/stream", s.alertStream)
 	})
 }

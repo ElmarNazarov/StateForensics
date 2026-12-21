@@ -52,6 +52,10 @@ const (
 	KToken          = "token"
 	KPlugin         = "plugin"
 	KWebhookNonce   = "webhook_nonce"
+	// KScheduleAlert holds sanitized schedule result alerts (ids alr_<seq>, gapless per project).
+	KScheduleAlert = "schedule_alert"
+	// KPluginConformance holds contract-suite runs (global project).
+	KPluginConformance = "plugin_conformance"
 	// KSnapshotMembers holds, per snapshot source, the entity keys of its latest complete snapshot.
 	KSnapshotMembers = "snapshot_members"
 	// KCompletenessState is the per-source completeness history (domain.CompletenessState).
