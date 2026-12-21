@@ -193,76 +193,90 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 		return domain.Bundle{}, err
 	}
 	// Export always needs a valid, non-rejected export-scope approval (docs/guides/bundles.md):
-	// for a plan, on that plan; for a finding, on a recovery plan of that finding. Approvals
-	// live on recovery plans and only a CONFIRMED_MISMATCH gets one, so any other finding
-	// cannot be exported: say so instead of asking for an approval nobody can create.
+	// for a plan, on that plan; for a finding, on a recovery plan of that finding or a
+	// finding-scoped export approval by a reviewer other than the exporter. Every finding
+	// category that describes a case can be exported; MATCHED (nothing to investigate) and
+	// INFRA_ERROR (the evaluation failed, so there is no evidence of the data) cannot.
 	if plan != nil {
 		if err := s.exportApproved(ctx, project, *plan); err != nil {
 			return domain.Bundle{}, err
 		}
 	} else {
-		if c.Finding.Category != "CONFIRMED_MISMATCH" {
-			return domain.Bundle{}, errf(CodeUnsupported, 400, "finding-level export needs an export approval on a recovery plan, and recovery plans exist only for CONFIRMED_MISMATCH findings; this finding is %s, so it cannot be exported (no finding-scoped export approval exists yet)", c.Finding.Category)
+		if !exportableCategory(c.Finding.Category) {
+			return domain.Bundle{}, errf(CodeUnsupported, 400, "a %s finding is not a case and cannot be exported; exportable categories: %s", c.Finding.Category, strings.Join(exportableCategories, ", "))
 		}
 		if err := s.findingExportApproved(ctx, project, findingID); err != nil {
-			return domain.Bundle{}, err
+			if ferr := s.findingScopedExportApproved(ctx, project, c.Finding, p.Subject); ferr != nil {
+				return domain.Bundle{}, ferr
+			}
 		}
 	}
-	inv, err := s.LatestInvestigation(ctx, project, findingID)
-	if err != nil {
-		if inv, err = s.Investigate(ctx, project, findingID, InvestigateRequest{}); err != nil {
-			return domain.Bundle{}, err
-		}
-	}
-	// Fields classified pii/secret are tokenized in the exported events and views; derived
-	// files that would still reveal them make the export fail closed.
+	experiments := s.experimentsFor(ctx, project, findingID)
+	// Fields classified pii/secret are tokenized one-way in the exported events and views;
+	// derived files that would still reveal them make the export fail closed.
 	restricted, err := s.restrictedFields(ctx, project, c)
 	if err != nil {
 		return domain.Bundle{}, err
+	}
+	ids, err := s.identifierFields(ctx, project, c)
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	// A pii/secret field that is also an identifier would leave as a reversible identifier
+	// token: refuse instead of weakening the one-way rule for restricted fields.
+	for src, set := range restricted {
+		for f := range set {
+			if ids[src][f] {
+				return domain.Bundle{}, Denied("field %s of source %s is classified pii/secret and is an identifier (entity key or id field); identifiers leave only as reversible tokens, so export is refused", f, src)
+			}
+		}
 	}
 	salt, err := s.projectSalt(ctx, project)
 	if err != nil {
 		return domain.Bundle{}, err
 	}
 	tok := &tokenizer{salt: salt, restricted: restricted, clear: map[string]bool{}}
-	events := tok.events(stripRaw(c.Events))
-	views := tok.views(c.Views)
-	replay := map[string]any{"rules": c.Doc.engineRules(), "cutoff": c.Rec.Cutoff, "completeness": c.Completeness, "parents": c.Parents, "gaps": c.Gaps,
-		"logical_id": c.Finding.LogicalID, "rule_id": c.Finding.RuleID, "signature": c.Finding.Signature}
-	for k, v := range c.CaseInputs {
+	idt, err := newIDTokenizer(salt, ids)
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	san, err := s.sanitizedCase(ctx, c, tok, idt, experiments)
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	replay := map[string]any{"rules": c.Doc.engineRules(), "cutoff": c.Rec.Cutoff, "completeness": c.Completeness, "parents": san.parents, "gaps": c.Gaps,
+		"logical_id": san.finding.LogicalID, "rule_id": san.finding.RuleID, "signature": san.finding.Signature}
+	for k, v := range san.caseInputs {
 		replay[k] = v
 	}
 	// Evidence-graph inputs besides events/gaps/parents, so replay rebuilds the same graph.
-	gin := c.graphInput()
 	for _, k := range []string{"identity", "crosswalk_revision", "input_truncated"} {
-		if v, ok := gin[k]; ok {
+		if v, ok := san.graphIn[k]; ok {
 			replay[k] = v
 		}
 	}
+	events, views := san.events, san.views
 	files := []map[string]string{
-		{"path": "finding.json", "content": string(c.Finding.Finding), "classification": "sanitized"},
+		{"path": "finding.json", "content": string(san.findingRaw), "classification": "sanitized"},
 		{"path": "events.jsonl", "content": jsonl(events), "classification": "sanitized"},
 		{"path": "views.jsonl", "content": jsonl(views), "classification": "sanitized"},
-		{"path": "graph.json", "content": string(inv.Graph), "classification": "sanitized"},
-		{"path": "timeline.json", "content": string(inv.Timeline), "classification": "sanitized"},
-		{"path": "hypotheses.json", "content": string(inv.Hypotheses), "classification": "sanitized"},
-		{"path": "impact.json", "content": string(inv.Impact), "classification": "sanitized"},
-		{"path": "divergence.json", "content": nullJSON(inv.Divergence), "classification": "sanitized"},
+		{"path": "graph.json", "content": string(san.graph), "classification": "sanitized"},
+		{"path": "timeline.json", "content": string(san.timeline), "classification": "sanitized"},
+		{"path": "hypotheses.json", "content": string(san.hypotheses), "classification": "sanitized"},
+		{"path": "impact.json", "content": string(san.impact), "classification": "sanitized"},
+		{"path": "divergence.json", "content": nullJSON(san.divergence), "classification": "sanitized"},
 		{"path": "replay.json", "content": mustJSON(replay), "classification": "sanitized"},
 		{"path": "coverage.json", "content": mustJSON(map[string]any{"completeness": c.Completeness, "summary": c.Rec.Summary, "reconciliation": c.Rec.ID, "rule_hash": c.Rec.RuleHash, "crosswalk_revision": c.Rec.CrosswalkRevision}), "classification": "sanitized"},
 	}
-	if len(inv.RejectedAI) > 0 && string(inv.RejectedAI) != "null" {
-		files = append(files, map[string]string{"path": "ai-rejected.json", "content": string(inv.RejectedAI), "classification": "sanitized"})
-	}
-	scope := map[string]any{"project": project, "finding": findingID, "logical_id": c.Finding.LogicalID, "sources": c.Rec.Sources}
+	scope := map[string]any{"project": project, "finding": findingID, "logical_id": san.finding.LogicalID, "category": c.Finding.Category, "sources": c.Rec.Sources}
 	if plan != nil {
 		trials, _ := s.ListTrials(ctx, project, plan.ID)
 		var vers []domain.VerificationResult
 		_ = listAll(ctx, s.Store, storage.KVerification, project, map[string]any{"plan_id": plan.ID}, &vers)
 		files = append(files,
-			map[string]string{"path": "plan.json", "content": mustJSON(plan), "classification": "sanitized"},
-			map[string]string{"path": "trials.json", "content": mustJSON(trials), "classification": "sanitized"},
-			map[string]string{"path": "verifications.json", "content": mustJSON(vers), "classification": "sanitized"},
+			map[string]string{"path": "plan.json", "content": idt.text(mustJSON(plan)), "classification": "sanitized"},
+			map[string]string{"path": "trials.json", "content": idt.text(mustJSON(trials)), "classification": "sanitized"},
+			map[string]string{"path": "verifications.json", "content": idt.text(mustJSON(vers)), "classification": "sanitized"},
 			map[string]string{"path": "LIMITATIONS.md", "content": "# Limitations\n\n" + liveWarning + "\n\nVerdict: " + plan.Verdict + "\n", "classification": "sanitized"})
 		scope["plan"] = plan.ID
 	}
@@ -273,13 +287,24 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	caseID := "case-" + hashJSON(scope)[7:23]
 	manifest := map[string]any{"bundle_version": BundleVersion, "case_id": caseID, "created_at": s.Now().Format(time.RFC3339), "scope": scope, "source_completeness": c.Completeness,
 		"versions": map[string]any{"engine": ver.Version, "rules_hash": c.Rec.RuleHash, "bundle_format": BundleVersion}, "files": []any{}, "inputs_digest": hashJSON(events),
-		"replay": map[string]any{"mode": "offline", "requires": "sf-engine (no network, no model)"}, "policy": map[string]any{"classification": "sanitized", "raw_keys": "excluded", "restricted_fields": "tokenized", "production_writes": "none"},
+		"replay": map[string]any{"mode": "offline", "requires": "sf-engine (no network, no model)", "tables": bundleTables},
+		"policy": map[string]any{"classification": "sanitized", "raw_keys": "excluded", "restricted_fields": "tokenized", "identifiers": "tokenized (project-keyed, reversible only with the project key)",
+			"derived_files": "re-derived from the tokenized evidence", "ai_proposals": "excluded", "production_writes": "none"},
 		"signature": nil}
 	// Fail closed: a clear restricted value anywhere in the bundle (also inside identifiers
 	// such as logical ids, graph node ids, replay.json or the manifest scope, which happens
 	// when a pii/secret field is part of the entity key) refuses the export.
-	if leak := tok.leak(append(slices.Clone(files), map[string]string{"path": "manifest.json", "content": mustJSON(manifest)})); leak != "" {
-		return domain.Bundle{}, Denied("a field classified pii/secret appears in derived evidence (%s), e.g. because the finding is about it or it is part of the entity key (identifiers carry it); export refused", leak)
+	all := append(slices.Clone(files), map[string]string{"path": "manifest.json", "content": mustJSON(manifest)})
+	masked := make([]map[string]string, len(all))
+	for i, f := range all {
+		masked[i] = map[string]string{"path": f["path"], "content": maskedTokens.ReplaceAllString(f["content"], " ")}
+	}
+	if leak := tok.leak(masked); leak != "" {
+		return domain.Bundle{}, Denied("a field classified pii/secret appears in derived evidence (%s), e.g. because the finding is about it; export refused", leak)
+	}
+	// Fail closed as well when a clear identifier is still present anywhere.
+	if leak := idt.leak(all, tok); leak != "" {
+		return domain.Bundle{}, Denied("a clear identifier remains in %s after tokenization; export refused", leak)
 	}
 	sk, pk, err := s.keys(ctx)
 	if err != nil {
@@ -288,7 +313,7 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	var z struct {
 		ZipB64 string `json:"zip_b64"`
 	}
-	if err := s.Engine.Call(ctx, "bundle_create", map[string]any{"manifest": manifest, "files": files, "signing_key": sk}, &z); err != nil {
+	if err := s.Engine.Call(ctx, "bundle_create", map[string]any{"manifest": manifest, "files": files, "signing_key": sk, "tables": []string{"events.jsonl", "views.jsonl"}}, &z); err != nil {
 		return domain.Bundle{}, err
 	}
 	zb, err := base64.StdEncoding.DecodeString(z.ZipB64)
@@ -309,6 +334,179 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	}
 	s.audit(ctx, project, "bundle.export", b.ID, map[string]any{"case": caseID, "digest": art.Digest, "bytes": len(zb)})
 	return b, nil
+}
+
+// bundleTables are the JSONL members that also get a Parquet copy (member -> source table).
+var bundleTables = map[string]string{"events.parquet": "events.jsonl", "views.parquet": "views.jsonl"}
+
+// exportableCategories are the finding categories that describe a case and can be exported.
+var exportableCategories = []string{"CONFIRMED_MISMATCH", "POSSIBLE_MISMATCH", "AMBIGUOUS_IDENTITY", "SOURCE_GAP", "PENDING_WINDOW", "EXPECTED_DIFFERENCE", "UNKNOWN_RULE"}
+
+func exportableCategory(c string) bool { return slices.Contains(exportableCategories, c) }
+
+// sanitizedCase is the evidence of a case as it leaves in a bundle: restricted fields
+// tokenized one-way, identifiers tokenized with the project key, and the finding, graph,
+// timeline, hypotheses and impact re-derived by the engine from that tokenized evidence, so
+// the bundle is self-consistent and replays to the same signature and graph digest.
+type sanitizedCase struct {
+	events, views                       []json.RawMessage
+	parents                             map[string]string
+	caseInputs                          map[string]json.RawMessage
+	finding                             finding
+	findingRaw                          json.RawMessage
+	graph, timeline, hypotheses, impact json.RawMessage
+	divergence                          json.RawMessage
+	// graphIn is the evidence-graph request over the tokenized case (identity provenance
+	// included), so replay rebuilds the same graph from the bundle alone.
+	graphIn map[string]any
+}
+
+func (s *Service) sanitizedCase(ctx context.Context, c *caseContext, tok *tokenizer, idt *idTokenizer, experiments []map[string]any) (*sanitizedCase, error) {
+	sc := &sanitizedCase{}
+	sc.events = idt.events(tok.events(stripRaw(c.Events)))
+	sc.views = idt.views(tok.views(c.Views))
+	sc.parents = idt.parents(c.Parents)
+	sc.caseInputs = idt.caseInputs(c.CaseInputs)
+	wantLID := idt.logicalID(c.Finding.LogicalID)
+	var rec struct {
+		Findings []json.RawMessage `json:"findings"`
+	}
+	if err := s.Engine.Call(ctx, "reconcile", reconcileRequest(c.Doc.engineRules(), c.Rec.Cutoff, sc.views, c.Completeness, sc.caseInputs), &rec); err != nil {
+		return nil, err
+	}
+	for _, raw := range rec.Findings {
+		var f finding
+		if json.Unmarshal(raw, &f) == nil && f.LogicalID == wantLID && f.RuleID == c.Finding.RuleID {
+			sc.finding, sc.findingRaw = f, raw
+		}
+	}
+	// Tokenization keeps equality, so the outcome stays the same unless a rule reads the text
+	// of an identifier (a prefix, a pattern, a number): then the bundle could not show this
+	// finding faithfully, and the export is refused.
+	if sc.findingRaw == nil || sc.finding.Category != c.Finding.Category {
+		got := "no finding"
+		if sc.findingRaw != nil {
+			got = sc.finding.Category
+		}
+		return nil, Denied("with identifiers tokenized the case evaluates to %s instead of %s (a rule depends on the text of an identifier); export refused", got, c.Finding.Category)
+	}
+	graphIn := c.graphInput()
+	graphIn["events"], graphIn["findings"], graphIn["parents"], graphIn["focus"] = sc.events, []json.RawMessage{sc.findingRaw}, sc.parents, []string{wantLID}
+	if len(c.Identity) > 0 {
+		graphIn["identity"] = idt.identity(c.Identity)
+	}
+	sc.graphIn = graphIn
+	var g struct {
+		Graph    json.RawMessage `json:"graph"`
+		Timeline json.RawMessage `json:"timeline"`
+	}
+	if err := s.Engine.Call(ctx, "graph", graphIn, &g); err != nil {
+		return nil, err
+	}
+	sibs := []json.RawMessage{}
+	for _, raw := range c.Siblings {
+		if b, ok := idt.sibling(raw); ok {
+			sibs = append(sibs, b)
+		}
+	}
+	var ex struct {
+		Hypotheses json.RawMessage `json:"hypotheses"`
+		Impact     json.RawMessage `json:"impact"`
+		Divergence json.RawMessage `json:"divergence"`
+	}
+	if err := s.Engine.Call(ctx, "explain", map[string]any{"finding": sc.findingRaw, "graph": graphIn, "all_findings": sibs, "incomplete_sources": nonNilStr(c.Incomplete),
+		"experiments": experiments, "ai_proposals": []json.RawMessage{}}, &ex); err != nil {
+		return nil, err
+	}
+	sc.graph, sc.timeline, sc.hypotheses, sc.impact, sc.divergence = g.Graph, g.Timeline, ex.Hypotheses, ex.Impact, ex.Divergence
+	return sc, nil
+}
+
+// ApproveFindingExport records a reviewer's export decision on a finding, bound to the
+// finding's signature (a new revision needs a new approval). Recovery plans exist only for
+// CONFIRMED_MISMATCH, so this is how the other exportable categories get export authority.
+// The reviewer cannot export on their own approval (unless local self-approval mode).
+func (s *Service) ApproveFindingExport(ctx context.Context, project, findingID string, req ApprovalRequest) (domain.Approval, error) {
+	p, err := s.authorize(ctx, project, auth.PlanApprove)
+	if err != nil {
+		return domain.Approval{}, err
+	}
+	if req.Decision != "approve" && req.Decision != "reject" {
+		return domain.Approval{}, Invalid("decision must be approve or reject")
+	}
+	if req.Scope == "" {
+		req.Scope = "export"
+	}
+	if req.Scope != "export" {
+		return domain.Approval{}, Invalid("a finding approval has scope export (lab rehearsal is approved on a recovery plan)")
+	}
+	var f domain.FindingRecord
+	if err := s.Store.Get(ctx, storage.KFinding, project, findingID, &f); err != nil {
+		return domain.Approval{}, err
+	}
+	if !exportableCategory(f.Category) {
+		return domain.Approval{}, errf(CodeUnsupported, 400, "a %s finding is not a case and cannot be exported", f.Category)
+	}
+	pol, err := s.policy(ctx, project)
+	if err != nil {
+		return domain.Approval{}, err
+	}
+	inputHash := findingExportHash(f)
+	id := "apr-" + hashJSON([]string{findingID, p.Subject, req.Scope, inputHash})[7:27]
+	var existing domain.Approval
+	if s.Store.Get(ctx, storage.KApproval, project, id, &existing) == nil && existing.Decision == req.Decision && existing.PolicyHash == pol.Hash {
+		return existing, nil // idempotent
+	}
+	a := domain.Approval{ID: id, ProjectID: project, SubjectKind: "finding", SubjectID: findingID, InputHash: inputHash, Reviewer: p.Subject, Decision: req.Decision, Scope: req.Scope,
+		Comment: req.Comment, ExpiresAt: s.Now().Add(s.Cfg.ApprovalTTL), CreatedAt: s.Now(), PolicyVersion: pol.Version, PolicyHash: pol.Hash}
+	if err := s.Store.Put(ctx, storage.KApproval, project, a.ID, a); err != nil {
+		return a, err
+	}
+	s.audit(ctx, project, "finding.approval", findingID, map[string]any{"decision": req.Decision, "scope": req.Scope, "input_hash": inputHash,
+		"policy_version": pol.Version, "policy_hash": pol.Hash})
+	return a, nil
+}
+
+func findingExportHash(f domain.FindingRecord) string {
+	return hashJSON([]any{f.ID, f.Revision, f.Signature, f.Category})
+}
+
+// findingScopedExportApproved allows a finding export on an unexpired finding-scoped export
+// approval for the finding's current signature, given by someone other than the exporter;
+// any matching rejection blocks.
+func (s *Service) findingScopedExportApproved(ctx context.Context, project string, f domain.FindingRecord, exporter string) error {
+	var apps []domain.Approval
+	_ = listAll(ctx, s.Store, storage.KApproval, project, map[string]any{"subject_id": f.ID}, &apps)
+	hash := findingExportHash(f)
+	selfOK, pol, err := s.selfApproval(ctx, project)
+	if err != nil {
+		return err
+	}
+	ok, self := false, false
+	for _, a := range apps {
+		if a.SubjectKind != "finding" || a.Scope != "export" || a.InputHash != hash || s.Now().After(a.ExpiresAt) {
+			continue
+		}
+		if a.Decision == "reject" {
+			return &Error{Code: CodeApprovalRequired, Status: 403, Message: "a reviewer rejected the export of this finding"}
+		}
+		// An approval made under an earlier project policy is stale (as for plan approvals).
+		if a.PolicyHash != pol.Hash && (a.PolicyHash != "" || pol.Version != 0) {
+			continue
+		}
+		if a.Reviewer == exporter && !selfOK {
+			self = true
+			continue
+		}
+		ok = true
+	}
+	if ok {
+		return nil
+	}
+	if self {
+		return &Error{Code: CodeApprovalRequired, Status: 403, Message: "the export approval was given by the exporter; another reviewer must approve or export"}
+	}
+	return &Error{Code: CodeApprovalRequired, Status: 403, Message: "export requires a valid reviewer approval with scope export on this finding (POST .../findings/{id}/approvals) or on one of its recovery plans"}
 }
 
 // exportApproved requires an unexpired, unrejected plan with a valid export-scope approval.
@@ -698,13 +896,18 @@ type ReplayResult struct {
 	Trusted bool   `json:"trusted"`
 	// SignerMatchesSuppliedKey reports that the signer equals a key supplied with the
 	// request. Such a key is the caller's claim, not a key this deployment trusts.
-	SignerMatchesSuppliedKey bool     `json:"signer_matches_supplied_key,omitempty"`
-	CaseID                   string   `json:"case_id"`
-	FindingReproduced        bool     `json:"finding_reproduced"`
-	ReproducedCategory       string   `json:"reproduced_category"`
-	GraphDigestMatch         bool     `json:"graph_digest_match"`
-	Files                    []string `json:"files"`
-	Notes                    []string `json:"notes"`
+	SignerMatchesSuppliedKey bool   `json:"signer_matches_supplied_key,omitempty"`
+	CaseID                   string `json:"case_id"`
+	FindingReproduced        bool   `json:"finding_reproduced"`
+	ReproducedCategory       string `json:"reproduced_category"`
+	GraphDigestMatch         bool   `json:"graph_digest_match"`
+	// TablesRead are the Parquet members the replay read its events and views from;
+	// TableDigestMatch reports that they read back to exactly the JSONL members' bytes
+	// (absent for a bundle without Parquet tables).
+	TablesRead       []string `json:"tables_read,omitempty"`
+	TableDigestMatch *bool    `json:"table_digest_match,omitempty"`
+	Files            []string `json:"files"`
+	Notes            []string `json:"notes"`
 }
 
 // ReplayBundle verifies signature/hashes with bounded extraction and re-derives the finding
@@ -716,6 +919,12 @@ func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string,
 		} `json:"manifest"`
 		Files  map[string]string `json:"files"`
 		Signer string            `json:"signer"`
+		Tables map[string]struct {
+			Table       string `json:"table"`
+			Rows        int    `json:"rows"`
+			JSONL       string `json:"jsonl"`
+			DigestMatch bool   `json:"digest_match"`
+		} `json:"tables"`
 	}
 	res := ReplayResult{}
 	if err := call(ctx, "bundle_verify", map[string]any{"zip_b64": base64.StdEncoding.EncodeToString(zip), "trusted_keys": nonNilStr(trusted)}, &v); err != nil {
@@ -732,6 +941,27 @@ func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string,
 	for k := range v.Files {
 		res.Files = append(res.Files, k)
 	}
+	// Parquet copies of the tables are read back and used as the replay input; their rows
+	// must be byte-identical to the JSONL members (same SHA-256 as listed in the manifest).
+	table := func(jsonlPath string) string {
+		for path, t := range v.Tables {
+			if t.Table != jsonlPath {
+				continue
+			}
+			res.Files = append(res.Files, path)
+			res.TablesRead = append(res.TablesRead, path)
+			match := t.DigestMatch && (res.TableDigestMatch == nil || *res.TableDigestMatch)
+			res.TableDigestMatch = &match
+			if !t.DigestMatch {
+				res.Notes = append(res.Notes, path+" does not read back to the same rows as "+jsonlPath)
+			}
+			return t.JSONL
+		}
+		return v.Files[jsonlPath]
+	}
+	viewsJSONL, eventsJSONL := table("views.jsonl"), table("events.jsonl")
+	sort.Strings(res.Files)
+	sort.Strings(res.TablesRead)
 	var rp struct {
 		Rules        json.RawMessage   `json:"rules"`
 		Cutoff       string            `json:"cutoff"`
@@ -753,7 +983,7 @@ func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string,
 	if err := json.Unmarshal([]byte(v.Files["replay.json"]), &rp); err != nil {
 		return res, Invalid("replay.json missing or invalid")
 	}
-	views := parseJSONL(v.Files["views.jsonl"])
+	views := parseJSONL(viewsJSONL)
 	var out struct {
 		Findings []finding `json:"findings"`
 	}
@@ -774,7 +1004,7 @@ func ReplayBundle(ctx context.Context, call func(ctx context.Context, op string,
 			Digest string `json:"digest"`
 		} `json:"graph"`
 	}
-	events := parseJSONL(v.Files["events.jsonl"])
+	events := parseJSONL(eventsJSONL)
 	gin := map[string]any{"events": events, "findings": []json.RawMessage{json.RawMessage(v.Files["finding.json"])}, "gaps": rp.Gaps, "parents": rp.Parents, "focus": []string{rp.LogicalID},
 		"input_truncated": rp.InputTruncated}
 	for k, raw := range map[string]json.RawMessage{"identity": rp.Identity, "crosswalk_revision": rp.CrosswalkRevision, "completeness": rp.Completeness} {
@@ -828,8 +1058,13 @@ func (s *Service) replayWith(ctx context.Context, call func(ctx context.Context,
 	res, err := ReplayBundle(ctx, call, zip, accepted)
 	if res.Valid && res.Signer != pk {
 		res.Trusted = false
-		res.SignerMatchesSuppliedKey = true
-		res.Notes = append(res.Notes, "signer matches a key supplied with the request, not this deployment's key; not trusted")
+		// The flag reports an actual comparison: the signer equals one of the keys the caller
+		// supplied. A signer that is neither the deployment key nor a supplied key is not a
+		// match (it can only reach here through a verifier that accepted it otherwise).
+		res.SignerMatchesSuppliedKey = slices.Contains(suppliedKeys, res.Signer) && res.Signer != ""
+		if res.SignerMatchesSuppliedKey {
+			res.Notes = append(res.Notes, "signer matches a key supplied with the request, not this deployment's key; not trusted")
+		}
 	}
 	return res, err
 }

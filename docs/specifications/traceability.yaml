@@ -417,7 +417,7 @@ requirements:
   - internal/service/classification_test.go::TestExportTokenizesRestrictedFields
   - internal/service/classification_test.go::TestExportRefusesFindingOnRestrictedField
   - internal/service/classification_test.go::TestExportRefusesRestrictedValueInsideIdentifiers
-  - internal/service/completeness_test.go::TestFindingExportOfNonConfirmedFindingIsUnsupported
+  - internal/service/bundle_export_test.go::TestFindingExportOfSourceGapFindingNeedsFindingApproval
   - internal/service/recovery_test.go::TestExportRequiresExportApproval
   - internal/service/recovery_test.go::TestExportRefusesExpiredPlan
   - internal/service/errors_keys_test.go::TestReplayCallerSuppliedKeyIsNotTrusted
@@ -1062,7 +1062,7 @@ requirements:
   - internal/service/classification_test.go::TestExportTokenizesRestrictedFields
   - internal/service/classification_test.go::TestExportRefusesFindingOnRestrictedField
   - internal/service/classification_test.go::TestExportRefusesRestrictedValueInsideIdentifiers
-  - internal/service/completeness_test.go::TestFindingExportOfNonConfirmedFindingIsUnsupported
+  - internal/service/bundle_export_test.go::TestFindingExportOfSourceGapFindingNeedsFindingApproval
   - internal/service/recovery_test.go::TestExportRequiresExportApproval
   - internal/service/recovery_test.go::TestExportRefusesExpiredPlan
   - internal/service/errors_keys_test.go::TestReplayCallerSuppliedKeyIsNotTrusted
