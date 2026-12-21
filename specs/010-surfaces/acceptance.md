@@ -4,6 +4,9 @@ No item is `accepted` yet: acceptance needs an independent reviewer (SD-08).
 
 ## Open gaps
 
-- SF-FR-33: **implemented** — Inherits the open gap of SF-T-31
 - SF-NFR-16: **implemented** — Not load-tested.
-- SF-T-31: **implemented** — Unit tests only; no automated keyboard walkthrough.
+
+## Verified, awaiting independent acceptance
+
+- SF-FR-33, SF-NFR-20, SF-T-31: `just web-e2e` (CI job `web-e2e`) — keyboard-only Playwright
+  review with axe-core, real API, engine and lab fixture on an isolated network.

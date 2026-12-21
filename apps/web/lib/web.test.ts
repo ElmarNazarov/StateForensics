@@ -4,7 +4,9 @@ import { en, ru } from "./dict.ts";
 import { CATEGORIES, meta, typedValue, short, findingExportable } from "./status.ts";
 import { layout, edgeStrength } from "./timeline.ts";
 import { divergenceNodes, linkedRows, type LinkedRow } from "./evidence.ts";
-import { ApiError, CSRF_HEADER, closeSession, currentSession, fetchBlob, openSession, sessionInit } from "./http.ts";
+import { ApiError, CSRF_HEADER, closeSession, currentSession, fetchBlob, idempotencyKey, openSession, queryKeyOf, sessionInit } from "./http.ts";
+import { toFlow, EDGE_STYLE } from "./flow.ts";
+import { mappingRows } from "./mapping.ts";
 import { chainCheck } from "./audit.ts";
 import { aiToggleBody } from "./ai.ts";
 
@@ -206,4 +208,76 @@ test("browser session: token used once, cookie credentials, CSRF on writes only"
   await fetchBlob("/v1/x", "", ok, "");
   assert.equal(dl[0].credentials, "same-origin");
   assert.equal((dl[0].headers as Record<string, string>).Authorization, undefined);
+});
+
+test("query keys follow the resource path, so invalidating a case refreshes its graph and timeline", () => {
+  const parent = queryKeyOf("/v1/projects/p%2F1/findings/f1");
+  const child = queryKeyOf("/v1/projects/p%2F1/findings/f1/graph");
+  assert.deepEqual(parent, ["v1", "projects", "p%2F1", "findings", "f1"]);
+  assert.deepEqual(child.slice(0, parent.length), parent, "a sub-resource key starts with its parent's key");
+  // Query strings are part of the key but order-insensitive.
+  assert.deepEqual(queryKeyOf("/v1/x?b=2&a=1"), queryKeyOf("/v1/x?a=1&b=2"));
+  assert.notDeepEqual(queryKeyOf("/v1/x?a=1"), queryKeyOf("/v1/x?a=2"));
+  assert.notDeepEqual(queryKeyOf("/v1/projects/p/findings/f1"), queryKeyOf("/v1/projects/p/findings/f10"));
+});
+
+test("evidence graph: edge strength is carried by line style and width, never by colour alone", () => {
+  const styles = Object.values(EDGE_STYLE).map((s) => `${s.dash ?? "solid"}/${s.width}`);
+  assert.equal(new Set(styles).size, styles.length, "every strength has a distinct dash/width pair");
+  const f = toFlow(layout(timeline, graph), { highlight: ["ev:erp:chg-101"], focus: null });
+  const causal = f.edges.find((e) => e.source === "ev:erp:chg-101" && e.target === "ev:warehouse:res-2");
+  assert.equal(causal?.data.strength, "causal");
+  assert.equal(causal?.style.strokeDasharray, undefined, "causation is a solid line");
+  const before = f.edges.find((e) => e.target === "ev:warehouse:res-3");
+  assert.equal(before?.style.strokeDasharray, EDGE_STYLE.temporal.dash, "mere 'before' is dashed");
+  const events = f.nodes.filter((n) => n.type === "event");
+  assert.equal(events.length, 5);
+  const missing = events.find((n) => n.id === "miss:warehouse:1");
+  assert.ok(missing?.data.missing, "missing events stay first-class nodes");
+  assert.match(missing!.data.label, /expected reservation/);
+  assert.ok(events.find((n) => n.id === "ev:erp:chg-101")?.data.evidence, "evidence nodes are marked in data, not only styled");
+  const lanes = f.nodes.filter((n) => n.type === "lane").map((n) => n.data.label);
+  assert.deepEqual(lanes, ["erp", "warehouse"]);
+  for (const n of f.nodes) assert.equal(n.draggable, false, "the graph is a read-only view");
+});
+
+test("evidence graph focus dims unrelated nodes and edges but keeps neighbours", () => {
+  const f = toFlow(layout(timeline, graph), { highlight: [], focus: "ev:erp:chg-101" });
+  const byId = new Map(f.nodes.map((n) => [n.id, n]));
+  assert.equal(byId.get("ev:erp:chg-101")?.data.pressed, true);
+  assert.equal(byId.get("ev:warehouse:res-2")?.data.dim, false, "a direct neighbour stays visible");
+  assert.equal(byId.get("ev:warehouse:res-3")?.data.dim, true);
+  assert.ok(f.edges.filter((e) => e.source !== "ev:erp:chg-101" && e.target !== "ev:erp:chg-101").every((e) => e.className.includes("is-dim")));
+});
+
+test("rule-set mapping lists every canonical field per source, including same-name keys", () => {
+  const spec = {
+    entityTypes: {
+      order_line: {
+        key: ["order_no", "line"],
+        sources: {
+          erp: { entityType: "order_line", fieldMap: { quantity: "qty" } },
+          warehouse: { entityType: "reservation", fieldMap: { order_no: "external_order_id", line: "line_no", reserved: "reserved_qty" } },
+        },
+      },
+    },
+  };
+  const rows = mappingRows(spec);
+  const wh = rows.filter((r) => r.source === "warehouse").map((r) => `${r.canonical}<-${r.sourceField}`);
+  assert.deepEqual(wh, ["order_no<-external_order_id", "line<-line_no", "reserved<-reserved_qty"]);
+  const erp = rows.filter((r) => r.source === "erp");
+  assert.deepEqual(erp.map((r) => `${r.canonical}<-${r.sourceField}`), ["order_no<-order_no", "line<-line", "quantity<-qty"]);
+  assert.ok(erp.find((r) => r.canonical === "order_no")?.key && erp.find((r) => r.canonical === "order_no")?.sameName);
+  assert.equal(rows.find((r) => r.source === "warehouse")?.sourceEntityType, "reservation");
+  assert.deepEqual(mappingRows({}), []);
+  assert.deepEqual(mappingRows(null), []);
+});
+
+test("idempotency keys work outside secure contexts (no crypto.randomUUID over plain HTTP)", () => {
+  const insecure = { getRandomValues: <T extends ArrayBufferView | null>(a: T) => globalThis.crypto.getRandomValues(a as Uint8Array) as unknown as T };
+  const a = idempotencyKey(insecure as unknown as Crypto);
+  const b = idempotencyKey(insecure as unknown as Crypto);
+  assert.match(a, /^web-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(a, b);
+  assert.match(idempotencyKey(), /^web-/);
 });
