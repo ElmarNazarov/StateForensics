@@ -793,8 +793,13 @@ func (s *Service) replayWith(ctx context.Context, call func(ctx context.Context,
 	res, err := ReplayBundle(ctx, call, zip, accepted)
 	if res.Valid && res.Signer != pk {
 		res.Trusted = false
-		res.SignerMatchesSuppliedKey = true
-		res.Notes = append(res.Notes, "signer matches a key supplied with the request, not this deployment's key; not trusted")
+		// The flag reports an actual comparison: the signer equals one of the keys the caller
+		// supplied. A signer that is neither the deployment key nor a supplied key is not a
+		// match (it can only reach here through a verifier that accepted it otherwise).
+		res.SignerMatchesSuppliedKey = slices.Contains(suppliedKeys, res.Signer) && res.Signer != ""
+		if res.SignerMatchesSuppliedKey {
+			res.Notes = append(res.Notes, "signer matches a key supplied with the request, not this deployment's key; not trusted")
+		}
 	}
 	return res, err
 }

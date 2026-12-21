@@ -70,9 +70,9 @@ Who decides trust differs by surface:
 | CLI `stateforensics replay` | every `--trusted-key`, plus the public key in the local data directory (`keys/bundle-signing.json`) if present. Exit 4 when the signer is not trusted. |
 | `POST /v1/bundles/replay` and the SDKs | only this deployment's signing key. A key passed as `?trusted_key=` lets a foreign bundle be checked for integrity, but it is reported with `trusted: false`. |
 
-Over the API, `signer_matches_supplied_key` is set to `true` for every valid bundle whose
-signer is not the deployment key, whether or not a matching key was supplied. Read it only
-together with `signer`.
+Over the API, `signer_matches_supplied_key` is `true` only when the signer is not the
+deployment key and equals one of the keys passed as `?trusted_key=`. It is `false` (and
+omitted) for a deployment-signed bundle and for any other signer.
 
 ## The signing key
 
