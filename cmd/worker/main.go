@@ -13,10 +13,11 @@ import (
 
 	"github.com/stateforensics/stateforensics/internal/daemon"
 	sfrt "github.com/stateforensics/stateforensics/internal/runtime"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	slog.SetDefault(telemetry.NewJSONLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	rt, err := sfrt.Open(ctx, sfrt.Options{})
@@ -25,6 +26,17 @@ func main() {
 		os.Exit(1)
 	}
 	defer rt.Close()
+	flush, err := daemon.Observe(ctx, "worker", rt.Svc, true)
+	if err != nil {
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+	defer flush()
+	// Metrics (and /healthz) on SF_METRICS_LISTEN; SF_HEALTH_LISTEN keeps serving /healthz.
+	if err := daemon.ServeProcessMetrics(ctx, rt.Svc); err != nil {
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
+	}
 	if addr := os.Getenv("SF_HEALTH_LISTEN"); addr != "" {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"status":"ok"}`)) })
