@@ -334,7 +334,11 @@ func (s *Service) ApproveSourceRevision(ctx context.Context, project, id, revID 
 		return domain.Source{}, Conflict("revision is %s", rev.Status)
 	}
 	self := rev.CreatedBy == p.Subject
-	if self && !s.Cfg.AllowSelfApproval {
+	selfOK, _, err := s.selfApproval(ctx, project)
+	if err != nil {
+		return domain.Source{}, err
+	}
+	if self && !selfOK {
 		return domain.Source{}, Denied("a source revision must be approved by a member other than its author")
 	}
 	var src domain.Source
