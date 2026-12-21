@@ -95,7 +95,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestStreamableHTTPRequiresAValidTokenAndActsAsThatPrincipal(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	srv := httptest.NewServer(mcpserver.HTTPHandler(func(tok string) *client.Client { return client.InProcess(e.h, tok) }))
+	srv := httptest.NewServer(mcpserver.HTTPHandler(func(tok string) *client.Client { return client.InProcess(e.h, tok) }, mcpserver.HTTPOptions{}))
 	// Registered first so it runs last: client sessions (and their SSE streams) close before the server.
 	t.Cleanup(srv.Close)
 
@@ -148,7 +148,7 @@ func TestStreamableHTTPRequiresAValidTokenAndActsAsThatPrincipal(t *testing.T) {
 func TestStreamableHTTPRefusesARevokedToken(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	srv := httptest.NewServer(mcpserver.HTTPHandler(func(tok string) *client.Client { return client.InProcess(e.h, tok) }))
+	srv := httptest.NewServer(mcpserver.HTTPHandler(func(tok string) *client.Client { return client.InProcess(e.h, tok) }, mcpserver.HTTPOptions{}))
 	t.Cleanup(srv.Close)
 	tok, rec, err := auth.IssueToken(ctx, e.st, "alice", []string{"read"}, nil, time.Hour)
 	if err != nil {
