@@ -1,0 +1,64 @@
+{
+  "kind": "sfops",
+  "measured": true,
+  "time": "2026-12-21T19:26:30Z",
+  "environment": {
+    "arch": "amd64",
+    "cas": "fs",
+    "cpus": "20",
+    "go": "go1.27.5",
+    "os": "linux",
+    "store": "file"
+  },
+  "config": {
+    "backup_interval": "10m0s",
+    "lease_ttl": "30s",
+    "reap_interval": "15s",
+    "trials": "3"
+  },
+  "nfr17_lease_recovery": {
+    "trials": [
+      {
+        "recovery_seconds": 31.131217288,
+        "attempts": 2,
+        "handler_runs": 1,
+        "reaper_event": true
+      },
+      {
+        "recovery_seconds": 31.02343475,
+        "attempts": 2,
+        "handler_runs": 1,
+        "reaper_event": true
+      },
+      {
+        "recovery_seconds": 31.048443437,
+        "attempts": 2,
+        "handler_runs": 1,
+        "reaper_event": true
+      }
+    ],
+    "max_recovery_seconds": 31.131217288,
+    "target_seconds": 300,
+    "pass": true
+  },
+  "nfr18_backup_restore": {
+    "docs": 3000,
+    "audit_events": 3000,
+    "objects": 1000,
+    "object_bytes": 4096,
+    "backup_seconds": 3.929619084,
+    "backup_metadata_bytes": 2244827,
+    "restore_seconds": 1.889083297,
+    "restored_objects": 1000,
+    "docs_match": true,
+    "objects_match": true,
+    "audit_head_match": true,
+    "audit_trail_verifies": true,
+    "backup_interval_seconds": 600,
+    "rpo_bound_seconds": 603.929619084,
+    "rpo_target_seconds": 900,
+    "rto_seconds": 1.889083297,
+    "rto_target_seconds": 7200,
+    "pass": true
+  }
+}

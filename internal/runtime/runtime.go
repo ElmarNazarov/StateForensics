@@ -199,7 +199,11 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 	rt.cleanup = append(rt.cleanup, func() { _ = st.Close() })
 	var cs cas.Store = cas.FS{Root: filepath.Join(o.DataDir, "cas")}
 	if ep := os.Getenv("SF_S3_ENDPOINT"); ep != "" {
-		s3, err := cas.NewS3(ep, os.Getenv("SF_S3_ACCESS_KEY"), os.Getenv("SF_S3_SECRET_KEY"), env("SF_S3_BUCKET", "stateforensics"), os.Getenv("SF_S3_INSECURE") == "")
+		host, secure, err := cas.ParseS3Endpoint(ep, os.Getenv("SF_S3_INSECURE") != "")
+		if err != nil {
+			return nil, err
+		}
+		s3, err := cas.NewS3(host, os.Getenv("SF_S3_ACCESS_KEY"), os.Getenv("SF_S3_SECRET_KEY"), env("SF_S3_BUCKET", "stateforensics"), secure)
 		if err != nil {
 			return nil, err
 		}
@@ -228,6 +232,9 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 		cfg.MaxEvents = n
 	}
 	if err := accessConfig(&cfg); err != nil {
+		return nil, err
+	}
+	if err := lifecycleConfig(&cfg); err != nil {
 		return nil, err
 	}
 	svc := service.New(st, cs, eng, cfg)
