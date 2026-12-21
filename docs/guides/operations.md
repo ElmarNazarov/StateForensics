@@ -49,6 +49,7 @@ Every environment variable the Go binaries read:
 | `SF_LAB_LISTEN` | labsvc | `127.0.0.1:8099` | lab fixture listen address |
 | `SF_MCP_HTTP`, `SF_MCP_TLS_CERT`, `SF_MCP_TLS_KEY` | mcp | (stdio) | same as `-http`, `-tls-cert`, `-tls-key` |
 | `SF_MCP_SUBJECT` | mcp | `svc:mcp-agent` | subject of the token the local stdio MCP server issues itself |
+| `SF_MCP_PAGE_SIZE` | mcp | `100` | resources per `resources/list` page (maximum 1000) |
 | `SF_SERVER`, `SF_TOKEN` | cli, mcp | (local) | use a running API server instead of the local data directory |
 | `SF_PROJECT` | cli | — | default `--project` |
 | `SF_LOG` | cli | — | `debug` enables CLI logging |
