@@ -34,6 +34,63 @@ Results committed on 2026-12-19 in the pinned `golang:1.27` container (linux/amd
   LAB_VERIFIED, 0 live side effects.
 * public (80): same gates, baseline produced 15 false confirmed mismatches.
 
+## Fuzzy candidate suite (SF-NFR-07)
+
+`just bench-fuzzy` (`go run ./benchmarks/sfbench -suite fuzzy`) scores the bounded fuzzy review
+candidates (SF-NFR-02) of a legacy payment system that shares no key with the ERP: blocked by
+day, scored by payer name (Jaro-Winkler, weight 2) and amount (within 0.01, weight 1),
+threshold 0.90, margin 0.05, at most 5 candidates. 10 cases (6 public, 4 holdout pinned by
+`benchmarks/fuzzy-holdout.lock`), 1,122 labelled legacy records: hand-typed spelling variants
+(case, typo, transposition, deletion, punctuation, dropped legal form), a same-amount
+distractor from another line of business or a sister company, same customer with another
+amount, a sister company's payment with no ERP order, a payment net of a bank fee (outside
+the tolerance), duplicated orders (must be held as ambiguous) and unrelated payments.
+
+Measured 2026-12-21 (`sfbench-fuzzy-all-20261221T195657Z`):
+
+| Policy | Top-1 precision (95% CI) | Top-1 recall | Ambiguous held | Verdict (≥ 0.95) |
+|---|---|---|---|---|
+| threshold 0.90 (suite policy) | 0.9472 (0.9281–0.9615) | 0.9418 | 57/57 | MEASURED_MISSED |
+| threshold 0.95 (sensitivity, `-fuzzy-threshold 0.95`) | 0.9521 (0.9335–0.9657) | 0.9305 | 57/57 | met on the point estimate; CI lower bound below 0.95 |
+
+All false positives come from sister companies whose names differ only in the legal form
+(35 proposals for a sister company's payment with no ERP order, 2 wrong top candidates); all
+false negatives are fee-deducted payments outside the amount tolerance. The precision depends
+on that mix, which is a choice of the generator, and labels are synthetic ground truth, not a
+human review of real data. Fuzzy candidates are never decisive.
+
+## Performance (sfperf: SF-NFR-01, SF-NFR-04, SF-NFR-16)
+
+`benchmarks/sfperf` runs the real service, the `sf-engine` binary and the REST handler on
+synthetic ERP ↔ warehouse data in a container limited to `SF_BENCH_CPUS` (default 8, the
+SF-NFR-01 reference vCPU count; `SF_BENCH_MEMORY` optionally caps memory). Each artifact
+(`benchmarks/results/nfr*.json|md`) records the method, raw numbers, CPUs visible and the
+cgroup limit, CPU model, host memory, load average at start, Go/engine versions, images and
+commit. The Docker host used on 2026-12-21: 20 logical CPUs (Intel Core Ultra 7 265KF),
+15.6 GiB memory — **below the 32 GiB reference** — and shared with other builds (load average
+recorded per run).
+
+| Recipe | Requirement | Measured | Verdict |
+|---|---|---|---|
+| `just bench-scale 100000` | SF-NFR-01 scaling point | 30.4 s parse+match+compare, exact-match coverage 1.0000 | scaling point |
+| `just bench-scale 500000` | SF-NFR-01 scaling point | 150.9 s (ingest 46.6 + 48.0 s, reconcile 56.4 s); peak RSS 4.5 GiB service + 7.0 GiB engine | scaling point |
+| `just bench-scale 1000000` | SF-NFR-01 | ingest finished (1m51 s + 1m49 s; with a 12 GiB cap 2m04 s + 2m20 s); the reconciliation did not complete: the container ran out of memory on this 15.6 GiB host (first attempt without a cap lost the container, second with `SF_BENCH_MEMORY=12g` was killed); no artifact could be written | **MEASURED_MISSED** on this host |
+| `just bench-latency` (100k lines per side, 30 × 100 pairs) | SF-NFR-04 (local profile) | p95 8,520 ms (`nfr04-latency-100000-20261221T203346Z`, load 14); p95 12,668 ms in an earlier run under heavy host load (load 286, `…T201805Z`) | met on the local profile under normal load, not robust under contention; team reference load not measured |
+| same run | investigation latency (reported alongside) | p95 7,693 ms (8,922 ms under heavy load) | within 10 s |
+| `just bench-api` (50 clients, 60 s) | SF-NFR-16 | p95 92.0 ms, p99 194.7 ms, 128,733 requests, 0 errors | MEASURED_MET (local node, file store) |
+
+Scaling to 1M is roughly linear in time (100k → 500k: ×5 rows, ×5 time) and memory, which
+projects about 5 minutes but about 9 GiB service + 14 GiB engine peak at 1M rows per side:
+an estimate, not a measurement; it needs the 32 GiB reference machine to be measured.
+Fixes made while measuring (before these artifacts): the file store journals object writes
+instead of rewriting `objects.json` on every write (the store phase at 300k rows went from
+47 s to 4 s, ingest became linear), and the engine pipeline no longer keeps copies of its
+input events and views alive (engine peak at 300k rows from 7.2 GiB to 4.2 GiB).
+
+The latency benchmark re-reconciles the whole ledger on every run, so latency grows with the
+ledger (about 7 s of the 8.5 s p95 is the reconciliation of 2 × 100k lines); the connector poll
+interval of a deployment adds to it and is not included.
+
 ## Honest limitations
 
 * The public split was used during development; the first run on it found two real
@@ -43,4 +100,7 @@ Results committed on 2026-12-19 in the pinned `golang:1.27` container (linux/amd
 * Holdout cases come from the same templates with different seeds, so they test
   generalisation over data, not over unseen failure *types*. Independent, externally
   authored cases are still needed before claiming SF-NFR-08 in general.
-* AI hints are not part of these numbers; throughput/scale benchmarks are separate.
+* AI hints are not part of these numbers; throughput/scale benchmarks are separate (sfperf).
+* sfperf runs share the Docker host with other work; the load average at the start of each run
+  is in its artifact. SF-NFR-03 (team stream throughput on 3 nodes), SF-NFR-17 and SF-NFR-18 are
+  not measured here.
