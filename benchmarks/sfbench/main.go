@@ -380,7 +380,9 @@ func baseline(s *Scenario) map[string]string {
 
 func atoi(v any) int {
 	var n int
-	fmt.Sscan(fmt.Sprint(v), &n)
+	if _, err := fmt.Sscan(fmt.Sprint(v), &n); err != nil {
+		return 0
+	}
 	return n
 }
 

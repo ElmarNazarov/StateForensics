@@ -139,7 +139,8 @@ func (j *Jobs) execute(parent context.Context, id, worker string) bool {
 	if err != nil || !ok {
 		return false
 	}
-	defer j.s.Store.ReleaseLease(context.WithoutCancel(parent), "job:"+id, owner)
+	// A failed release is harmless: the lease expires after LeaseTTL and the reaper re-queues.
+	defer func() { _ = j.s.Store.ReleaseLease(context.WithoutCancel(parent), "job:"+id, owner) }()
 	var job domain.Job
 	claimed := false
 	err = j.s.Store.Update(parent, storage.KJob, storage.GlobalProject, id, &job, func() error {

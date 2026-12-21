@@ -393,7 +393,7 @@ func SafeJoin(root, rel string) (string, error) {
 			return "", ErrUnsafePath
 		}
 	}
-	return absP, nil
+	return absP, nil //nolint:nilerr // a missing tail cannot contain a symlink
 }
 
 func digest(b []byte) string {
