@@ -105,6 +105,10 @@ spec-release-check: spec-check spec-trace spec-contract-check
 bench split="all": engine
     {{go_run}} go run ./benchmarks/sfbench -split {{split}} -out benchmarks/results
 
+# Same suite, plus export and fresh offline replay of every exportable finding (SF-NFR-11).
+bench-replay split="all": engine
+    {{go_run}} go run ./benchmarks/sfbench -split {{split}} -replay -out benchmarks/results
+
 # --- Everything --------------------------------------------------------------------
 test: spec-check spec-contract-check rust-test go-test py-test web-test
 

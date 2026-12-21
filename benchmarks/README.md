@@ -34,6 +34,25 @@ Results committed on 2026-12-19 in the pinned `golang:1.27` container (linux/amd
   LAB_VERIFIED, 0 live side effects.
 * public (80): same gates, baseline produced 15 false confirmed mismatches.
 
+## Fresh bundle replay (SF-NFR-11)
+
+`just bench-replay` (`go run ./benchmarks/sfbench -replay`) runs the same 104 cases and, for
+every stored finding of an exportable category, records a finding-scoped export approval,
+exports a signed bundle (tokenized identifiers, Parquet tables), and replays it offline
+through a separate engine invocation that gets only the zip and the trusted public key. A
+replay is certified when the bundle is valid and trusted, the finding is reproduced with
+the same signature and category, the graph digest matches and the Parquet tables read back
+to the JSONL bytes. Refused exports are reported by error code and are not counted as
+replays.
+
+Measured on 2026-12-21 in the pinned `golang:1.27` container
+(`benchmarks/results/replay-all-20261221T201706Z.json`): 105 exportable findings, 105
+exported, 105 certified fresh replays (100%; target >= 95%), across
+`CONFIRMED_MISMATCH`, `AMBIGUOUS_IDENTITY`, `SOURCE_GAP`, `UNKNOWN_RULE`,
+`EXPECTED_DIFFERENCE` and `PENDING_WINDOW`. The corpus is synthetic and shares the
+generator of the suite above; it measures replay of bundles this deployment produced, not
+replay on independent installations.
+
 ## Honest limitations
 
 * The public split was used during development; the first run on it found two real
