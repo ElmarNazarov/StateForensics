@@ -4429,6 +4429,186 @@ paths:
             "application/problem+json":
               schema:
                 $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/findings/{finding}/experiments":
+    post:
+      tags:
+        - "recovery"
+      summary: "Run an approved controlled cause-injection lab experiment for one hypothesis (typed lab fault plus a control run without it; supports the hypothesis for that lab profile and fixture only)"
+      operationId: "post_v1_projects_project_findings_finding_experiments"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "finding"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "Idempotency-Key"
+          in: "header"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 200
+          description: "Same key + same input returns the same job; same key + different input is 409 CONFLICT"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ExperimentRequest"
+      responses:
+        "202":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+    get:
+      tags:
+        - "recovery"
+      summary: "Cause-injection experiments of a finding"
+      operationId: "get_v1_projects_project_findings_finding_experiments"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "finding"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Page"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/findings/{finding}/experiments/approvals":
+    post:
+      tags:
+        - "recovery"
+      summary: "Reviewer decision for one cause-injection experiment (bound to finding signature, hypothesis, fault and profile; expiring)"
+      operationId: "post_v1_projects_project_findings_finding_experiments_approvals"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "finding"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ExperimentApproval"
+      responses:
+        "201":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Object"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
   "/v1/projects/{project}/findings/{finding}/export":
     post:
       tags:
@@ -4821,6 +5001,60 @@ paths:
             "application/problem+json":
               schema:
                 $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/recovery-plans/{plan}/manifest":
+    get:
+      tags:
+        - "recovery"
+      summary: "ValidatedPlan manifest: versions, alternatives, action graph, effect diff, lab evidence, risks and the read-only validation recipe"
+      operationId: "get_v1_projects_project_recovery_plans_plan_manifest"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "plan"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ValidatedPlan"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
   "/v1/projects/{project}/recovery-plans/{plan}/export":
     post:
       tags:
@@ -4879,7 +5113,7 @@ paths:
     post:
       tags:
         - "recovery"
-      summary: "Re-reads the plan's approved sources (read-only snapshot pull; callers without ingest permission need snapshots newer than the plan) and re-reconciles: RESOLVED, STILL_MISMATCHED or INCONCLUSIVE"
+      summary: "Re-reads the plan's approved sources (read-only snapshot pull; callers without ingest permission need snapshots newer than the plan) and re-reconciles: VERIFIED_CURRENT_STATE, PARTIAL or UNKNOWN with a reason; re-checks unaffected invariants; never infers operator action"
       operationId: "post_v1_projects_project_recovery_plans_plan_verify_current_state"
       parameters:
         - name: "project"
@@ -5707,6 +5941,7 @@ components:
             - "ingest"
             - "reconcile"
             - "rehearse"
+            - "experiment"
         state:
           type: "string"
           enum:
@@ -5986,8 +6221,46 @@ components:
         profile:
           type: "string"
           default: "compose-demo@1"
+          enum:
+            - "compose-demo@1"
+            - "shipping-demo@1"
         seed:
           type: "integer"
+    ExperimentRequest:
+      type: "object"
+      required:
+        - "hypothesis_kind"
+      properties:
+        hypothesis_kind:
+          type: "string"
+        fault:
+          type: "string"
+          description: "typed lab fault; default: the profile's first fault that tests the hypothesis"
+        profile:
+          type: "string"
+          default: "compose-demo@1"
+    ExperimentApproval:
+      type: "object"
+      required:
+        - "hypothesis_kind"
+        - "decision"
+      properties:
+        hypothesis_kind:
+          type: "string"
+        fault:
+          type: "string"
+        profile:
+          type: "string"
+          default: "compose-demo@1"
+        decision:
+          type: "string"
+          enum:
+            - "approve"
+            - "reject"
+        comment:
+          type: "string"
+    ValidatedPlan:
+      $ref: "../schemas/plan/validated-plan.v1.schema.json"
     Bundle:
       type: "object"
       additionalProperties: true
@@ -6038,11 +6311,31 @@ components:
         status:
           type: "string"
           enum:
-            - "RESOLVED"
+            - "VERIFIED_CURRENT_STATE"
+            - "PARTIAL"
+            - "UNKNOWN"
+        reason:
+          type: "string"
+          enum:
             - "STILL_MISMATCHED"
             - "INCONCLUSIVE"
-            - "UNKNOWN"
+            - "NOT_EVALUATED"
+            - "UNAFFECTED_REGRESSION"
         details:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "object"
+            additionalProperties: true
+        changes:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "object"
+            additionalProperties: true
+        unaffected:
           type:
             - "array"
             - "null"

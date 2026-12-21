@@ -8,6 +8,8 @@ use sf_plan::verify::{Outbound, Target, Verdict, VerifyInput, verify};
 use sf_plan::*;
 use std::collections::BTreeMap;
 
+mod common;
+
 fn rules() -> RuleSpec {
     serde_json::from_value(json!({
         "authorities": [{"entityType": "order_line", "field": "quantity", "source": "erp", "version": 1}],
@@ -139,6 +141,7 @@ fn synthesis_ranks_and_rejects() {
         precondition_hash: None,
         constraints: Default::default(),
         proposals: vec![],
+        before: views(),
     };
     let r = synthesize(&req);
     assert_eq!(r.candidates.len(), 1);
@@ -164,6 +167,7 @@ fn model_simulation_verdicts() {
         precondition_hash: None,
         constraints: Default::default(),
         proposals: vec![],
+        before: views(),
     });
     let mut neg = r.rejected.iter().find(|c| c.actions[0].kind == ActionKind::CompensatingEvent).unwrap().actions.clone();
     neg[0].params.insert("qty".into(), "10".into());
@@ -178,6 +182,7 @@ fn model_simulation_verdicts() {
         targets: vec![Target { logical_id: "ol:1".into(), rule_id: "reserved-eq-qty".into() }],
         negative_control: Some(neg.clone()),
         precondition_hash: None,
+        controls: vec![],
     });
     assert_eq!(sim.verify.verdict, Verdict::ModelOnly, "{:#?}", sim.verify.checks);
     assert!(sim.verify.checks.iter().find(|c| c.name == "negative_control_fails").unwrap().passed);
@@ -194,6 +199,7 @@ fn model_simulation_verdicts() {
         targets: vec![Target { logical_id: "ol:1".into(), rule_id: "reserved-eq-qty".into() }],
         negative_control: None,
         precondition_hash: None,
+        controls: vec![],
     });
     assert_eq!(bad.verify.verdict, Verdict::Failed);
 }
@@ -220,7 +226,12 @@ fn lab_verdict_requires_every_guard() {
         lab_profile: Some("compose-demo@1".into()),
         policy_rejections: vec![],
         authority_ambiguous: false,
+        ..Default::default()
     };
+    // Every lab run (read-back baseline, controls, restart, reorder, newer version) is
+    // required for LAB_VERIFIED; with_lab_runs supplies a well-behaved adapter's runs.
+    assert_eq!(verify(&base).verdict, Verdict::Unknown, "lab mode without lab read-back and robustness runs");
+    let base = common::with_lab_runs(base);
     assert_eq!(verify(&base).verdict, Verdict::LabVerified);
     // Each missing guard prevents LAB_VERIFIED (SF-NFR-06: zero false LAB_VERIFIED).
     let variants: Vec<(VerifyInput, Verdict)> = vec![
@@ -231,6 +242,7 @@ fn lab_verdict_requires_every_guard() {
         (VerifyInput { outbound: vec![Outbound { channel: "c".into(), target: "https://smtp.example".into(), mocked: false }], ..base.clone() }, Verdict::Failed),
         (VerifyInput { idempotent_after: Some(views()), ..base.clone() }, Verdict::Failed),
         (VerifyInput { before: after.clone(), ..base.clone() }, Verdict::Unknown),
+        (VerifyInput { lab_before: Some(after.clone()), ..base.clone() }, Verdict::Unknown),
         (VerifyInput { policy_rejections: vec!["x".into()], ..base.clone() }, Verdict::PolicyDenied),
         (VerifyInput { authority_ambiguous: true, ..base.clone() }, Verdict::NeedsReview),
     ];
@@ -282,7 +294,9 @@ fn ambiguous_authority_needs_review() {
         lab_profile: Some("compose-demo@1".into()),
         policy_rejections: vec![],
         authority_ambiguous: false,
+        ..Default::default()
     };
+    let input = common::with_lab_runs(input);
     assert_eq!(verify(&input).verdict, Verdict::NeedsReview);
     // A second authority whose source has no record for the entity does not apply.
     let mut single = input.clone();
@@ -292,5 +306,6 @@ fn ambiguous_authority_needs_review() {
             e.sources.remove("planning");
         }
     }
+    let single = common::with_lab_runs(single);
     assert_eq!(verify(&single).verdict, Verdict::LabVerified);
 }

@@ -61,6 +61,13 @@ func NewJobs(s *Service) *Jobs {
 		}
 		return s.runRehearsal(ctx, job, req)
 	}
+	j.handlers["experiment"] = func(ctx context.Context, job *domain.Job) (any, error) {
+		var req experimentJob
+		if err := json.Unmarshal(job.Input, &req); err != nil {
+			return nil, err
+		}
+		return s.runExperiment(ctx, job, req)
+	}
 	return j
 }
 

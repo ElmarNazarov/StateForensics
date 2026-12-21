@@ -34,11 +34,30 @@ export interface RecoveryPlan {
   candidates?: unknown[] | null; rejected?: unknown[] | null; model_result?: Record<string, unknown>; approved_by?: string; approval_id?: string;
   expires_at?: string; created_by?: string; created_at?: string; live_state_warning?: string;
 }
-/** UNKNOWN: no verification target was evaluated, so nothing can be said about the current state. */
-export type VerifyStatus = "RESOLVED" | "STILL_MISMATCHED" | "INCONCLUSIVE" | "UNKNOWN";
+/**
+ * VERIFIED_CURRENT_STATE: every target invariant passes and no other invariant of the case
+ * regressed. PARTIAL: some, not all, hold (see `reason`). UNKNOWN: nothing can be said about
+ * the current state (see `reason`). Former values: RESOLVED → VERIFIED_CURRENT_STATE;
+ * STILL_MISMATCHED → UNKNOWN or PARTIAL with reason STILL_MISMATCHED; INCONCLUSIVE → UNKNOWN or
+ * PARTIAL with reason INCONCLUSIVE; UNKNOWN → UNKNOWN with reason NOT_EVALUATED.
+ */
+/** A controlled lab cause-injection experiment (§8.4); supports a hypothesis for one lab profile and fixture version only. */
+export interface Experiment {
+  id: string; project_id?: string; finding_id: string; finding_signature?: string; hypothesis_kind: string; fault: string; profile: string;
+  fixture_version: string; status: "COMPLETED" | "ERROR"; reproduced: boolean; checks: unknown[] | null; environment?: Record<string, unknown>;
+  state_digests?: Record<string, string>; artifact?: string; approval_id?: string; job_id?: string; note: string; created_by?: string;
+  started_at?: string; finished_at?: string;
+}
+export interface ExperimentRequest { hypothesis: string; fault?: string; profile?: string }
+export type VerifyStatus = "VERIFIED_CURRENT_STATE" | "PARTIAL" | "UNKNOWN";
+export type VerifyReason = "STILL_MISMATCHED" | "INCONCLUSIVE" | "NOT_EVALUATED" | "UNAFFECTED_REGRESSION";
 export interface VerificationResult {
-  id: string; project_id?: string; plan_id: string; status: VerifyStatus; snapshot_digest?: string; created_at?: string; note: string;
+  id: string; project_id?: string; plan_id: string; status: VerifyStatus; reason?: VerifyReason; snapshot_digest?: string; created_at?: string; note: string;
   details: { logical_id: string; rule_id: string; category: string }[] | null;
+  /** Each target's outcome and field values at plan time (before) and now (after); no operator action is inferred. */
+  changes?: Record<string, unknown>[] | null;
+  /** The other invariants of the case entities that passed at plan time, re-checked now. */
+  unaffected?: { logical_id: string; rule_id: string; before: string; after: string }[] | null;
   /** Source id → the ingest batch (snapshot) this verification read. */
   source_batches?: Record<string, string>;
 }
@@ -70,6 +89,13 @@ const TERMINAL: JobState[] = ["SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED"];
 const enc = encodeURIComponent;
 
 export interface ClientOptions { fetch?: typeof fetch; timeoutMs?: number }
+
+function experimentBody(o: ExperimentRequest): Record<string, string> {
+  const b: Record<string, string> = { hypothesis_kind: o.hypothesis };
+  if (o.fault) b.fault = o.fault;
+  if (o.profile) b.profile = o.profile;
+  return b;
+}
 
 export class Client {
   private f: typeof fetch;
@@ -165,6 +191,20 @@ export class Client {
   async trials(project: string, plan: string) { return (await this.request<Page<Record<string, unknown>>>("GET", this.p(project, "recovery-plans", plan, "trials"))).items; }
   verifyCurrentState(project: string, plan: string) {
     return this.request<VerificationResult>("POST", this.p(project, "recovery-plans", plan, "verify-current-state"));
+  }
+  /** The ValidatedPlan manifest of a lab-verified plan (schemas/plan/validated-plan.v1). */
+  planManifest(project: string, plan: string) { return this.request<Record<string, unknown>>("GET", this.p(project, "recovery-plans", plan, "manifest")); }
+  /** Approve (or reject) one lab cause-injection experiment; a reviewer other than the requester must approve. */
+  approveExperiment(project: string, finding: string, opts: ExperimentRequest & { comment?: string; reject?: boolean }) {
+    return this.request<Record<string, unknown>>("POST", this.p(project, "findings", finding, "experiments", "approvals"),
+      { ...experimentBody(opts), decision: opts.reject ? "reject" : "approve", comment: opts.comment ?? "" });
+  }
+  /** Start an approved experiment in the lab (job kind `experiment`). Never touches a production source. */
+  runExperiment(project: string, finding: string, opts: ExperimentRequest, idempotencyKey?: string) {
+    return this.request<Job>("POST", this.p(project, "findings", finding, "experiments"), experimentBody(opts), this.idem(idempotencyKey));
+  }
+  async experiments(project: string, finding: string) {
+    return (await this.request<Page<Experiment>>("GET", this.p(project, "findings", finding, "experiments"))).items;
   }
   exportPlan(project: string, plan: string) { return this.request<Record<string, unknown>>("POST", this.p(project, "recovery-plans", plan, "export")); }
   downloadBundle(project: string, bundle: string) { return this.request<Uint8Array>("GET", this.p(project, "bundles", bundle, "download")); }
