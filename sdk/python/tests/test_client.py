@@ -23,6 +23,10 @@ class Fake(BaseHTTPRequestHandler):
 
     def do_GET(self):
         Fake.calls.append(("GET", self.path, self.headers.get("Authorization")))
+        if self.path == "/v1/projects/p/findings/f1/experiments":
+            return self._send(200, {"items": [{"id": "exp_1", "status": "COMPLETED", "reproduced": True, "fault": "handler_failure"}]})
+        if self.path == "/v1/projects/p/recovery-plans/plan_1/manifest":
+            return self._send(200, {"schema": "stateforensics.validated-plan.v1", "plan_id": "plan_1"})
         if self.path.startswith("/v1/jobs/job_1"):
             return self._send(200, {"id": "job_1", "state": "SUCCEEDED", "result": {"reconciliation_id": "rec_1"}})
         if self.path == "/v1/projects/p%2F1/findings?category=CONFIRMED_MISMATCH":
@@ -36,6 +40,10 @@ class Fake(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n) or b"{}")
         Fake.calls.append(("POST", self.path, self.headers.get("Idempotency-Key"), body))
+        if self.path == "/v1/projects/p/findings/f1/experiments/approvals":
+            return self._send(201, {"id": "apr_1", "subject_kind": "experiment", "scope": "lab_experiment", "decision": body.get("decision")})
+        if self.path == "/v1/projects/p/findings/f1/experiments":
+            return self._send(202, {"id": "job_9", "state": "QUEUED", "kind": "experiment"})
         if self.path.endswith("/reconciliations"):
             return self._send(202, {"id": "job_1", "state": "QUEUED"})
         if self.path.endswith("/approvals"):
@@ -69,6 +77,21 @@ def test_problem_json_becomes_api_error(client):
     with pytest.raises(APIError) as e:
         client.finding("p", "missing")
     assert e.value.code == "NOT_FOUND"
+
+
+def test_experiments_and_manifest(client):
+    apr = client.approve_experiment("p", "f1", "downstream_processing_failure", fault="handler_failure", comment="lab only")
+    assert apr["scope"] == "lab_experiment"
+    post = [c for c in Fake.calls if c[0] == "POST"][-1]
+    assert post[3] == {"hypothesis_kind": "downstream_processing_failure", "fault": "handler_failure", "decision": "approve", "comment": "lab only"}
+    job = client.run_experiment("p", "f1", "downstream_processing_failure", profile="compose-demo@1", idempotency_key="k9")
+    assert job.state == "QUEUED"
+    post = [c for c in Fake.calls if c[0] == "POST"][-1]
+    assert post[2] == "k9" and post[3] == {"hypothesis_kind": "downstream_processing_failure", "profile": "compose-demo@1"}
+    exps = client.experiments("p", "f1")
+    assert exps[0]["reproduced"] is True and exps[0]["status"] == "COMPLETED"
+    assert client.plan_manifest("p", "plan_1")["plan_id"] == "plan_1"
+    assert client.approve_experiment("p", "f1", "h", reject=True)["decision"] == "reject"
 
 
 def test_no_live_execution_surface():
