@@ -326,7 +326,9 @@ func budgetError(limit int, per map[string]int) error {
 	for k := range per {
 		names = append(names, k)
 	}
-	sort.Slice(names, func(i, j int) bool { return per[names[i]] > per[names[j]] || per[names[i]] == per[names[j]] && names[i] < names[j] })
+	sort.Slice(names, func(i, j int) bool {
+		return per[names[i]] > per[names[j]] || per[names[i]] == per[names[j]] && names[i] < names[j]
+	})
 	parts := make([]string, 0, len(names))
 	for _, k := range names {
 		parts = append(parts, fmt.Sprintf("%s=%d", k, per[k]))
