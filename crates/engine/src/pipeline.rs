@@ -308,6 +308,7 @@ fn match_cfg(name: &str, spec: &EntityTypeSpec) -> EntityTypeCfg {
 
 pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     let events = as_of_cutoff(load_events(r)?, r)?;
+    let event_count = events.iter().filter(|(_, ph)| *ph == Phase::AtCutoff).count();
     let mut ets: BTreeMap<String, EntityTypeSpec> = BTreeMap::new();
     for (name, v) in &r.rules.entity_types {
         let spec: EntityTypeSpec = serde_json::from_value(v.clone()).map_err(|e| format!("entityTypes.{name}: {e}"))?;
@@ -432,6 +433,15 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         parents.extend(m.parents.clone());
         matching.push(EntityTypeMatch { entity_type: et_name.clone(), stats: m.stats, conflicts: m.conflicts, review_queue: m.review_queue, unresolved, digest: m.digest });
     }
+    // Events of no bound entity type (outbox rows, messages) are context for a focused graph.
+    let focus_context: Vec<CanonicalEvent> = if r.focus.is_empty() {
+        Vec::new()
+    } else {
+        let bound = |e: &CanonicalEvent| ets.values().any(|spec| spec.sources.get(&e.source).is_some_and(|b| b.entity_type == e.entity_type));
+        events.iter().filter(|(e, ph)| *ph == Phase::AtCutoff && !bound(e)).map(|(e, _)| CanonicalEvent { logical_entity_id: None, ..e.clone() }).collect()
+    };
+    // The input events are no longer needed: the mapped copies carry everything projected.
+    drop(events);
     let projected = project_events(&mapped_events);
     let et_of: BTreeMap<&str, &str> = mapped_events.iter().filter_map(|e| e.logical_entity_id.as_deref().map(|l| (l, e.entity_type.as_str()))).collect();
     let views: Vec<EntityView> = projected
@@ -444,12 +454,18 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
             sources,
         })
         .collect();
+    // Without views, events or a focus in the output, the mapped events and the views are
+    // only reconcile input: move them instead of keeping copies alive (peak memory, SF-NFR-01).
+    let keep_events = r.include_events || !r.focus.is_empty();
+    let mapped_events = if keep_events { mapped_events } else { Vec::new() };
+    let entity_count = views.len();
+    let (entities, views) = if r.include_views || !r.focus.is_empty() { (views.clone(), views) } else { (views, Vec::new()) };
     let mut case_inputs = r.include_views.then(|| CaseInputs { unresolved: unresolved_sources.clone(), orphaned: orphaned.clone(), unknown_at_cutoff: unknown_at_cutoff.clone() });
     let rec = reconcile_with(
         &ReconcileInput {
             rules: r.rules.clone(),
             cutoff: r.cutoff.clone(),
-            entities: views.clone(),
+            entities,
             completeness: r.completeness.clone(),
             previous: r.previous.clone(),
             include_matched: r.include_matched,
@@ -460,15 +476,11 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         &ReconcileOptions { finding_scope: r.finding_scope.clone() },
     )?;
     let digest = sha256_ref(&(matching.iter().map(|m| &m.digest).collect::<Vec<_>>(), &rec.digest));
-    let entity_count = views.len();
     let mut focus_truncated = false;
     let (views, mapped_events) = if r.focus.is_empty() {
         (views, mapped_events)
     } else {
-        // Events of no bound entity type (outbox rows, messages) are context for the graph.
-        let bound = |e: &CanonicalEvent| ets.values().any(|spec| spec.sources.get(&e.source).is_some_and(|b| b.entity_type == e.entity_type));
-        let context: Vec<CanonicalEvent> = events.iter().filter(|(e, ph)| *ph == Phase::AtCutoff && !bound(e)).map(|(e, _)| CanonicalEvent { logical_entity_id: None, ..e.clone() }).collect();
-        let (v, ev, cut) = focus_filter(&r.focus, views, mapped_events, context, &parents);
+        let (v, ev, cut) = focus_filter(&r.focus, views, mapped_events, focus_context, &parents);
         focus_truncated = cut;
         (v, ev)
     };
@@ -489,7 +501,7 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         matching,
         parents,
         entity_count,
-        event_count: events.iter().filter(|(_, ph)| *ph == Phase::AtCutoff).count(),
+        event_count,
         views: r.include_views.then_some(views),
         events: r.include_events.then_some(mapped_events),
         case_inputs,
