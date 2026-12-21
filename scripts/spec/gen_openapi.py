@@ -96,7 +96,7 @@ ROUTES = [
     ("get", "/v1/projects/{project}/findings/{finding}", "findings", "A finding with evidence references", None, 200, "Finding", ""),
     ("get", "/v1/projects/{project}/findings/{finding}/timeline", "findings", "Partial-order timeline of the latest investigation", None, 200, "Object", ""),
     ("get", "/v1/projects/{project}/findings/{finding}/graph", "findings", "Evidence graph of the latest investigation", None, 200, "Object", ""),
-    ("get", "/v1/projects/{project}/findings/{finding}/hypotheses", "findings", "Evidence-classed hypotheses, rejected AI proposals and impact", None, 200, "Object", ""),
+    ("get", "/v1/projects/{project}/findings/{finding}/hypotheses", "findings", "Evidence-classed hypotheses, rejected AI proposals, impact and divergence point", None, 200, "Object", ""),
     ("post", "/v1/projects/{project}/findings/{finding}/investigate", "findings", "Build graph, timeline and hypotheses (AI only if enabled)", "InvestigateRequest", 201, "Object", ""),
     ("post", "/v1/projects/{project}/findings/{finding}/review", "findings", "Record a disposition", "Disposition", 200, "Finding", ""),
     ("post", "/v1/projects/{project}/findings/{finding}/recovery-plans", "recovery", "Synthesize typed recovery candidates and run the model (at most MODEL_ONLY)", None, 201, "RecoveryPlan", ""),

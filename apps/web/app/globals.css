@@ -686,6 +686,28 @@ input.mono {
 .tnode.is-hi .tnode-mark {
   fill: var(--ink);
 }
+.tnode-divergence {
+  fill: none;
+  stroke: var(--bad);
+  stroke-width: 2;
+}
+.tnode.is-unordered .tnode-mark {
+  stroke-dasharray: 2 2;
+}
+.tnode.is-flagged .tnode-mark {
+  stroke: var(--bad);
+  stroke-width: 2;
+}
+.legend-divergence {
+  fill: none;
+  stroke: var(--bad);
+  stroke-width: 2;
+}
+.linked-impact ul {
+  list-style: none;
+  padding: 0;
+  gap: 16px;
+}
 .tnode.is-missing .tnode-mark {
   fill: none;
   stroke: var(--bad);

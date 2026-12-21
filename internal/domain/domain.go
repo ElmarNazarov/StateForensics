@@ -667,6 +667,9 @@ type Investigation struct {
 	Hypotheses json.RawMessage `json:"hypotheses"`
 	RejectedAI json.RawMessage `json:"rejected_ai,omitempty"`
 	Impact     json.RawMessage `json:"impact"`
+	// Divergence is the candidate divergence point of the finding (earliest violated state or
+	// missing expected event within the comparable window); absent on older investigations.
+	Divergence json.RawMessage `json:"divergence,omitempty"`
 	AIUsed     bool            `json:"ai_used"`
 	CreatedAt  time.Time       `json:"created_at"`
 }

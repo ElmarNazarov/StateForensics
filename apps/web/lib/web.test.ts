@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { en, ru } from "./dict.ts";
 import { CATEGORIES, meta, typedValue, short, findingExportable } from "./status.ts";
 import { layout, edgeStrength } from "./timeline.ts";
+import { divergenceNodes, linkedRows, type LinkedRow } from "./evidence.ts";
 import { ApiError, CSRF_HEADER, closeSession, currentSession, fetchBlob, openSession, sessionInit } from "./http.ts";
 import { chainCheck } from "./audit.ts";
 import { aiToggleBody } from "./ai.ts";
@@ -62,6 +63,53 @@ test("missing events become hollow nodes after the last observed layer", () => {
   const maxObserved = Math.max(...l.nodes.filter((n) => !n.missing).map((n) => n.x));
   assert.ok(m!.x > maxObserved);
   assert.equal(edgeStrength("identity"), null);
+});
+
+// SF-FR-20: cycle members have no position in the partial order and flagged entries are marked.
+test("layout marks cycle members as unordered and keeps conflict flags of entries", () => {
+  const l = layout(
+    [
+      { node: "ev:a:1", source: "a", layer: 0, kind: "event", ordered: false, conflict_flags: ["cycle"] },
+      { node: "ev:a:2", source: "a", layer: 0, kind: "event", ordered: false, conflict_flags: ["cycle"] },
+      { node: "ev:b:1", source: "b", layer: 1, kind: "event", conflict_flags: ["clock_conflict"] },
+      { node: "ev:b:2", source: "b", layer: 2, kind: "event" },
+    ],
+    { edges: [{ src: "ev:a:1", dst: "ev:b:1", edge_kind: "explicit_causation", confidence: "observed", conflict_flags: ["clock_conflict"] }] },
+  );
+  const n = (id: string) => l.nodes.find((x) => x.node === id)!;
+  assert.equal(n("ev:a:1").unordered, true);
+  assert.equal(n("ev:b:1").unordered, false);
+  assert.deepEqual(n("ev:b:1").flags, ["clock_conflict"]);
+  assert.deepEqual(n("ev:b:2").flags, []);
+  assert.equal(l.edges[0].conflict, true);
+});
+
+// SF-FR-21: the divergence point (and what it is incomparable with) is what the timeline marks.
+test("divergence nodes: the point plus incomparable candidates; nothing for unknown or none", () => {
+  assert.deepEqual(divergenceNodes({ kind: "failure_event", node: "ev:a:1", order: "incomparable", incomparable_with: ["ev:b:1"] }), ["ev:a:1", "ev:b:1"]);
+  assert.deepEqual(divergenceNodes({ kind: "failure_event", node: "ev:a:1", order: "single" }), ["ev:a:1"]);
+  assert.deepEqual(divergenceNodes({ kind: "unknown", node: null, order: "single" }), []);
+  assert.deepEqual(divergenceNodes(null), []);
+  assert.deepEqual(divergenceNodes(undefined), []);
+});
+
+// SF-FR-24: linked impact counts are a lower bound unless the engine says the linkage is complete.
+test("linked impact rows never present an incomplete linkage as a total", () => {
+  const inc = linkedRows({ anchors: [], linked_count: 3, affected_count: 1, uncertain_count: 2, complete: false, statement: "" });
+  assert.deepEqual(inc.map((r: LinkedRow) => [r.status, r.count]), [["linked", 3], ["affected", 1], ["uncertain", 2]]);
+  assert.ok(inc.every((r: LinkedRow) => r.atLeast), "incomplete linkage is a lower bound");
+  const done = linkedRows({ anchors: [], linked_count: 2, affected_count: 2, unaffected_count: 0, complete: true, statement: "" });
+  assert.deepEqual(done.map((r: LinkedRow) => [r.status, r.count]), [["linked", 2], ["affected", 2], ["unaffected", 0]]);
+  assert.ok(done.every((r: LinkedRow) => !r.atLeast));
+  assert.deepEqual(linkedRows(undefined), []);
+});
+
+// SF-FR-19: producer -> consumer and business change -> outbox links are explicit causation;
+// membership in a correlation group, trace or handler orders nothing and is not drawn.
+test("producer/consumer and outbox edges are causal; membership edges are not drawn", () => {
+  assert.equal(edgeStrength("producer_consumer"), "causal");
+  assert.equal(edgeStrength("outbox"), "causal");
+  for (const k of ["correlation", "trace_member", "handled_by"]) assert.equal(edgeStrength(k), null, k);
 });
 
 // The audit hash chain is global (all projects share one sequence); a project view only
