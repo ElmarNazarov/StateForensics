@@ -81,14 +81,12 @@ func cmdExperiment(a *app) *cobra.Command {
 			Reproduced   bool   `json:"reproduced"`
 		}
 		_ = json.Unmarshal(job.Result, &res)
-		var list struct {
-			Items []map[string]any `json:"items"`
-		}
-		if err := cl.Get(ctx, client.P(p, "findings", args[0], "experiments"), &list); err != nil {
+		list, err := client.ListAll[map[string]any](ctx, cl, client.P(p, "findings", args[0], "experiments"))
+		if err != nil {
 			return err
 		}
 		var exp map[string]any
-		for _, e := range list.Items {
+		for _, e := range list {
 			if e["id"] == res.ExperimentID {
 				exp = e
 			}
@@ -120,14 +118,12 @@ func cmdExperiment(a *app) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		var out struct {
-			Items []map[string]any `json:"items"`
-		}
-		if err := cl.Get(ctx, client.P(p, "findings", args[0], "experiments"), &out); err != nil {
+		items, err := client.ListAll[map[string]any](ctx, cl, client.P(p, "findings", args[0], "experiments"))
+		if err != nil {
 			return err
 		}
-		a.print(out, func(w io.Writer) {
-			for _, e := range out.Items {
+		a.print(map[string]any{"items": items}, func(w io.Writer) {
+			for _, e := range items {
 				fmt.Fprintf(w, "%v\t%v\t%v\t%v\treproduced=%v\n", e["id"], e["hypothesis_kind"], e["fault"], e["profile"], e["reproduced"])
 			}
 		})
