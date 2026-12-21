@@ -15,6 +15,20 @@ Typed values, exact decimals, explicit time zones and nulls, approved unit/curre
 - **SF-T-08** — Decimal/time/null/leading ID normalization explicit and deterministic (FR08/13)
 - **SF-T-13** — unit/currency mismatches with missing mapping rule unknown, no guessed conversion (FR13/14)
 
+## Semantics fixed by this feature
+
+- **Collections (§8.2).** Field types `list` and `set` read a JSON array of scalars whose
+  element type is declared in `items`. A list keeps order; a set is stored in canonical
+  order (by canonical element key) without duplicates, so equal sets in a different order
+  or with repeated elements are the same value. Nested arrays, objects and collection
+  elements are quarantined; key fields must be scalar. A list never equals a set.
+- **Conversions (SF-FR-13, SF-T-13).** A rate applies only inside its validity
+  (`validFrom`/`asOf` inclusive, `validTo` exclusive) at the evaluation cutoff; the highest
+  approved valid version wins; two valid entries of that version with different rates are
+  ambiguous. No valid approved rate is `UNKNOWN_RULE`, never an implicit conversion.
+- **Tolerance.** `tolerance.scale` rounds both operands half-to-even before `eq`/`ne`, then
+  `tolerance.abs` applies; reported values stay exact.
+
 ## Out of scope
 
 - Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).

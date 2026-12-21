@@ -305,4 +305,68 @@ mod tests {
         let lim = BundleLimits { max_ratio: 100, ..Default::default() };
         assert!(matches!(verify_bundle(&buf.into_inner(), &[], lim), Err(BundleError::Limit(_))));
     }
+
+    mod props {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn entries_of(z: &[u8]) -> Vec<(String, String)> {
+            let mut za = zip::ZipArchive::new(Cursor::new(z.to_vec())).unwrap();
+            (0..za.len())
+                .map(|i| {
+                    let mut f = za.by_index(i).unwrap();
+                    let name = f.name().unwrap().to_string();
+                    let mut s = String::new();
+                    f.read_to_string(&mut s).unwrap();
+                    (name, s)
+                })
+                .collect()
+        }
+
+        fn rezip(entries: &[(String, String)]) -> Vec<u8> {
+            let mut buf = Cursor::new(Vec::new());
+            {
+                let mut zw = zip::ZipWriter::new(&mut buf);
+                let o = zip::write::SimpleFileOptions::default();
+                for (n, c) in entries {
+                    zw.start_file(n.as_str(), o).unwrap();
+                    zw.write_all(c.as_bytes()).unwrap();
+                }
+                zw.finish().unwrap();
+            }
+            buf.into_inner()
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(32))]
+            /// SF-NFR-19 / SF-NFR-05: for any set of exportable files the signed manifest does
+            /// not depend on the order the files are given in, the bundle round-trips exactly,
+            /// and changing any listed file or adding an unlisted one is always detected.
+            #[test]
+            fn bundle_round_trips_independent_of_order_and_detects_tampering(
+                files in proptest::collection::btree_map("f/[a-z]{1,8}(/[a-z]{1,8})?\\.json", "[a-z0-9 ,{}]{0,48}", 1..6),
+                pick in any::<proptest::sample::Index>(),
+                extra in "[a-z0-9]{1,8}",
+            ) {
+                let (sk, pk) = generate_keypair();
+                let keys = std::slice::from_ref(&pk);
+                let list: Vec<BundleFile> = files.iter().map(|(p, c)| file(p, c)).collect();
+                let mut rev = list.clone();
+                rev.reverse();
+                let z = create_bundle(manifest(), &list, &sk).unwrap();
+                let a = verify_bundle(&z, keys, BundleLimits::default()).unwrap();
+                let b = verify_bundle(&create_bundle(manifest(), &rev, &sk).unwrap(), keys, BundleLimits::default()).unwrap();
+                prop_assert_eq!(&a.manifest, &b.manifest);
+                prop_assert_eq!(&a.files, &files);
+                let mut ents = entries_of(&z);
+                prop_assert_eq!(ents[0].0.as_str(), "manifest.json");
+                let i = 1 + pick.index(ents.len() - 1);
+                ents[i].1.push_str(&extra);
+                prop_assert!(matches!(verify_bundle(&rezip(&ents), keys, BundleLimits::default()), Err(BundleError::Integrity(_))));
+                let mut ents = entries_of(&z);
+                ents.push((format!("zz/{extra}.json"), "{}".into()));
+                prop_assert!(matches!(verify_bundle(&rezip(&ents), keys, BundleLimits::default()), Err(BundleError::Integrity(_))));
+            }
+        }
+    }
 }

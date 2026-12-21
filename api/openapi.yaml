@@ -2632,7 +2632,7 @@ paths:
     get:
       tags:
         - "reconciliation"
-      summary: "Findings of a reconciliation (filters: category, rule_id, cursor, limit)"
+      summary: "Findings this reconciliation reported, immutable (filters: category, rule_id, status, source, cursor, limit)"
       operationId: "get_v1_projects_project_reconciliations_rec_findings"
       parameters:
         - name: "project"
@@ -2853,7 +2853,7 @@ paths:
     get:
       tags:
         - "findings"
-      summary: "Findings (filters: category, rule_id, reconciliation_id, include_superseded, cursor, limit)"
+      summary: "Findings (filters: category, rule_id, status, source, cutoff, reconciliation_id, include_superseded, cursor, limit)"
       operationId: "get_v1_projects_project_findings"
       parameters:
         - name: "project"
@@ -4466,7 +4466,7 @@ components:
         entries:
           type: "array"
           items:
-            $ref: "../schemas/crosswalk/crosswalk.v1.schema.json"
+            $ref: "../schemas/crosswalk/crosswalk.v1.schema.json#/$defs/entry"
         replace:
           type: "boolean"
         reason:

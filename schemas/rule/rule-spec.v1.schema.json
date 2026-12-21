@@ -88,7 +88,12 @@
                 "type": "string"
               }
             }
-          }
+          },
+          "additionalProperties": false,
+          "required": [
+            "entityType",
+            "key"
+          ]
         },
         "sources": {
           "type": "object",
@@ -123,16 +128,19 @@
                     "lower",
                     "strip-leading-zeros-forbidden",
                     "none"
-                  ]
+                  ],
+                  "description": "none and strip-leading-zeros-forbidden keep the key text as is (leading zeros are significant); trim, upper and lower are applied to the key part."
                 }
               },
               "useCrosswalk": {
                 "type": "boolean"
               }
-            }
+            },
+            "additionalProperties": false
           }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "authority": {
       "type": "object",
@@ -165,17 +173,23 @@
               "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "minItems": 1
             }
-          }
+          },
+          "additionalProperties": false,
+          "required": [
+            "field",
+            "in"
+          ]
         },
         "validFrom": {
           "type": "string",
-          "format": "date-time"
+          "description": "RFC 3339 instant or YYYY-MM-DD (midnight UTC); validFrom inclusive, validTo exclusive."
         },
         "validTo": {
           "type": "string",
-          "format": "date-time"
+          "description": "RFC 3339 instant or YYYY-MM-DD (midnight UTC); validFrom inclusive, validTo exclusive."
         },
         "status": {
           "enum": [
@@ -184,7 +198,9 @@
             "revoked"
           ]
         }
-      }
+      },
+      "additionalProperties": false,
+      "description": "Exactly one approved authority may apply per (entityType, field) at any instant: overlapping validity windows must be gated on disjoint states of one lifecycle field of the same source (validated); otherwise the evaluation is UNKNOWN_RULE."
     },
     "conversion": {
       "type": "object",
@@ -207,7 +223,8 @@
           "pattern": "^[0-9]+(\\.[0-9]+)?$"
         },
         "asOf": {
-          "type": "string"
+          "type": "string",
+          "description": "Instant the rate was fixed; where the validity starts when validFrom is absent."
         },
         "version": {
           "type": "integer"
@@ -218,8 +235,18 @@
             "approved",
             "revoked"
           ]
+        },
+        "validFrom": {
+          "type": "string",
+          "description": "RFC 3339 instant or YYYY-MM-DD (inclusive)."
+        },
+        "validTo": {
+          "type": "string",
+          "description": "RFC 3339 instant or YYYY-MM-DD (exclusive)."
         }
-      }
+      },
+      "additionalProperties": false,
+      "description": "Approved rate valid at the reconciliation cutoff (highest version among the valid ones). No valid approved rate: UNKNOWN_RULE, never an implicit conversion."
     },
     "invariant": {
       "type": "object",
@@ -261,12 +288,18 @@
         },
         "tolerance": {
           "type": "object",
+          "additionalProperties": false,
           "properties": {
             "abs": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]+)?$",
+              "description": "Largest absolute difference still equal (after rounding to scale)."
             },
             "scale": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 28,
+              "description": "eq/ne round both operands to this many fractional digits (half to even) before comparing; reported values are exact."
             }
           }
         },
@@ -293,13 +326,39 @@
           ]
         },
         "negativeControl": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "at",
+            "sources"
+          ],
+          "description": "A known-bad state the invariant must flag. validate_rules evaluates it: the precondition must hold and the result must be CONFIRMED_MISMATCH, otherwise the rule set is refused.",
+          "properties": {
+            "description": {
+              "type": "string"
+            },
+            "at": {
+              "type": "string",
+              "description": "Evaluation instant (RFC 3339)."
+            },
+            "sources": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/value"
+                }
+              }
+            }
+          }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "expr": {
       "type": "object",
-      "description": "Typed AST: {op, args} | {field, source} | {authority} | {lit} | {children: {entityType, field, source}, agg}",
+      "description": "Typed AST: {op, args} | {field, source} | {authority} | {lit} | {children: {entityType, field, source}, agg}. within: two decimals (tolerance in their unit) or two timestamps (tolerance in seconds, unit s). in: membership, or subset for a list/set operand. contains: list/set membership.",
       "properties": {
         "op": {
           "enum": [
@@ -315,6 +374,7 @@
             "present",
             "absent",
             "in",
+            "contains",
             "add",
             "sub",
             "mul",
@@ -338,7 +398,7 @@
           "type": "string"
         },
         "lit": {
-          "type": "object"
+          "$ref": "#/$defs/value"
         },
         "set": {
           "type": "array"
@@ -352,7 +412,24 @@
           ]
         },
         "children": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entityType",
+            "field",
+            "source"
+          ],
+          "properties": {
+            "entityType": {
+              "type": "string"
+            },
+            "field": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          }
         },
         "allowed": {
           "type": "array",
@@ -365,7 +442,8 @@
             "maxItems": 2
           }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "matching": {
       "type": "object",
@@ -380,7 +458,8 @@
               "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "description": "Required (at least one) when enabled: no global all-pairs comparison."
             },
             "features": {
               "type": "array",
@@ -404,7 +483,12 @@
                   "param": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
               }
             },
             "threshold": {
@@ -416,11 +500,47 @@
             "maxCandidates": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 1000
+              "maximum": 1000,
+              "description": "Best candidates kept after scoring the whole block. Default 50."
+            },
+            "maxBlockSize": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000,
+              "description": "A record whose block holds more targets is not scored (explicit limit entry). Default 1000."
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
+    },
+    "value": {
+      "type": "object",
+      "required": [
+        "t"
+      ],
+      "description": "Canonical value: {t: str|id|dec|bool|time|null|absent|list|set, v, unit?}.",
+      "properties": {
+        "t": {
+          "enum": [
+            "absent",
+            "null",
+            "str",
+            "id",
+            "dec",
+            "bool",
+            "time",
+            "list",
+            "set"
+          ]
+        },
+        "v": {},
+        "unit": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "description": "Rule document accepted by POST /v1/projects/{project}/rulesets. The project comes from the URL."

@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/stateforensics/stateforensics/internal/auth"
 	"github.com/stateforensics/stateforensics/internal/domain"
@@ -60,15 +63,20 @@ func (s *Service) CreateRuleSet(ctx context.Context, project string, doc RuleDoc
 	_, _ = s.Store.List(ctx, storage.KRuleSet, project, storage.ListQuery{Where: map[string]any{"name": doc.Name}, Limit: 10000}, &prev)
 	doc.Version = len(prev) + 1
 	var v struct {
-		Valid  bool     `json:"valid"`
-		Errors []string `json:"errors"`
+		Valid    bool     `json:"valid"`
+		Errors   []string `json:"errors"`
+		Warnings []string `json:"warnings"`
 	}
-	if err := s.Engine.Call(ctx, "validate_rules", map[string]any{"rules": doc.engineRules()}, &v); err != nil {
+	var matching any
+	if len(doc.Matching) > 0 {
+		matching = doc.Matching
+	}
+	if err := s.Engine.Call(ctx, "validate_rules", map[string]any{"rules": doc.engineRules(), "matching": matching}, &v); err != nil {
 		return domain.RuleSet{}, AsError(err)
 	}
-	// Pipeline-level check: entity type mappings must parse.
+	// Pipeline-level check: entity type mappings and the matching policy must parse.
 	var dry struct{}
-	if err := s.Engine.Call(ctx, "pipeline", map[string]any{"rules": doc.engineRules(), "events": []any{}, "cutoff": "2000-01-01T00:00:00Z"}, &dry); err != nil {
+	if err := s.Engine.Call(ctx, "pipeline", map[string]any{"rules": doc.engineRules(), "matching": matching, "events": []any{}, "cutoff": "2000-01-01T00:00:00Z"}, &dry); err != nil {
 		v.Valid = false
 		v.Errors = append(v.Errors, AsError(err).Message)
 	}
@@ -82,7 +90,7 @@ func (s *Service) CreateRuleSet(ctx context.Context, project string, doc RuleDoc
 		}
 	}
 	spec, _ := json.Marshal(doc)
-	rs := domain.RuleSet{ID: domain.NewID("rs"), ProjectID: project, Name: doc.Name, Version: doc.Version, Spec: spec, Hash: hashJSON(doc.engineRules()), Status: "draft", CreatedBy: p.Subject, CreatedAt: s.Now(), Errors: v.Errors}
+	rs := domain.RuleSet{ID: domain.NewID("rs"), ProjectID: project, Name: doc.Name, Version: doc.Version, Spec: spec, Hash: hashJSON(doc.engineRules()), Status: "draft", CreatedBy: p.Subject, CreatedAt: s.Now(), Errors: v.Errors, Warnings: v.Warnings}
 	if !v.Valid {
 		rs.Status = "invalid"
 	}
@@ -167,6 +175,21 @@ func (s *Service) latestCrosswalk(ctx context.Context, project string) (domain.C
 	return best, nil
 }
 
+// crosswalkRevision returns revision rev (0: the empty crosswalk before any revision).
+func (s *Service) crosswalkRevision(ctx context.Context, project string, rev int) (domain.CrosswalkRevision, error) {
+	if rev == 0 {
+		return domain.CrosswalkRevision{Entries: []domain.CrosswalkEntry{}}, nil
+	}
+	var revs []domain.CrosswalkRevision
+	if _, err := s.Store.List(ctx, storage.KCrosswalk, project, storage.ListQuery{Where: map[string]any{"revision": rev}, Limit: 1000}, &revs); err != nil {
+		return domain.CrosswalkRevision{}, err
+	}
+	if len(revs) != 1 {
+		return domain.CrosswalkRevision{}, storage.ErrNotFound
+	}
+	return revs[0], nil
+}
+
 func (s *Service) GetCrosswalk(ctx context.Context, project string) (domain.CrosswalkRevision, error) {
 	if _, err := s.authorize(ctx, project, auth.EvidenceRead); err != nil {
 		return domain.CrosswalkRevision{}, err
@@ -190,6 +213,15 @@ func (s *Service) AddCrosswalk(ctx context.Context, project string, entries []do
 			entries[i].Status = "approved"
 		default:
 			return domain.CrosswalkRevision{}, Invalid("entry %d: status must be approved|candidate|rejected|retired", i)
+		}
+	}
+	scopes, err := s.crosswalkEntityTypes(ctx, project)
+	if err != nil {
+		return domain.CrosswalkRevision{}, err
+	}
+	for i, e := range entries {
+		if p := crosswalkEntryProblem(e, scopes); p != "" {
+			return domain.CrosswalkRevision{}, Invalid("entry %d: %s", i, p)
 		}
 	}
 	cur, err := s.latestCrosswalk(ctx, project)
@@ -218,12 +250,144 @@ func (s *Service) AddCrosswalk(ctx context.Context, project string, entries []do
 		a, b := merged[i], merged[j]
 		return a.Source+a.ExternalID+a.ValidFrom < b.Source+b.ExternalID+b.ValidFrom
 	})
+	if p := crosswalkOverlap(merged, entries); p != "" {
+		return domain.CrosswalkRevision{}, Invalid("%s", p)
+	}
 	rev := domain.CrosswalkRevision{ID: domain.NewID("xw"), ProjectID: project, Revision: cur.Revision + 1, Parent: cur.Revision, Entries: merged, CreatedBy: p.Subject, CreatedAt: s.Now(), Reason: reason}
 	if err := s.Store.Create(ctx, storage.KCrosswalk, project, rev.ID, rev); err != nil {
 		return rev, err
 	}
 	s.audit(ctx, project, "crosswalk.revise", rev.ID, map[string]any{"revision": rev.Revision, "entries": len(entries), "reason": reason})
 	return rev, nil
+}
+
+// crosswalkEntityTypes maps each entity type declared by a rule set of the project (any
+// version or status) to the sources it binds. Empty when the project has no rule set yet.
+func (s *Service) crosswalkEntityTypes(ctx context.Context, project string) (map[string]map[string]bool, error) {
+	var sets []domain.RuleSet
+	if err := listAll(ctx, s.Store, storage.KRuleSet, project, nil, &sets); err != nil {
+		return nil, err
+	}
+	out := map[string]map[string]bool{}
+	for _, rs := range sets {
+		doc, err := ruleDoc(rs)
+		if err != nil {
+			continue
+		}
+		var ets map[string]struct {
+			Sources map[string]json.RawMessage `json:"sources"`
+		}
+		if json.Unmarshal(doc.EntityTypes, &ets) != nil {
+			continue
+		}
+		for et, spec := range ets {
+			if out[et] == nil {
+				out[et] = map[string]bool{}
+			}
+			for src := range spec.Sources {
+				out[et][src] = true
+			}
+		}
+	}
+	return out, nil
+}
+
+var logicalIDRe = regexp.MustCompile(`^([^:]+):(.+)$`)
+
+// crosswalkEntryProblem checks one new entry: a "<entityType>:" logical id whose entity
+// type is declared (by a rule set of the project, when there is one) and maps the entry's
+// source, and parsable validity bounds in order.
+func crosswalkEntryProblem(e domain.CrosswalkEntry, scopes map[string]map[string]bool) string {
+	m := logicalIDRe.FindStringSubmatch(e.LogicalID)
+	if m == nil {
+		return fmt.Sprintf("logicalId %q must be <entityType>:<key>", e.LogicalID)
+	}
+	if len(scopes) > 0 {
+		srcs, ok := scopes[m[1]]
+		if !ok {
+			return fmt.Sprintf("logicalId %q: entity type %q is not declared by any rule set of the project", e.LogicalID, m[1])
+		}
+		if !srcs[e.Source] {
+			return fmt.Sprintf("logicalId %q: entity type %q does not map source %q", e.LogicalID, m[1], e.Source)
+		}
+	}
+	from, to, err := crosswalkWindow(e)
+	if err != nil {
+		return err.Error()
+	}
+	if from != nil && to != nil && !from.Before(*to) {
+		return "validFrom must be before validTo"
+	}
+	return ""
+}
+
+func parseBound(v string) (*time.Time, error) {
+	if v == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+		return &t, nil
+	}
+	if t, err := time.Parse("2006-01-02", v); err == nil {
+		return &t, nil
+	}
+	return nil, fmt.Errorf("validity bound %q is not an RFC 3339 instant or YYYY-MM-DD date", v)
+}
+
+func crosswalkWindow(e domain.CrosswalkEntry) (*time.Time, *time.Time, error) {
+	from, err := parseBound(e.ValidFrom)
+	if err != nil {
+		return nil, nil, err
+	}
+	to, err := parseBound(e.ValidTo)
+	return from, to, err
+}
+
+// windowsOverlap: half-open [from, to) windows, nil bounds unbounded.
+func windowsOverlap(af, at, bf, bt *time.Time) bool {
+	before := func(s, e *time.Time) bool { return s == nil || e == nil || s.Before(*e) }
+	return before(af, bt) && before(bf, at)
+}
+
+// crosswalkOverlap rejects approved entries with overlapping validity that map one
+// (source, namespace, externalId) to different logical ids, or different external ids of
+// one source and namespace to the same logical id (SF-FR-11). Only conflicts involving an
+// entry of this revision are reported.
+func crosswalkOverlap(merged, added []domain.CrosswalkEntry) string {
+	isNew := map[domain.CrosswalkEntry]bool{}
+	for _, e := range added {
+		isNew[e] = true
+	}
+	var approved []domain.CrosswalkEntry
+	for _, e := range merged {
+		if e.Status == "approved" {
+			approved = append(approved, e)
+		}
+	}
+	for i, a := range approved {
+		af, at, err := crosswalkWindow(a)
+		if err != nil {
+			continue
+		}
+		for _, b := range approved[i+1:] {
+			if !isNew[a] && !isNew[b] || a.Source != b.Source || a.Namespace != b.Namespace {
+				continue
+			}
+			sameExt, sameLid := a.ExternalID == b.ExternalID, a.LogicalID == b.LogicalID
+			if sameExt == sameLid {
+				continue
+			}
+			bf, bt, err := crosswalkWindow(b)
+			if err != nil || !windowsOverlap(af, at, bf, bt) {
+				continue
+			}
+			if sameExt {
+				return fmt.Sprintf("crosswalk conflict: %s external id %q maps to %q and %q in overlapping validity", a.Source, a.ExternalID, a.LogicalID, b.LogicalID)
+			}
+			return fmt.Sprintf("crosswalk conflict: %s external ids %q and %q both map to %q in overlapping validity", a.Source, a.ExternalID, b.ExternalID, a.LogicalID)
+		}
+	}
+	return ""
 }
 
 // ---------------------------------------------------------------- match candidates

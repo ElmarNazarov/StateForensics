@@ -161,8 +161,11 @@
               "integer",
               "bool",
               "timestamp",
-              "date"
-            ]
+              "date",
+              "list",
+              "set"
+            ],
+            "description": "list: ordered (order significant); set: unordered (canonical order, duplicates removed). Both read a JSON array of scalars whose elements follow `items`."
           },
           "unit": {
             "type": "string"
@@ -178,10 +181,69 @@
             "items": {
               "type": "string"
             }
+          },
+          "items": {
+            "type": "object",
+            "description": "Element type of a list or set field (a scalar type; its unit, scale and null tokens apply to each element).",
+            "properties": {
+              "type": {
+                "enum": [
+                  "string",
+                  "id",
+                  "decimal",
+                  "integer",
+                  "bool",
+                  "timestamp",
+                  "date"
+                ]
+              },
+              "unit": {
+                "type": "string"
+              },
+              "scale": {
+                "type": "integer"
+              },
+              "nullTokens": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
           "type"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "enum": [
+                    "list",
+                    "set"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "items"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "items"
+                ]
+              }
+            }
+          }
         ]
       }
     },
