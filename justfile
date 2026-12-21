@@ -89,7 +89,11 @@ bench-fuzzy split="all": engine
 # Performance targets (sfperf). The container is limited to SF_BENCH_CPUS (default 8, the
 # SF-NFR-01 reference vCPU count); the artifact records CPUs, memory, commit and images.
 bench_cpus := env_var_or_default("SF_BENCH_CPUS", "8")
-perf_run := "docker run --rm --cpus " + bench_cpus + " -v '" + root + ":/src' -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v " + target_vol + ":/target -e SF_ENGINE_BIN=/target/release/sf-engine -e SF_GO_IMAGE=" + go_image + " -e SF_RUST_IMAGE=" + rust_image + " -e SF_COMMIT -w /src " + go_image
+# Optional container memory limit (e.g. 12g): a run that exceeds it fails inside the
+# container and still writes a failure artifact instead of exhausting the Docker host.
+bench_memory := env_var_or_default("SF_BENCH_MEMORY", "")
+bench_mem_flag := if bench_memory == "" { "" } else { "--memory " + bench_memory + " --memory-swap " + bench_memory }
+perf_run := "docker run --rm --cpus " + bench_cpus + " " + bench_mem_flag + " -v '" + root + ":/src' -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v " + target_vol + ":/target -e SF_ENGINE_BIN=/target/release/sf-engine -e SF_GO_IMAGE=" + go_image + " -e SF_RUST_IMAGE=" + rust_image + " -e SF_COMMIT -w /src " + go_image
 
 # SF-NFR-01: parse + exact match + compare of N synthetic rows per side (default 1M).
 bench-scale rows="1000000": engine
