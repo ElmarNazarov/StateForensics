@@ -119,6 +119,19 @@ The graph-linked part of SF-FR-24 is implemented here; the requirement itself is
 - `complete` is true only when no linked entity is undetermined, no source is incomplete, no
   linking evidence is unobserved and nothing was truncated. The statement never claims a total.
 
+### Case page (web)
+
+- The timeline draws `explicit_causation`, `trace_parent`, `producer_consumer`, `outbox` and
+  `transaction` edges as causal links (solid); membership edges (`correlation`, `trace_member`,
+  `handled_by`) are not drawn. Flagged edges are drawn as conflicts.
+- Timeline nodes carry their conflict flags; cycle members (`ordered=false`) are drawn as unordered
+  and listed without a layer in the table view. The divergence point, and when the order is
+  `incomparable` every candidate it cannot be ordered against, is ringed. Every marker also has
+  a text form (label, tooltip, table), so nothing depends on colour.
+- The hypotheses panel shows the divergence point (kind, node, statement, comparable cutoff,
+  incomparable and out-of-window candidates, next observations) and the graph-linked impact
+  counts. While `linked.complete` is false each count is shown as "at least", never as a total.
+
 ### Pipeline focus and service
 
 - With a focus, the pipeline also returns events of no bound entity type (e.g. outbox rows), with
