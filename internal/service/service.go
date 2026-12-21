@@ -160,6 +160,16 @@ type Config struct {
 	// AllowSelfApproval permits an author to approve their own rules/plans (local personal
 	// mode only; always audited). Team profiles keep four-eyes review.
 	AllowSelfApproval bool
+	// AuditDays is the audit retention for deployment-wide events and events of deleted
+	// projects (SF_AUDIT_DAYS; default 90).
+	AuditDays int
+	// BackupDir receives scheduled backups (SF_BACKUP_DIR); empty disables them.
+	BackupDir string
+	// BackupKeep is how many scheduled backups are kept (SF_BACKUP_KEEP; default 7).
+	BackupKeep int
+	// BackupInterval is the scheduled backup period (SF_BACKUP_INTERVAL; default 10m), which
+	// bounds the recovery point of a restore from the backups alone.
+	BackupInterval time.Duration
 }
 
 type Service struct {

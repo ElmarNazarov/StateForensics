@@ -7,7 +7,7 @@ All of them ship in one image ([deploy/docker/Dockerfile](../../deploy/docker/Do
 | Binary | Role |
 |---|---|
 | `stateforensics-api` | REST API, web UI (`SF_WEB_DIR`), metrics; runs an embedded worker unless `SF_EMBEDDED_WORKER` is set to something other than `1` |
-| `stateforensics-worker` | job queue (ingest, reconcile, rehearse), lease reaper (every 15 s), schedules (every 30 s), retention purge (hourly) |
+| `stateforensics-worker` | job queue (ingest, reconcile, rehearse), lease reaper (every 15 s), schedules (every 30 s), retention purge (hourly), scheduled backups (`SF_BACKUP_DIR`, every `SF_BACKUP_INTERVAL`) |
 | `stateforensics-connector` | submits an ingest job for every approved streaming source each `SF_STREAM_INTERVAL_SECONDS` |
 | `stateforensics-labsvc` | isolated lab fixture for profile `compose-demo@1` |
 | `stateforensics-mcp` | MCP server over stdio, or Streamable HTTP with `-http`; see [integrations](integrations.md#mcp) |
@@ -27,7 +27,11 @@ Every environment variable the Go binaries read:
 | `SF_ALLOW_HOSTS` | all | (deny) | comma-separated hosts or `host:port` that HTTP, REST, OData, SQL, Kafka and RabbitMQ adapters may reach; `*` = any |
 | `SF_SECRET_<PROJECT>__<NAME>` | all | — | source credentials named by `secretRef: env://...`; see [sources](sources.md#credentials-secretref) |
 | `SF_ENGINE_BIN` | all | `sf-engine` next to the binary, else on `PATH` | the Rust engine |
-| `SF_BUNDLE_SIGNING_KEY` | all | (generated in `$SF_DATA_DIR/keys`) | base64 32-byte Ed25519 seed shared by every pod; generate with `stateforensics keygen` |
+| `SF_BUNDLE_SIGNING_KEY` | all | (generated in `$SF_DATA_DIR/keys`) | base64 32-byte Ed25519 seed shared by every pod; generate with `stateforensics keygen`. It also signs audit checkpoints |
+| `SF_AUDIT_DAYS` | all | `90` | audit retention (30–3650 days) for deployment-wide events and events of deleted projects; projects use their own `audit_days` |
+| `SF_BACKUP_DIR` | worker | (off) | directory for scheduled backups (metadata snapshot plus a copy of every CAS object) |
+| `SF_BACKUP_INTERVAL` | worker | `10m` | scheduled backup period (at least `1m`); it bounds the recovery point |
+| `SF_BACKUP_KEEP` | worker | `7` | number of scheduled backups kept |
 | `SF_BUNDLE_PUBLIC_KEY` | all | (derived) | optional; must match the seed, otherwise start-up of signing fails |
 | `SF_ALLOW_SELF_APPROVAL` | all | `false` | `true` lets authors approve their own rules, plans and schedules (personal deployments only); local CLI mode on a file store always allows it |
 | `SF_LAB_PROFILES` | all | (none) | `profile=url` pairs, for example `compose-demo@1=http://lab:8099` |
@@ -125,11 +129,35 @@ replaced head and the archive digest.
 Limits: the chain is unkeyed, so someone who can write the backup can recompute it end to
 end, and a cut tail is visible only through the `ops.restore` event.
 
-The CAS holds immutable, content-addressed artifacts. Back it up with your object-store
-or volume tooling. Restoring metadata whose artifacts are missing is reported by `doctor`
+### Scheduled backups
+
+With `SF_BACKUP_DIR` set, the worker writes a backup every `SF_BACKUP_INTERVAL` (default
+10 minutes; one worker per interval when several share the directory):
+
+- `sf-backup-<UTC time>.json` — one consistent metadata snapshot (PostgreSQL: one
+  `REPEATABLE READ` read-only transaction), published by rename, so a crash never leaves a
+  partial file under that name;
+- `cas/<namespace>/<hex digest>` — every CAS object, copied once (content-addressed, never
+  rewritten) and checked against its digest;
+- `sf-backup-<UTC time>.cas` — the objects that backup needs.
+
+The newest `SF_BACKUP_KEEP` backups are kept; objects that no kept backup lists are removed
+with the backup that rotated out, so evidence deleted by retention leaves the backups within
+`SF_BACKUP_KEEP × SF_BACKUP_INTERVAL`. A restore from a scheduled backup puts its objects
+back into the CAS (an object already present is left alone) and then restores the metadata
+as above. Copy the backup directory off the host; the recovery point assumes it survives
+the failure.
+
+Measured with `just bench-ops` (`benchmarks/sfops`, artifact in `benchmarks/results/`):
+the lease recovery time of SF-NFR-17 with the production lease and reaper timings, and the
+backup duration, restore time and restored-state comparison of SF-NFR-18 for a reference
+dataset. The RPO bound is the backup interval plus the measured backup duration; results
+hold for the dataset size and machine recorded in the artifact.
+
+The CAS holds immutable, content-addressed artifacts. Without scheduled backups, back it up
+with your object-store or volume tooling. Restoring metadata whose artifacts are missing is reported by `doctor`
 and by bundle replay, and a rehearsal or verification that needs a missing object returns
-`INCONCLUSIVE`. PostgreSQL should use its own PITR/WAL archiving. The RPO ≤ 15 min and
-RTO ≤ 2 h targets (SF-NFR-18) have **not** been measured.
+`INCONCLUSIVE`. PostgreSQL can additionally use its own PITR/WAL archiving.
 
 A lost worker's lease expires, and the reaper re-queues the job. Leases are held by a
 per-execution token (`<worker-id>#exe_<id>`), so a stale execution can neither renew nor
@@ -141,7 +169,7 @@ serialised per project; a change that cannot take the project lock within about 
 ## Retention
 
 Per-project settings (`retention` on the project): `sanitized_days` (default 30),
-`raw_days` (default 7), `audit_days` (default 90, **not enforced**) and `legal_hold`. The
+`raw_days` (default 7), `audit_days` (default 90) and `legal_hold`. The
 worker applies retention hourly; `POST /v1/ops/purge` applies it at once.
 
 | What | Rule |
@@ -150,7 +178,7 @@ worker applies retention hourly; `POST /v1/ops/purge` applies it at once.
 | Artifacts (bundles: 30 days; other artifacts: `sanitized_days`) | metadata deleted at expiry; the CAS object is deleted only when no artifact of any project still references it |
 | Ledger history | only superseded history is pruned (below) |
 | Webhook replay keys | deleted after they expire (10 minutes), also under legal hold |
-| Audit events | kept indefinitely: all projects share one hash chain, and deleting entries would break its verification |
+| Audit events | expire `audit_days` after they were written (deployment-wide events and events of deleted projects: `SF_AUDIT_DAYS`); see audit retention below |
 
 Ledger pruning: per source and entity key, in the engine's projection order, the prefix of
 events observed more than `sanitized_days` ago is deleted. The event that defines the
@@ -164,6 +192,18 @@ reconciliation or investigation whose cutoff is earlier treats that source as a 
 cutoffs before the oldest kept read become gaps. Pruning works per source key, so when a
 crosswalk maps several keys of one source to one logical entity, the history kept for that
 entity may not be contiguous.
+
+Audit retention: all projects share one hash chain, so only its head can be deleted. The
+longest prefix of expired events is pruned behind a checkpoint (sequence, hash of the last
+pruned event, running count) signed with the deployment's Ed25519 key; verification starts
+at the checkpoint, and a restore refuses a backup whose checkpoint this deployment's key did
+not sign. An expired event that sits behind a kept one (for example a later event of a
+project with longer retention or under legal hold) cannot be deleted yet: its free-form
+`detail` is redacted instead. Events written since audit retention commit to a digest of
+their detail, so a redacted event still verifies; actor, action, object, time and request id
+stay until the event can be pruned. Each pass that removes something writes a
+`retention.audit` event. Without a signing key nothing is pruned (the pass records a
+`retention.error` event); redaction needs no key.
 
 `legal_hold` stops every deletion above except webhook replay keys. Deleting a project
 under legal hold is refused.

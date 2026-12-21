@@ -213,6 +213,9 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 	if hs := os.Getenv("SF_ALLOW_HOSTS"); hs != "" {
 		cfg.AllowHosts = strings.Split(hs, ",")
 	}
+	if err := lifecycleConfig(&cfg); err != nil {
+		return nil, err
+	}
 	svc := service.New(st, cs, eng, cfg)
 	svc.Jobs.Inline = o.InlineJobs
 	// Lab profiles: SF_LAB_PROFILES="compose-demo@1=http://labsvc:8099"; local mode starts the
