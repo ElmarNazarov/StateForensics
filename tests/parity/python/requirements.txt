@@ -1,0 +1,2 @@
+# Official Python MCP client SDK for the host-compatibility part of the parity run.
+mcp==2.4.0

@@ -8,8 +8,8 @@ root := replace(justfile_directory(), "\\", "/")
 go_image := "golang:1.27"
 rust_image := "rust:1.100-trixie"
 target_vol := env_var_or_default("SF_TARGET_VOL", "sf-target")
-# Go packages only: apps/web/node_modules may contain stray .go files from npm packages.
-go_pkgs := "./cmd/... ./internal/... ./benchmarks/... ./examples/..."
+# Go packages only: node_modules (apps/web, tests/parity/node) may contain stray .go files from npm packages.
+go_pkgs := "./cmd/... ./internal/... ./benchmarks/... ./examples/... ./tests/parity"
 py_image := "python:3.12-slim"
 node_image := "node:22-bookworm"
 
@@ -99,6 +99,12 @@ spec-contract-check:
 # Expected to fail until every requirement is independently accepted (SD-09).
 spec-release-check: spec-check spec-trace spec-contract-check
     {{spec_run}} release_check.py
+
+# --- Cross-surface parity (SF-T-32) ------------------------------------------------
+# One API, one scenario: REST, CLI, Go/TypeScript/Python SDKs and MCP over stdio and HTTP
+# with the Go, TypeScript and Python MCP client SDKs must agree on results, errors and refusals.
+parity-test: engine
+    ENGINE_VOL={{target_vol}} sh tests/parity/run.sh "{{root}}"
 
 # --- Benchmark -------------------------------------------------------------------
 # Labelled suite: 80 public + 24 locked holdout cases (writes measured artifacts).

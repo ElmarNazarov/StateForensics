@@ -54,8 +54,8 @@ jobs:
       - uses: actions/download-artifact@v5
         with: { name: sf-engine }
       - run: chmod +x sf-engine
-      - run: go vet ./cmd/... ./internal/... ./benchmarks/... ./examples/...
-      - run: go test -race ./cmd/... ./internal/... ./benchmarks/... ./examples/...
+      - run: go vet ./cmd/... ./internal/... ./benchmarks/... ./examples/... ./tests/parity
+      - run: go test -race ./cmd/... ./internal/... ./benchmarks/... ./examples/... ./tests/parity
       - name: examples
         run: |
           go build -o /usr/local/bin/stateforensics ./cmd/cli
@@ -106,6 +106,20 @@ jobs:
       - run: cd sdk/typescript && npm ci --no-audit --no-fund && npm test
       - run: cd apps/web && npm ci --no-audit --no-fund && npm run lint && npm test && npm run build
         env: { NEXT_TELEMETRY_DISABLED: "1" }
+
+  parity:
+    # Cross-surface parity (SF-T-32, `just parity-test`): one API, one scenario through REST,
+    # CLI, the Go/TypeScript/Python SDKs and MCP over stdio and HTTP with the Go, TypeScript and
+    # Python MCP client SDKs. Everything listens on container loopback only.
+    needs: rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: sf-engine }
+      - name: engine volume
+        run: docker run --rm -v sf-target:/target -v "$PWD:/src" golang:1.27 sh -c 'mkdir -p /target/release && install -m 0755 /src/sf-engine /target/release/sf-engine'
+      - run: ENGINE_VOL=sf-target sh tests/parity/run.sh "$PWD"
 
   audit:
     # Known vulnerabilities in Rust, Go and npm dependencies. "Unmaintained" notices are
