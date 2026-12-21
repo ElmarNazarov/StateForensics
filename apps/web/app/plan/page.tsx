@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Suspense, useState } from "react";
-import { ApiError, call, download, proj, useGet } from "@/lib/api";
+import { ApiError, call, download, proj, useGet, useInvalidate } from "@/lib/api";
 import { fmtTime, useI18n } from "@/lib/i18n";
 import { ProjectPage, qs } from "@/components/ProjectPage";
 import { ConfirmAction, Empty, ErrorNote, Id, JobButton, KV, Load, Section, Status } from "@/components/ui";
@@ -84,10 +84,10 @@ function Actions({ c }: { c: Candidate }) {
   );
 }
 
-function Trials({ p, id, n }: { p: string; id: string; n: number }) {
+function Trials({ p, id }: { p: string; id: string }) {
   const { t, lang } = useI18n();
-  const tr = useGet<{ items: Trial[] }>(proj(p, "recovery-plans", id, "trials") + `?v=${n}`);
-  const ef = useGet<{ items: EffectRow[] }>(proj(p, "recovery-plans", id, "effects") + `?v=${n}`);
+  const tr = useGet<{ items: Trial[] }>(proj(p, "recovery-plans", id, "trials"));
+  const ef = useGet<{ items: EffectRow[] }>(proj(p, "recovery-plans", id, "effects"));
   return (
     <>
       <Section title={t("trials")} id="trials">
@@ -175,15 +175,13 @@ function Trials({ p, id, n }: { p: string; id: string; n: number }) {
 function PlanView({ p, id }: { p: string; id: string }) {
   const { t, lang } = useI18n();
   const q = useGet<Plan>(proj(p, "recovery-plans", id));
-  const [n, setN] = useState(0);
+  const invalidate = useInvalidate();
   const [comment, setComment] = useState("");
   const [verify, setVerify] = useState<{ status: string; reason?: string; note?: string } | null>(null);
   const [bundle, setBundle] = useState<{ id: string } | null>(null);
   const [err, setErr] = useState<ApiError | null>(null);
-  const refresh = () => {
-    q.reload();
-    setN((x) => x + 1);
-  };
+  // The plan, its trials and its effects share the plan's key prefix.
+  const refresh = () => invalidate(proj(p, "recovery-plans", id));
   return (
     <Load q={q}>
       {(pl) => {
@@ -313,7 +311,7 @@ function PlanView({ p, id }: { p: string; id: string }) {
               ) : null}
               {err ? <ErrorNote error={err} /> : null}
             </Section>
-            <Trials p={p} id={id} n={n} />
+            <Trials p={p} id={id} />
           </>
         );
       }}
