@@ -5,6 +5,7 @@ import { ApiError, call, proj, useGet } from "@/lib/api";
 import { fmtTime, useI18n } from "@/lib/i18n";
 import { ProjectPage } from "@/components/ProjectPage";
 import { ConfirmAction, Empty, ErrorNote, Id, Load, Section } from "@/components/ui";
+import { mappingRows } from "@/lib/mapping";
 
 interface RuleSet {
   id: string;
@@ -15,7 +16,53 @@ interface RuleSet {
   created_by: string;
   created_at: string;
   approved_by?: string;
-  spec: { invariants?: { id: string; severity?: string; lagSeconds?: number; requires?: string[] }[] };
+  spec: { invariants?: { id: string; severity?: string; lagSeconds?: number; requires?: string[] }[]; entityTypes?: unknown };
+}
+
+/** The rule set's field mapping, shown next to its approval so the reviewer sees what they approve. */
+function Mapping({ r }: { r: RuleSet }) {
+  const { t } = useI18n();
+  const rows = mappingRows(r.spec);
+  if (!rows.length) return null;
+  const cap = `${t("mapping")}: ${r.name} v${r.version}`;
+  return (
+    <div className="table-wrap section">
+      <table className="table">
+        <caption>{cap}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{t("entityType")}</th>
+            <th scope="col">{t("sources")}</th>
+            <th scope="col">{t("sourceEntity")}</th>
+            <th scope="col">{t("canonicalField")}</th>
+            <th scope="col">{t("sourceField")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((m) => (
+            <tr key={`${m.entityType}|${m.source}|${m.canonical}`}>
+              <td>
+                <code className="mono">{m.entityType}</code>
+              </td>
+              <td>{m.source}</td>
+              <td>
+                <code className="mono">{m.sourceEntityType}</code>
+              </td>
+              <td>
+                <code className="mono">{m.canonical}</code>
+                {m.key ? <span className="dim"> ({t("keyField")})</span> : null}
+              </td>
+              <td>
+                <span aria-hidden="true">← </span>
+                <code className="mono">{m.sourceField}</code>
+                {m.sameName ? <span className="dim"> ({t("sameName")})</span> : null}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 function Rules({ p }: { p: string }) {
@@ -94,6 +141,10 @@ function Rules({ p }: { p: string }) {
           )
         }
       </Load>
+      <Section title={t("mapping")} id="mapping">
+        <p className="help">{t("mappingHelp")}</p>
+        <Load q={q}>{(d) => (d.items.length === 0 ? <Empty>{t("empty")}</Empty> : <>{d.items.map((r) => <Mapping key={r.id} r={r} />)}</>)}</Load>
+      </Section>
       <Section title="RuleSpec v1 (JSON)" id="new">
         <form
           onSubmit={async (e) => {

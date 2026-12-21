@@ -166,6 +166,18 @@ export const en = {
   openFindings: "Open findings",
   whoami: "Signed in as",
   notInvestigated: "Not investigated yet. Investigate builds the evidence graph, the timeline and the hypotheses for this finding.",
+  mapping: "Field mapping",
+  mappingHelp: "Which source field feeds which canonical field. Review it before approving: a wrong mapping produces wrong findings.",
+  entityType: "Entity type",
+  sourceEntity: "Source entity",
+  canonicalField: "Canonical field",
+  sourceField: "Source field",
+  keyField: "key",
+  sameName: "same name",
+  graphControls: "Graph view controls",
+  zoomIn: "Zoom in",
+  zoomOut: "Zoom out",
+  fitView: "Fit graph to view",
 } as const;
 
 export type Key = keyof typeof en;
@@ -335,6 +347,18 @@ export const ru: Record<Key, string> = {
   openFindings: "Открыть расхождения",
   whoami: "Вы вошли как",
   notInvestigated: "Расследование ещё не проводилось. Оно строит граф доказательств, хронологию и гипотезы по этому расхождению.",
+  mapping: "Сопоставление полей",
+  mappingHelp: "Какое поле источника питает какое каноническое поле. Проверьте до одобрения: неверное сопоставление даёт неверные расхождения.",
+  entityType: "Тип сущности",
+  sourceEntity: "Сущность источника",
+  canonicalField: "Каноническое поле",
+  sourceField: "Поле источника",
+  keyField: "ключ",
+  sameName: "то же имя",
+  graphControls: "Управление графом",
+  zoomIn: "Приблизить",
+  zoomOut: "Отдалить",
+  fitView: "Вписать граф",
 };
 
 export type Lang = "en" | "ru";

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Suspense, useState } from "react";
-import { ApiError, call, proj, useGet } from "@/lib/api";
+import { ApiError, call, proj, useGet, useInvalidate } from "@/lib/api";
 import { fmtTime, useI18n } from "@/lib/i18n";
 import { findingExportable, meta, typedValue } from "@/lib/status";
 import type { GraphEdge, GraphNode, TimelineNode } from "@/lib/timeline";
@@ -98,11 +98,11 @@ function Linked({ l }: { l: LinkedImpact }) {
   );
 }
 
-function Investigation({ p, id, highlight, onNew }: { p: string; id: string; highlight: string[]; onNew: number }) {
+function Investigation({ p, id, highlight }: { p: string; id: string; highlight: string[] }) {
   const { t } = useI18n();
-  const tl = useGet<TimelineNode[]>(proj(p, "findings", id, "timeline") + `?v=${onNew}`);
-  const graph = useGet<{ nodes: GraphNode[]; edges: GraphEdge[]; digest: string }>(proj(p, "findings", id, "graph") + `?v=${onNew}`);
-  const hyp = useGet<HypDoc>(proj(p, "findings", id, "hypotheses") + `?v=${onNew}`);
+  const tl = useGet<TimelineNode[]>(proj(p, "findings", id, "timeline"));
+  const graph = useGet<{ nodes: GraphNode[]; edges: GraphEdge[]; digest: string }>(proj(p, "findings", id, "graph"));
+  const hyp = useGet<HypDoc>(proj(p, "findings", id, "hypotheses"));
   if (tl.error?.code === "NOT_FOUND") return <Empty>{t("notInvestigated")}</Empty>;
   const divergence = divergenceNodes(hyp.data?.divergence);
   return (
@@ -204,7 +204,7 @@ function Case({ p, id }: { p: string; id: string }) {
   const router = useRouter();
   const q = useGet<FindingRec>(proj(p, "findings", id));
   const project = useGet<{ ai_enabled: boolean }>(proj(p));
-  const [ver, setVer] = useState(0);
+  const invalidate = useInvalidate();
   const [err, setErr] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
   const act = async (fn: () => Promise<void>) => {
@@ -310,14 +310,14 @@ function Case({ p, id }: { p: string; id: string }) {
               <div className="row">
                 <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => act(async () => {
                   await call("POST", proj(p, "findings", id, "investigate"), { use_ai: false });
-                  setVer((v) => v + 1);
+                  await invalidate(proj(p, "findings", id));
                 })}>
                   {t("investigate")}
                 </button>
                 {project.data?.ai_enabled ? (
                   <button type="button" className="btn btn-quiet" disabled={busy} title={t("aiNote")} onClick={() => act(async () => {
                     await call("POST", proj(p, "findings", id, "investigate"), { use_ai: true });
-                    setVer((v) => v + 1);
+                    await invalidate(proj(p, "findings", id));
                   })}>
                     {t("investigateAI")}
                   </button>
@@ -341,7 +341,7 @@ function Case({ p, id }: { p: string; id: string }) {
               {findingExportable(f.category) ? null : <p className="dim">{t("exportUnavailable")}</p>}
               {err ? <ErrorNote error={err} /> : null}
             </Section>
-            <Investigation p={p} id={id} highlight={highlight} onNew={ver} />
+            <Investigation p={p} id={id} highlight={highlight} />
           </>
         );
       }}
