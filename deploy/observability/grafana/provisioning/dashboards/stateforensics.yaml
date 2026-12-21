@@ -1,0 +1,10 @@
+# Loads the StateForensics dashboard (deploy/observability/grafana/*.json) into Grafana.
+apiVersion: 1
+providers:
+  - name: stateforensics
+    folder: StateForensics
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
