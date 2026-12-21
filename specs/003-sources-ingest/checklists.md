@@ -1,6 +1,6 @@
 # Checklists — Read-only sources and ingestion ledger
 
-## Change review (sources-breadth)
+## Change review (source lifecycle and ingestion breadth)
 
 - [x] No code path writes to a source. SQL runs only SELECT/SHOW inside a READ ONLY transaction. The live
       tests prove that a write inside that transaction fails (PostgreSQL 25006, MySQL 1792).
@@ -19,8 +19,10 @@
 
 ## Running the live SQL tests
 
-1. `just go-test-sql` (set `SF_SQL_TEST_PREFIX` to give the containers and network a unique prefix).
+1. `just go-test-sql-live` (set `SF_SQL_TEST_PREFIX` to give the containers and network a unique prefix).
 2. It starts `postgres:17-alpine` and `mysql:8.4` on a private network, waits for TCP readiness, and runs
    `go test -run SQLLive ./internal/sources/` with `SF_REQUIRE_LIVE_TESTS=1`, so a missing database
    fails the run.
 3. The containers and the network are removed on exit.
+
+In CI the job `sql-live` runs the same tests with PostgreSQL and MySQL service containers.
