@@ -42,7 +42,11 @@ func listAll(ctx context.Context, st storage.Store, kind, project string, where 
 type ReconcileRequest struct {
 	RuleSetID string `json:"ruleset_id"`
 	// Cutoff is the explicit evaluation instant (RFC 3339); default: now.
-	Cutoff     string            `json:"cutoff,omitempty"`
+	Cutoff string `json:"cutoff,omitempty"`
+	// KnownAt is the knowledge time (RFC 3339, not in the future; default: when the job
+	// starts). Only events observed and completeness/gap states recorded by then are used: a
+	// historical re-run with known_at = cutoff sees only what was known at the cutoff.
+	KnownAt    string            `json:"known_at,omitempty"`
 	ScheduleID string            `json:"schedule_id,omitempty"`
 	Parameters map[string]string `json:"parameters,omitempty"`
 }
@@ -90,89 +94,6 @@ type pipelineOut struct {
 	EventCount  int               `json:"event_count"`
 	Views       json.RawMessage   `json:"views"`
 	Digest      string            `json:"digest"`
-}
-
-// completenessFor maps source state and open gaps to the engine's completeness model. Absence
-// is never inferred from a source that is not complete (§8.3). A cutoff before the time up to
-// which retention purged superseded history of the source cannot be evaluated from the ledger:
-// the source is reported as having a gap for it.
-func (s *Service) completenessFor(ctx context.Context, project string, names []string, cutoff string) (map[string]any, []string, error) {
-	var all []domain.Source
-	if err := listAll(ctx, s.Store, storage.KSource, project, nil, &all); err != nil {
-		return nil, nil, err
-	}
-	var gaps []domain.Gap
-	if err := listAll(ctx, s.Store, storage.KGap, project, map[string]any{"resolved": false}, &gaps); err != nil {
-		return nil, nil, err
-	}
-	open := map[string]int{}
-	for _, g := range gaps {
-		open[g.SourceID]++
-	}
-	out := map[string]any{}
-	var missing []string
-	for _, n := range names {
-		var src *domain.Source
-		for i := range all {
-			if all[i].Spec.SourceID == n {
-				src = &all[i]
-			}
-		}
-		if src == nil || src.Revoked {
-			out[n] = map[string]any{"status": "unavailable", "note": "source not onboarded"}
-			missing = append(missing, n)
-			continue
-		}
-		c := map[string]any{"clock_uncertainty_ms": src.Spec.Time.ClockUncertaintyMs}
-		switch {
-		case src.State == domain.SrcFailed:
-			c["status"], c["note"] = "unknown", "last read or validation failed"
-		case open[src.ID] > 0:
-			c["status"], c["note"] = "gap", fmt.Sprintf("%d unresolved gap(s)", open[src.ID])
-		case laterTime(src.HistoryPurgedUntil, cutoff):
-			c["status"], c["note"] = "gap", "retention purged superseded history up to "+src.HistoryPurgedUntil+"; the cutoff predates it"
-		case src.Completeness == "declared-complete" || src.Completeness == "snapshot-boundary":
-			c["status"] = "complete"
-		case src.Completeness == "offset-watermark" || src.Completeness == "watermark":
-			c["status"], c["watermark"] = "watermark", src.Watermark
-		case src.Completeness == "partial":
-			c["status"] = "partial"
-		case src.Completeness == "heuristic":
-			c["status"], c["watermark"] = "heuristic", src.Watermark
-		default:
-			c["status"] = "unknown"
-		}
-		if src.Spec.Completeness != "" && c["status"] == "complete" && src.Spec.Completeness != "declared-complete" {
-			c["status"] = "unknown"
-		}
-		// A complete snapshot shows the source as of the time it was taken, not as of the
-		// cutoff: it is comparable only up to min(cutoff, snapshot time). A snapshot taken
-		// before the cutoff bounds the comparable cutoff like a watermark; one taken at or
-		// after the cutoff covers it.
-		if c["status"] == "complete" {
-			if at := s.snapshotTime(ctx, project, src.ID); at != "" && laterTime(cutoff, at) {
-				c["status"], c["watermark"] = "watermark", at
-				c["note"] = "complete snapshot taken at " + at + "; comparable up to min(cutoff, snapshot time)"
-			}
-		}
-		out[n] = c
-	}
-	return out, missing, nil
-}
-
-// snapshotTime is when the source's latest complete snapshot was taken (RFC 3339): the start
-// of the ingest run that read it in full, which precedes the read itself. Empty when the
-// source has no recorded complete snapshot.
-func (s *Service) snapshotTime(ctx context.Context, project, sourceID string) string {
-	var sm snapshotMembers
-	if s.Store.Get(ctx, storage.KSnapshotMembers, project, sourceID, &sm) != nil || sm.BatchID == "" {
-		return ""
-	}
-	var b domain.IngestBatch
-	if s.Store.Get(ctx, storage.KBatch, project, sm.BatchID, &b) != nil || b.CreatedAt.IsZero() {
-		return ""
-	}
-	return b.CreatedAt.UTC().Format(time.RFC3339Nano)
 }
 
 func sourcesOf(doc RuleDoc) ([]string, error) {
@@ -229,7 +150,7 @@ type snapshotAbsentKey struct {
 // snapshotAbsent returns the entity keys that are absent from each source's latest complete
 // snapshot: keys not in that snapshot whose events all come from that batch or earlier ones.
 // Keys first seen in a later (partial) batch are kept.
-func (s *Service) snapshotAbsent(ctx context.Context, project string, srcs []string) ([]snapshotAbsentKey, error) {
+func (s *Service) snapshotAbsent(ctx context.Context, project string, srcs []string, knownAt time.Time) ([]snapshotAbsentKey, error) {
 	type member struct {
 		keys map[string]bool
 		rev  int
@@ -264,6 +185,11 @@ func (s *Service) snapshotAbsent(ctx context.Context, project string, srcs []str
 			// Unknown snapshot time: never let its membership make a record absent.
 			continue
 		}
+		if t, ok := parseRFC(m.asOf); ok && t.After(knownAt) {
+			// A snapshot taken after the knowledge time was not known then: a record missing
+			// from it may have existed at any earlier cutoff, so its state is unknown there.
+			m.asOf = unknownAsOf
+		}
 		members[name] = m
 	}
 	if len(members) == 0 {
@@ -278,6 +204,9 @@ func (s *Service) snapshotAbsent(ctx context.Context, project string, srcs []str
 		var h eventHead
 		if err := json.Unmarshal(e.Event, &h); err != nil {
 			return err
+		}
+		if !knownBy(e, knownAt) {
+			return nil
 		}
 		k := entityKey(h.EntityType, h.SourceKey, h.SourceKeyRef)
 		rev, ok := m.revs[e.BatchID]
@@ -312,16 +241,31 @@ func (s *Service) snapshotAbsent(ctx context.Context, project string, srcs []str
 	return out, nil
 }
 
-// writeEvents streams the ledger for the given sources into a JSONL file for the engine and
-// returns the records absent from their source's latest complete snapshot. Those are passed
-// to the engine (not dropped here), which applies the absence only at cutoffs from the
-// snapshot on.
+// unknownAsOf is the snapshot time given for records whose absence was learned only after
+// the knowledge time: later than any cutoff, so the engine treats them as unknown.
+const unknownAsOf = "9999-12-31T23:59:59Z"
+
+// knownBy reports whether a ledger event was observed (read) at or before the knowledge time.
+func knownBy(e domain.LedgerEvent, knownAt time.Time) bool {
+	t, ok := parseRFC(e.ObservedTime)
+	return !ok || !t.After(knownAt)
+}
+
+// writeEvents is writeEventsKnown with the knowledge time "now".
 func (s *Service) writeEvents(ctx context.Context, project string, srcs []string, path string) (int, []snapshotAbsentKey, error) {
-	absent, err := s.snapshotAbsent(ctx, project, srcs)
+	return s.writeEventsKnown(ctx, project, srcs, path, s.Now())
+}
+
+// writeEventsKnown streams the ledger events observed by knownAt for the given sources into a
+// JSONL file for the engine and returns the records absent from their source's latest
+// complete snapshot. Those are passed to the engine (not dropped here), which applies the
+// absence only at cutoffs from the snapshot on.
+func (s *Service) writeEventsKnown(ctx context.Context, project string, srcs []string, path string, knownAt time.Time) (int, []snapshotAbsentKey, error) {
+	absent, err := s.snapshotAbsent(ctx, project, srcs, knownAt)
 	if err != nil {
 		return 0, nil, err
 	}
-	in, err := s.streamEvents(ctx, project, srcs, path, 0)
+	in, err := s.streamEventsKnown(ctx, project, srcs, path, 0, knownAt)
 	if err != nil {
 		return in.N, nil, err
 	}
@@ -343,6 +287,12 @@ type ledgerInput struct {
 // streamEvents writes the ledger events of the given sources with sequence <= upTo (all
 // when upTo is 0) to a JSONL file and returns what was streamed.
 func (s *Service) streamEvents(ctx context.Context, project string, srcs []string, path string, upTo int64) (ledgerInput, error) {
+	return s.streamEventsKnown(ctx, project, srcs, path, upTo, time.Time{})
+}
+
+// streamEventsKnown is streamEvents restricted to the events observed by knownAt (all events
+// when knownAt is zero): a run with a knowledge time never sees what was read later.
+func (s *Service) streamEventsKnown(ctx context.Context, project string, srcs []string, path string, upTo int64, knownAt time.Time) (ledgerInput, error) {
 	var in ledgerInput
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -357,6 +307,9 @@ func (s *Service) streamEvents(ctx context.Context, project string, srcs []strin
 	err = s.eachEvent(ctx, project, srcs, func(e domain.LedgerEvent) error {
 		if upTo > 0 && e.Seq > upTo {
 			return errStop
+		}
+		if !knownAt.IsZero() && !knownBy(e, knownAt) {
+			return nil
 		}
 		w.Write(e.Event)
 		w.WriteByte('\n')
@@ -387,7 +340,9 @@ func budgetError(limit int, per map[string]int) error {
 	for k := range per {
 		names = append(names, k)
 	}
-	sort.Slice(names, func(i, j int) bool { return per[names[i]] > per[names[j]] || per[names[i]] == per[names[j]] && names[i] < names[j] })
+	sort.Slice(names, func(i, j int) bool {
+		return per[names[i]] > per[names[j]] || per[names[i]] == per[names[j]] && names[i] < names[j]
+	})
 	parts := make([]string, 0, len(names))
 	for _, k := range names {
 		parts = append(parts, fmt.Sprintf("%s=%d", k, per[k]))
@@ -432,6 +387,15 @@ func (s *Service) StartReconciliation(ctx context.Context, project string, req R
 			return domain.Job{}, Invalid("cutoff must be RFC 3339")
 		}
 	}
+	if req.KnownAt != "" {
+		k, err := time.Parse(time.RFC3339Nano, req.KnownAt)
+		if err != nil {
+			return domain.Job{}, Invalid("known_at must be RFC 3339")
+		}
+		if k.After(s.Now()) {
+			return domain.Job{}, Invalid("known_at must not be in the future: nothing is known yet about later reads")
+		}
+	}
 	return s.Jobs.Submit(ctx, project, "reconcile", req, idemKey)
 }
 
@@ -453,9 +417,18 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	if req.Cutoff == "" {
 		req.Cutoff = s.Now().Format(time.RFC3339)
 	}
+	// Knowledge time: pinned on the reconciliation (default: now, when the job starts).
+	knownAt := s.Now()
+	if req.KnownAt != "" {
+		k, err := time.Parse(time.RFC3339Nano, req.KnownAt)
+		if err != nil {
+			return nil, Invalid("known_at must be RFC 3339")
+		}
+		knownAt = k
+	}
 	s.finalizeEarlierAttempts(ctx, project, job.ID)
 	rec := domain.Reconciliation{ID: domain.NewID("rec"), ProjectID: project, State: domain.RecAligning, RuleSetID: rs.ID, RuleVersion: rs.Version, RuleHash: rs.Hash,
-		Cutoff: req.Cutoff, Sources: srcNames, ScheduleID: req.ScheduleID, JobID: job.ID, CreatedBy: job.CreatedBy, CreatedAt: s.Now(), Parameters: req.Parameters}
+		Cutoff: req.Cutoff, KnownAt: knownAt.UTC().Format(time.RFC3339Nano), Sources: srcNames, ScheduleID: req.ScheduleID, JobID: job.ID, CreatedBy: job.CreatedBy, CreatedAt: s.Now(), Parameters: req.Parameters}
 	if err := s.Store.Create(ctx, storage.KReconciliation, project, rec.ID, rec); err != nil {
 		return nil, err
 	}
@@ -471,7 +444,7 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 		})
 		return nil, err
 	}
-	completeness, _, err := s.completenessFor(ctx, project, srcNames, req.Cutoff)
+	completeness, _, err := s.completenessAt(ctx, project, srcNames, req.Cutoff, knownAt)
 	if err != nil {
 		return fail(err)
 	}
@@ -481,14 +454,14 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	}
 	defer os.RemoveAll(dir)
 	evPath := filepath.Join(dir, "events.jsonl")
-	absent, err := s.snapshotAbsent(ctx, project, srcNames)
+	absent, err := s.snapshotAbsent(ctx, project, srcNames, knownAt)
 	if err != nil {
 		return fail(err)
 	}
 	if absent == nil {
 		absent = []snapshotAbsentKey{}
 	}
-	ledger, err := s.streamEvents(ctx, project, srcNames, evPath, 0)
+	ledger, err := s.streamEventsKnown(ctx, project, srcNames, evPath, 0, knownAt)
 	if err != nil {
 		return fail(err)
 	}

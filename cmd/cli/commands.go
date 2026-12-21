@@ -472,7 +472,47 @@ func cmdSource(a *app) *cobra.Command {
 		})
 		return nil
 	}}
-	c.AddCommand(validate, approve, list)
+	var partition, to, cursor string
+	checkpoint := &cobra.Command{Use: "checkpoint", Short: "Inspect or reset ingestion checkpoints"}
+	reset := &cobra.Command{Use: "reset SOURCE", Args: cobra.ExactArgs(1),
+		Short: "Reset a partition checkpoint to the start (re-read) or to a cursor (a forward skip opens a gap); needs source.approve and ops.write",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			cl, err := a.conn(ctx)
+			if err != nil {
+				return err
+			}
+			p, err := a.proj()
+			if err != nil {
+				return err
+			}
+			id, err := a.sourceID(ctx, cl, p, args[0])
+			if err != nil {
+				return err
+			}
+			body := map[string]any{"partition": partition, "to": to}
+			if cursor != "" {
+				body["cursor"] = cursor
+			}
+			var out map[string]any
+			if err := cl.Post(ctx, client.P(p, "sources", id, "checkpoints", "reset"), body, &out); err != nil {
+				return err
+			}
+			a.print(out, func(w io.Writer) {
+				cp, _ := out["checkpoint"].(map[string]any)
+				fmt.Fprintf(w, "partition\t%s\ncursor\t%v\nchanged\t%v\n", partition, cp["cursor"], out["changed"])
+				if g, ok := out["gap"].(map[string]any); ok {
+					fmt.Fprintf(w, "gap\t%v (%v..%v): the skipped range was never read\n", g["id"], g["from"], g["to"])
+				}
+			})
+			return nil
+		}}
+	reset.Flags().StringVar(&partition, "partition", "", "partition (see the source's checkpoints)")
+	reset.Flags().StringVar(&to, "to", "start", "start | cursor")
+	reset.Flags().StringVar(&cursor, "cursor", "", "target cursor with --to cursor (stream offset or page URL)")
+	_ = reset.MarkFlagRequired("partition")
+	checkpoint.AddCommand(reset)
+	c.AddCommand(validate, approve, list, checkpoint)
 	return c
 }
 
@@ -612,7 +652,7 @@ type summary struct {
 }
 
 func cmdReconcile(a *app) *cobra.Command {
-	var spec, rulesetID, cutoff, failOn, key string
+	var spec, rulesetID, cutoff, knownAt, failOn, key string
 	c := &cobra.Command{Use: "reconcile", Short: "Run reconciliation campaigns"}
 	run := &cobra.Command{Use: "run", RunE: func(cmd *cobra.Command, _ []string) error {
 		ctx := cmd.Context()
@@ -632,7 +672,11 @@ func cmdReconcile(a *app) *cobra.Command {
 			rulesetID = rs["id"].(string)
 		}
 		var job client.Job
-		if err := cl.PostIdem(ctx, client.P(p, "reconciliations"), map[string]any{"ruleset_id": rulesetID, "cutoff": cutoff}, &job, key); err != nil {
+		req := map[string]any{"ruleset_id": rulesetID, "cutoff": cutoff}
+		if knownAt != "" {
+			req["known_at"] = knownAt
+		}
+		if err := cl.PostIdem(ctx, client.P(p, "reconciliations"), req, &job, key); err != nil {
 			return err
 		}
 		if job, err = cl.Wait(ctx, job.ID); err != nil {
@@ -671,6 +715,7 @@ func cmdReconcile(a *app) *cobra.Command {
 	run.Flags().StringVar(&spec, "spec", "rules.yaml", "rules file (creates/approves a version in local mode)")
 	run.Flags().StringVar(&rulesetID, "ruleset", "", "existing approved rule set id (instead of --spec)")
 	run.Flags().StringVar(&cutoff, "cutoff", "", "evaluation instant, RFC 3339 (default now)")
+	run.Flags().StringVar(&knownAt, "known-at", "", "knowledge time, RFC 3339 (default now): use only what was read by then, e.g. --known-at = --cutoff for a historical re-run")
 	run.Flags().StringVar(&failOn, "fail-on", "confirmed", "gate: confirmed|possible|none")
 	run.Flags().StringVar(&key, "idempotency-key", "", "idempotency key")
 	c.AddCommand(run)

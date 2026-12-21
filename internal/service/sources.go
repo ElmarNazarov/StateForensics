@@ -432,18 +432,20 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	if streaming {
 		failState = domain.SrcStreaming
 	}
+	readStart := s.Now()
 	conn, err := sources.Open(src.Spec, s.sourceEnv(project))
 	if err != nil {
-		s.markSource(ctx, project, id, failState, err.Error(), "", "")
+		s.failRead(ctx, project, src, failState, err, readStart)
 		return IngestResult{}, Invalid("open source: %v", err)
 	}
 	defer conn.Close()
 	s.markSource(ctx, project, id, domain.SrcSnapshotting, "", "", "")
 	// A read that does not finish leaves the source in an unknown state: the previous
-	// completeness described data this run may have partly replaced (§8.3).
+	// completeness described data this run may have partly replaced (§8.3). A read that failed
+	// for an infrastructure reason (network, authentication, timeout) is recorded as such.
 	defer func() {
 		if err != nil {
-			s.markSource(context.WithoutCancel(ctx), project, id, failState, err.Error(), "", "")
+			s.failRead(context.WithoutCancel(ctx), project, src, failState, err, readStart)
 		}
 	}()
 
@@ -457,6 +459,8 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	}
 	completeness, watermark := "", ""
 	reachedDone, fresh := false, false
+	partWM := map[string]string{} // stream partitions: read-start bound when caught up, else ""
+	snapshotState := src.SnapshotState
 	digests := []string{}
 	// Entity keys seen by this run, for snapshot absence (a full complete snapshot read).
 	seen := map[string]bool{}
@@ -486,12 +490,22 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 		for k, v := range pg.Boundary {
 			batch.Boundary[k] = v
 		}
+		for k, v := range pg.PartitionWatermarks {
+			partWM[k] = v
+		}
+		snapshotState = nextSnapshotState(snapshotState, pg.Boundary)
 		if err := s.ingestPage(ctx, project, src, salt, &batch, pg, &digests, seen, dd); err != nil {
 			return res, err
 		}
+		// Gaps are durable before the checkpoints move past them: a failed write fails the read.
 		for _, g := range pg.Gaps {
 			g.ID, g.SourceID, g.Source = domain.NewID("gap"), id, src.Spec.SourceID
-			_ = s.Store.Create(ctx, storage.KGap, project, g.ID, g)
+			if g.Kind == "" {
+				g.Kind = gapKind(g)
+			}
+			if err := s.Store.Create(ctx, storage.KGap, project, g.ID, g); err != nil {
+				return res, fmt.Errorf("record gap: %w", err)
+			}
 			res.Gaps = append(res.Gaps, g)
 		}
 		// Durable append done → commit checkpoints (monotonic, restart-safe).
@@ -524,18 +538,60 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	if !reachedDone {
 		completeness = "partial"
 	}
-	// Quarantined records are records the source has but the ledger does not: until the
-	// quarantine is reviewed (and the gap resolved) absence cannot be inferred from it.
-	if batch.Quarantined > 0 {
-		g := quarantineGap(src, batch, s.Now())
-		if err := s.Store.Create(ctx, storage.KGap, project, g.ID, g); err != nil {
-			return res, err
+	// Streams: complete up to the minimum per-partition watermark, each the start of the
+	// latest read that caught up with that partition's end offset (ADR-0004). A partition
+	// that never caught up leaves the stream partial.
+	mergedWM := src.PartitionWatermarks
+	if len(partWM) > 0 {
+		mergedWM = map[string]string{}
+		for k, v := range src.PartitionWatermarks {
+			mergedWM[k] = v
 		}
-		res.Gaps = append(res.Gaps, g)
+		watermark = ""
+		minWM, all := "", true
+		for k, v := range partWM {
+			if v != "" {
+				mergedWM[k] = v
+			}
+			switch w := mergedWM[k]; {
+			case w == "":
+				all = false
+			case minWM == "" || laterTime(minWM, w):
+				minWM = w
+			}
+		}
+		if all && minWM != "" {
+			watermark = minWM
+			if completeness == "partial" && reachedDone {
+				completeness = "offset-watermark"
+			}
+		} else if completeness == "offset-watermark" {
+			completeness = "partial"
+		}
+	}
+	// A CDC snapshot in progress: rows it has not emitted yet are unknown, not absent.
+	if snapshotState == "in-progress" && completeness != "partial" {
+		completeness = "snapshot-in-progress"
+	}
+	readCompleteness := completeness
+	// Quarantined records are records the source has but the ledger does not: until a later
+	// full read covers them, absence cannot be inferred for their entity type (or for the
+	// whole source when their type is unknown).
+	if batch.Quarantined > 0 {
+		for _, g := range quarantineGaps(src, batch, s.Now()) {
+			if err := s.Store.Create(ctx, storage.KGap, project, g.ID, g); err != nil {
+				return res, fmt.Errorf("record quarantine gap: %w", err)
+			}
+			res.Gaps = append(res.Gaps, g)
+		}
 	}
 	if len(res.Gaps) > 0 {
 		completeness = "gap"
 	}
+	// A read of the whole source from its start to its end without gaps or quarantined
+	// records closes earlier gaps, with its start as boundary.
+	batch.FullRead = fresh && reachedDone && len(res.Gaps) == 0 && batch.Quarantined == 0 && batch.Conflicts == 0 &&
+		completeness != "partial" && completeness != "unknown" && completeness != "snapshot-in-progress" && completeness != ""
 	sort.Strings(digests)
 	batch.InputDigest = hashJSON(digests)
 	batch.Completeness = completeness
@@ -572,7 +628,28 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	case len(res.Gaps) > 0:
 		state = domain.SrcGapDetected
 	}
+	if !streaming && watermark == "" {
+		watermark = batch.CreatedAt.UTC().Format(time.RFC3339Nano)
+	}
 	s.markSource(ctx, project, id, state, "", completeness, watermark)
+	var cur domain.Source // fresh value: Update decodes the stored record into it
+	if err := s.Store.Update(ctx, storage.KSource, project, id, &cur, func() error {
+		cur.PartitionWatermarks, cur.SnapshotState, cur.LastErrorCode = mergedWM, snapshotState, ""
+		cur.ConsecutiveFailures, cur.LastFailedAt = 0, nil
+		return nil
+	}); err != nil {
+		return res, err
+	}
+	hist := domain.CompletenessState{ReadStart: readStart, BatchID: batch.ID, Completeness: readCompleteness, Watermark: watermark}
+	if readCompleteness == "declared-complete" || readCompleteness == "snapshot-boundary" {
+		hist.AsOf = batch.CreatedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if err := s.recordCompleteness(ctx, project, src, hist); err != nil {
+		return res, err
+	}
+	if err := s.closeGapsByReRead(ctx, project, id); err != nil {
+		return res, err
+	}
 	res.Batch, res.Completeness = batch, completeness
 	s.audit(ctx, project, "source.ingest", id, map[string]any{"batch": batch.ID, "accepted": batch.Accepted, "quarantined": batch.Quarantined, "conflicts": batch.Conflicts, "gaps": len(res.Gaps),
 		"unchanged": batch.Unchanged, "deleted": batch.Deleted})
@@ -615,8 +692,8 @@ func (s *Service) nextBatchRevision(ctx context.Context, project, id string) (in
 
 // markSource records the source state. A failed read (state FAILED, or a last error on a
 // streaming source that stays STREAMING) sets completeness to unknown; a finished read
-// records its completeness and the connector-reported watermark (the time of the read when
-// the connector reports none).
+// records its completeness and watermark (snapshot sources: the read's start; streams: only
+// the provider-derived watermark, never the wall clock).
 //
 // The state change follows the lifecycle table (nextSourceState): a stop requested during the
 // read turns the end of the read into STOPPED, and a source paused or stopped meanwhile keeps
@@ -633,9 +710,6 @@ func (s *Service) markSource(ctx context.Context, project, id, state, lastErr, c
 			src.Completeness = "unknown"
 		case completeness != "":
 			src.Completeness = completeness
-			if watermark == "" {
-				watermark = s.Now().Format(time.RFC3339Nano)
-			}
 			src.Watermark = watermark
 		}
 		return nil
@@ -643,11 +717,73 @@ func (s *Service) markSource(ctx context.Context, project, id, state, lastErr, c
 	s.auditSourceState(ctx, project, id, from, to, nil)
 }
 
-// quarantineGap is the open gap that keeps a source with quarantined records from counting
-// as complete until the quarantine is reviewed.
-func quarantineGap(src domain.Source, batch domain.IngestBatch, now time.Time) domain.Gap {
-	return domain.Gap{ID: domain.NewID("gap"), SourceID: src.ID, Source: src.Spec.SourceID, Partition: "quarantine", From: batch.ID, To: batch.ID,
-		Reason: fmt.Sprintf("%d record(s) quarantined in batch %s; absence is not inferred from this source until they are reviewed and the gap is resolved", batch.Quarantined, batch.ID), DetectedAt: now}
+// failRead records a failed read: the source state, the sanitized classification of the
+// failure (infrastructure or not) and a completeness history entry for it.
+func (s *Service) failRead(ctx context.Context, project string, src domain.Source, state string, err error, readStart time.Time) {
+	s.markSource(ctx, project, src.ID, state, err.Error(), "", "")
+	code := sources.InfraCode(err)
+	var cur domain.Source
+	cancelled := errors.Is(err, context.Canceled)
+	_ = s.Store.Update(ctx, storage.KSource, project, src.ID, &cur, func() error {
+		cur.LastErrorCode = code
+		if !cancelled {
+			now := s.Now()
+			cur.ConsecutiveFailures++
+			cur.LastFailedAt = &now
+		}
+		return nil
+	})
+	st := domain.CompletenessState{ReadStart: readStart, Completeness: "unknown", ErrorCode: code}
+	if code != "" {
+		st.Completeness = "infra_error"
+	}
+	if cancelled {
+		return // a cancelled job is not a statement about the source
+	}
+	_ = s.recordCompleteness(ctx, project, src, st)
+}
+
+// nextSnapshotState follows the Debezium snapshot markers of a page: "complete" once the
+// snapshot's last record was read, "in-progress" while snapshot records arrive.
+func nextSnapshotState(cur string, boundary map[string]string) string {
+	inProgress := false
+	for _, v := range boundary {
+		if strings.HasPrefix(v, "snapshot-complete@") {
+			return "complete"
+		}
+		if strings.HasPrefix(v, "snapshot-in-progress@") {
+			inProgress = true
+		}
+	}
+	if inProgress {
+		return "in-progress"
+	}
+	return cur
+}
+
+// quarantineGaps are the open gaps that keep a source with quarantined records from
+// counting as complete: one per entity type of the quarantined records (scoping the gap to
+// the rules that read that type), and one for the whole source for records of unknown type.
+func quarantineGaps(src domain.Source, batch domain.IngestBatch, now time.Time) []domain.Gap {
+	types := batch.QuarantinedTypes
+	if len(types) == 0 {
+		types = map[string]int{"": batch.Quarantined}
+	}
+	keys := make([]string, 0, len(types))
+	for et := range types {
+		keys = append(keys, et)
+	}
+	sort.Strings(keys)
+	var out []domain.Gap
+	for _, et := range keys {
+		scope := "this source"
+		if et != "" {
+			scope = "entity type " + et + " of this source"
+		}
+		out = append(out, domain.Gap{ID: domain.NewID("gap"), SourceID: src.ID, Source: src.Spec.SourceID, Partition: "quarantine", From: batch.ID, To: batch.ID, Kind: GapQuarantine, EntityType: et,
+			Reason: fmt.Sprintf("%d record(s) quarantined in batch %s; absence is not inferred from %s until a later full read covers them", types[et], batch.ID, scope), DetectedAt: now})
+	}
+	return out
 }
 
 func (s *Service) loadCursor(ctx context.Context, project, id string) (map[string]string, map[string]int64, error) {
@@ -693,6 +829,9 @@ func (s *Service) ingestPage(ctx context.Context, project string, src domain.Sou
 	if rawTTL == 0 {
 		rawTTL = 7 * 24 * time.Hour
 	}
+	if batch.QuarantinedTypes == nil {
+		batch.QuarantinedTypes = map[string]int{}
+	}
 	versions := s.schemaVersions(ctx, project, src)
 	for _, r := range pg.Rejects {
 		q := domain.QuarantineRecord{ID: domain.NewID("qr"), SourceID: src.ID, BatchID: batch.ID, Index: r.Index, Reason: r.Reason, RawDigest: r.RawDigest, CreatedAt: now, ExpiresAt: now.Add(rawTTL),
@@ -702,6 +841,7 @@ func (s *Service) ingestPage(ctx context.Context, project string, src domain.Sou
 			return err
 		}
 		batch.Quarantined++
+		batch.QuarantinedTypes[""]++
 		batch.Count++
 	}
 	// Records are grouped by entity type and schema version, each group normalized with the
@@ -723,8 +863,11 @@ func (s *Service) ingestPage(ctx context.Context, project string, src domain.Sou
 			for i := range recs {
 				q := domain.QuarantineRecord{ID: domain.NewID("qr"), SourceID: src.ID, BatchID: batch.ID, Index: i, Reason: "unknown_entity_type", Field: et, RawDigest: hashJSON(recs[i]), CreatedAt: now, ExpiresAt: now.Add(rawTTL)}
 				s.describeQuarantined(ctx, project, pr, &q, recs[i], rawTTL)
-				_ = s.Store.Create(ctx, storage.KQuarantine, project_, q.ID, q)
+				if err := s.Store.Create(ctx, storage.KQuarantine, project_, q.ID, q); err != nil {
+					return err
+				}
 				batch.Quarantined++
+				batch.QuarantinedTypes[et]++
 			}
 			continue
 		}
@@ -755,6 +898,7 @@ func (s *Service) ingestPage(ctx context.Context, project string, src domain.Sou
 				return err
 			}
 			batch.Quarantined++
+			batch.QuarantinedTypes[et]++
 			if qq.Reason == "offset_conflict" || qq.Reason == "event_id_conflict" {
 				batch.Conflicts++
 			}
@@ -795,11 +939,17 @@ func (s *Service) ingestPage(ctx context.Context, project string, src domain.Sou
 		for _, c := range lr.Conflicts {
 			batch.Conflicts++
 			batch.Quarantined++
+			batch.QuarantinedTypes[et]++
 			rec := domain.QuarantineRecord{ID: domain.NewID("qr"), SourceID: src.ID, BatchID: batch.ID, Reason: "ledger_conflict", Field: "event_id", RawDigest: c.Digest, CreatedAt: now, ExpiresAt: now.Add(rawTTL),
 				Detail: json.RawMessage(strconv.Quote(c.Partition + "@" + c.Offset + " " + c.EventID))}
-			_ = s.Store.Create(ctx, storage.KQuarantine, project_, rec.ID, rec)
-			g := domain.Gap{ID: domain.NewID("gap"), SourceID: src.ID, Source: src.Spec.SourceID, Partition: c.Partition, From: c.Offset, To: c.Offset, Reason: "conflicting content for an already ingested event", DetectedAt: now}
-			_ = s.Store.Create(ctx, storage.KGap, project_, g.ID, g)
+			if err := s.Store.Create(ctx, storage.KQuarantine, project_, rec.ID, rec); err != nil {
+				return err
+			}
+			g := domain.Gap{ID: domain.NewID("gap"), SourceID: src.ID, Source: src.Spec.SourceID, Partition: c.Partition, From: c.Offset, To: c.Offset, Kind: GapLedgerConflict, EntityType: et,
+				Reason: "conflicting content for an already ingested event", DetectedAt: now}
+			if err := s.Store.Create(ctx, storage.KGap, project_, g.ID, g); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -818,60 +968,22 @@ func (s *Service) ListGaps(ctx context.Context, project, sourceID string) ([]dom
 	return out, err
 }
 
-func (s *Service) ResolveGap(ctx context.Context, project, gapID, note string) (domain.Gap, error) {
-	p, err := s.authorize(ctx, project, auth.SourceApprove)
-	if err != nil {
-		return domain.Gap{}, err
-	}
-	var g domain.Gap
-	if err := s.Store.Get(ctx, storage.KGap, project, gapID, &g); err != nil {
-		return domain.Gap{}, err
-	}
-	if g.Reason == legacyRetentionGapReason && !g.Resolved && !s.freshCompleteReadAfter(ctx, project, g.SourceID, g.DetectedAt) {
-		return domain.Gap{}, Conflict("retention purged ledger events of this source: the gap can be resolved only after a fresh complete read of the source taken after %s "+
-			"(a snapshot or file read in full from its start; for a Debezium stream, a re-snapshot read from its first to its last record after that time without offset gaps; "+
-			"plain Kafka and RabbitMQ streams cannot re-read their history)", g.DetectedAt.UTC().Format(time.RFC3339))
-	}
-	err = s.Store.Update(ctx, storage.KGap, project, gapID, &g, func() error { g.Resolved, g.ResolvedBy = true, p.Subject; return nil })
-	if err == nil {
-		s.audit(ctx, project, "gap.resolve", gapID, map[string]string{"note": note})
-		s.refreshSourceState(ctx, project, g.SourceID)
-	}
-	return g, err
-}
-
-// legacyRetentionGapReason marks a gap recorded when retention removed
+// legacyRetentionGapReason marks the gap an earlier release opened when retention removed
 // ledger events, including the events that defined current state. Those entities are only
 // back in the ledger after a fresh complete read.
 const legacyRetentionGapReason = "retention purged ledger events observed before the cutoff"
 
-// freshCompleteReadAfter reports whether the source was read in full again after t: its
-// latest complete snapshot (read in full from its start by one run) was taken after t, or, for
-// a stream, a Debezium re-snapshot was read entirely after t (streamResnapshotAfter).
-func (s *Service) freshCompleteReadAfter(ctx context.Context, project, sourceID string, t time.Time) bool {
-	var sm snapshotMembers
-	if s.Store.Get(ctx, storage.KSnapshotMembers, project, sourceID, &sm) == nil {
-		var b domain.IngestBatch
-		if s.Store.Get(ctx, storage.KBatch, project, sm.BatchID, &b) == nil && b.CreatedAt.After(t) {
-			return true
-		}
-	}
-	return s.streamResnapshotAfter(ctx, project, sourceID, t)
-}
-
-// streamResnapshotAfter reports whether a streaming source read a complete Debezium snapshot
-// after t. A stream has no snapshot membership, and an ordinary stream read continues at its
+// streamResnapshot finds a complete Debezium snapshot a streaming source read after t. A
+// stream has no snapshot membership, and an ordinary stream read continues at its
 // checkpoint, so it never brings back entities whose events were purged; a Debezium snapshot
 // emits every current row again. The snapshot counts when every batch from the one in which
 // it was in progress first, up to the batch that read its last record ("snapshot-complete"
 // boundary), was created after t, none of them recorded an offset gap, an unknown or partial
 // read or a quarantined record, and the batch before the first one shows no snapshot in
-// progress (so the snapshot did not begin before t).
-func (s *Service) streamResnapshotAfter(ctx context.Context, project, sourceID string, t time.Time) bool {
-	var batches []domain.IngestBatch
-	if err := listAll(ctx, s.Store, storage.KBatch, project, map[string]any{"source_id": sourceID}, &batches); err != nil {
-		return false
-	}
+// progress (so the snapshot did not begin before t). It returns the batch that read the
+// snapshot's last record.
+func streamResnapshot(all []domain.IngestBatch, t time.Time) (domain.IngestBatch, bool) {
+	batches := append([]domain.IngestBatch(nil), all...)
 	sort.SliceStable(batches, func(i, j int) bool {
 		if batches[i].Revision != batches[j].Revision {
 			return batches[i].Revision < batches[j].Revision
@@ -905,10 +1017,10 @@ func (s *Service) streamResnapshotAfter(ctx context.Context, project, sourceID s
 			}
 		}
 		if ok {
-			return true
+			return batches[i], true
 		}
 	}
-	return false
+	return domain.IngestBatch{}, false
 }
 
 func (s *Service) ListCheckpoints(ctx context.Context, project, sourceID string) ([]domain.Checkpoint, error) {
@@ -995,11 +1107,20 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 		return 0, err
 	}
 	batch.InputDigest = hashJSON(digests)
+	// The gap and the batch are durable before the delivery is acknowledged; on failure the
+	// replay keys are released so the sender's retry is ingested again (duplicates dedup).
 	if batch.Quarantined > 0 {
-		g := quarantineGap(src, batch, s.Now())
-		_ = s.Store.Create(ctx, storage.KGap, project, g.ID, g)
+		for _, g := range quarantineGaps(src, batch, s.Now()) {
+			if err := s.Store.Create(ctx, storage.KGap, project, g.ID, g); err != nil {
+				release()
+				return 0, err
+			}
+		}
 	}
-	_ = s.Store.Create(ctx, storage.KBatch, project, batch.ID, batch)
+	if err := s.Store.Create(ctx, storage.KBatch, project, batch.ID, batch); err != nil {
+		release()
+		return 0, err
+	}
 	s.audit(ctx, project, "webhook.receive", src.ID, map[string]int{"accepted": batch.Accepted, "quarantined": batch.Quarantined})
 	return batch.Accepted, nil
 }

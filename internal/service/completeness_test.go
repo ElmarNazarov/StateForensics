@@ -2,11 +2,11 @@ package service_test
 
 import (
 	"os"
-	"time"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stateforensics/stateforensics/internal/service"
 )
@@ -172,7 +172,9 @@ func TestSnapshotComparableUpToMinCutoffAndSnapshotTime(t *testing.T) {
 	}
 
 	got := w.reconcile(t, "2026-12-19T12:30:00Z")
-	if c := completeness(); c["status"] != "watermark" || c["watermark"] != "2026-12-19T11:00:00Z" {
+	// The bound is the snapshot's read start: a complete status with as_of (ADR-0004), which the
+	// engine applies as min(cutoff, as_of).
+	if c := completeness(); c["status"] != "complete" || c["as_of"] != "2026-12-19T11:00:00Z" {
 		t.Fatalf("ERP snapshot at 11:00 must bound a 12:30 cutoff at 11:00: %v", c)
 	}
 	if got["order_line:10483|1"] != "PENDING_WINDOW" {

@@ -289,6 +289,32 @@
         "unknown"
       ]
     },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "description": "REST/OData authentication with secretRef. bearer: the secret is the token. basic: the secret is user:password (1C OData publications). oauth2-client-credentials: the secret is client_id:client_secret, exchanged at tokenUrl (egress-allowlisted, same scheme as location) for a short-lived token; refreshed once on 401.",
+      "properties": {
+        "type": {
+          "enum": [
+            "bearer",
+            "basic",
+            "oauth2-client-credentials"
+          ]
+        },
+        "tokenUrl": {
+          "type": "string"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "limits": {
       "type": "object",
       "description": "Uniform parse limits for every file format and SQL snapshots: file size, rows and columns.",

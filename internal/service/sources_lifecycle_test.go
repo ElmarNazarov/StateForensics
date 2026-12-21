@@ -168,6 +168,11 @@ func TestSourceLifecycleValidatingAndQuarantined(t *testing.T) {
 		t.Fatalf("STOPPED -> PAUSED is not in the lifecycle table but was accepted: %v", err)
 	}
 	m(svc.SetSourceState(alice, prj.ID, src.ID, domain.SrcStreaming))
+	// A gap is closed only by a later full read (ADR-0004): the corrected export is read in full.
+	put(t, dir, "wms_reservations.jsonl", `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"8","ts":"2026-12-19T10:00:05Z"}
+`)
+	svc.Now = func() time.Time { return fixed.Add(time.Hour) }
+	m(svc.Ingest(alice, prj.ID, src.ID, 0))
 	for _, g := range m(svc.ListGaps(alice, prj.ID, src.ID)) {
 		m(svc.ResolveGap(as(sourceApprover), prj.ID, g.ID, "reviewed"))
 	}
@@ -187,6 +192,9 @@ func TestSourceLifecycleValidatingAndQuarantined(t *testing.T) {
 	if got := m(svc.GetSource(alice, prj.ID, erp.ID)); got.State != domain.SrcQuarantined {
 		t.Fatalf("file source after a quarantining read: %s", got.State)
 	}
+	put(t, dir, "erp_order_lines.csv", "order_no,line,qty\n10482,1,10\n10483,1,5\n")
+	svc.Now = func() time.Time { return fixed.Add(2 * time.Hour) }
+	m(svc.Ingest(alice, prj.ID, erp.ID, 0))
 	for _, g := range m(svc.ListGaps(alice, prj.ID, erp.ID)) {
 		m(svc.ResolveGap(as(sourceApprover), prj.ID, g.ID, "reviewed"))
 	}

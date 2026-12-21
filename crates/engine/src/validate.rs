@@ -205,7 +205,7 @@ fn negative_control(inv: &Invariant, rules: &RuleSpec) -> Result<(), String> {
     let mut read: BTreeSet<String> = sf_diff::reconcile::referenced_sources(inv, rules);
     read.extend(inv.requires.iter().cloned());
     read.extend(nc.sources.keys().cloned());
-    let completeness = read.into_iter().map(|s| (s, Completeness { status: CompletenessStatus::Complete, watermark: None, clock_uncertainty_ms: 0, note: None })).collect();
+    let completeness = read.into_iter().map(|s| (s, Completeness { status: CompletenessStatus::Complete, ..Default::default() })).collect();
     let input = ReconcileInput {
         rules: only,
         cutoff: at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),

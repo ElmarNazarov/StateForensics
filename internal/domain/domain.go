@@ -208,6 +208,18 @@ type SourceSpec struct {
 	// SchemaCompatibility is the rule a revision with a new schemaVersion must satisfy against
 	// the current one: backward (default), full or none.
 	SchemaCompatibility string `json:"schemaCompatibility,omitempty"`
+	// Auth selects how REST/OData adapters authenticate with the secret (default: bearer).
+	Auth *HTTPAuth `json:"auth,omitempty"`
+}
+
+// HTTPAuth is the authentication of a REST/OData read adapter. bearer: the secret is the
+// token. basic: the secret is "user:password" (1C OData publications). oauth2-client-
+// credentials: the secret is "client_id:client_secret", exchanged at TokenURL (an egress-
+// allowlisted host) for a short-lived token with Scopes; refreshed once on 401.
+type HTTPAuth struct {
+	Type     string   `json:"type"`
+	TokenURL string   `json:"tokenUrl,omitempty"`
+	Scopes   []string `json:"scopes,omitempty"`
 }
 
 type Source struct {
@@ -237,6 +249,44 @@ type Source struct {
 	// some entity before this time (RFC 3339) is no longer fully recorded, so a reconciliation
 	// with an earlier cutoff cannot treat the source as complete.
 	HistoryPurgedUntil string `json:"history_purged_until,omitempty"`
+	// HistoryPurgedUntilByEntityType is the retention horizon per source entity type ("" for
+	// events without an entity type). When present it replaces HistoryPurgedUntil for
+	// completeness: a cutoff before the horizon of one entity type affects only the rules
+	// that read that entity type of the source. HistoryPurgedUntil stays the latest of them.
+	HistoryPurgedUntilByEntityType map[string]string `json:"history_purged_until_by_entity_type,omitempty"`
+	// LastErrorCode classifies the last failed read: network, timeout, auth, tls (an
+	// infrastructure failure, reported as INFRA_ERROR) or empty (a data/unknown failure).
+	LastErrorCode string `json:"last_error_code,omitempty"`
+	// PartitionWatermarks (streams): per partition, the start time of the latest read that
+	// caught up with the partition's end offset. The source watermark is their minimum.
+	PartitionWatermarks map[string]string `json:"partition_watermarks,omitempty"`
+	// SnapshotState (CDC): "in-progress" while a Debezium snapshot is being emitted (rows not
+	// yet emitted are unknown), "complete" after its last record.
+	SnapshotState string `json:"snapshot_state,omitempty"`
+	// ConsecutiveFailures counts the reads that failed in a row since the last successful
+	// read, and LastFailedAt is the end of the latest failed read. The connector daemon backs
+	// off polling a streaming source that keeps failing.
+	ConsecutiveFailures int        `json:"consecutive_failures,omitempty"`
+	LastFailedAt        *time.Time `json:"last_failed_at,omitempty"`
+}
+
+// CompletenessState is one entry of a source's completeness history, recorded when a read
+// ends (successfully or not). Reconciliations evaluate completeness as known at their
+// knowledge time from this history (ADR-0004), never from state learned later.
+type CompletenessState struct {
+	ID         string    `json:"id"`
+	SourceID   string    `json:"source_id"`
+	Source     string    `json:"source"`
+	RecordedAt time.Time `json:"recorded_at"`
+	ReadStart  time.Time `json:"read_start"`
+	BatchID    string    `json:"batch_id,omitempty"`
+	// Completeness of the read before gaps: declared-complete, snapshot-boundary,
+	// offset-watermark, heuristic, partial, snapshot-in-progress, unknown or infra_error.
+	Completeness string `json:"completeness"`
+	// AsOf is the boundary of a complete read (its start): complete only as of this instant.
+	AsOf      string `json:"as_of,omitempty"`
+	Watermark string `json:"watermark,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
 }
 
 type Checkpoint struct {
@@ -261,6 +311,33 @@ type Gap struct {
 	DetectedAt time.Time `json:"detected_at"`
 	Resolved   bool      `json:"resolved"`
 	ResolvedBy string    `json:"resolved_by,omitempty"`
+	// Kind: offset_discontinuity, retention, unreadable_page, checkpoint_skip,
+	// legacy_retention, quarantine or ledger_conflict (empty: derived from the reason).
+	Kind string `json:"kind,omitempty"`
+	// EntityType scopes the gap to one entity type of the source (quarantined records of a
+	// known type); empty: the whole source.
+	EntityType string `json:"entity_type,omitempty"`
+	// A gap is closed only by a later read of the source in full (re-read, re-snapshot)
+	// with a boundary: cutoffs at or after ClosedBoundary are covered by that read, earlier
+	// cutoffs keep the gap.
+	ClosedByBatch  string     `json:"closed_by_batch,omitempty"`
+	ClosedBoundary string     `json:"closed_boundary,omitempty"`
+	ClosedAt       *time.Time `json:"closed_at,omitempty"`
+	ResolvedAt     *time.Time `json:"resolved_at,omitempty"`
+	// Attestation is a four-eyes accepted-loss decision with evidence: the loss is bounded
+	// to [LossFrom, LossTo] (open-ended without LossTo); cutoffs inside it stay incomplete.
+	Attestation *GapAttestation `json:"attestation,omitempty"`
+}
+
+type GapAttestation struct {
+	RequestedBy string     `json:"requested_by"`
+	RequestedAt time.Time  `json:"requested_at"`
+	Evidence    string     `json:"evidence"`
+	Note        string     `json:"note,omitempty"`
+	LossFrom    string     `json:"loss_from"`
+	LossTo      string     `json:"loss_to,omitempty"`
+	ApprovedBy  string     `json:"approved_by,omitempty"`
+	ApprovedAt  *time.Time `json:"approved_at,omitempty"`
 }
 
 type QuarantineRecord struct {
@@ -306,6 +383,11 @@ type IngestBatch struct {
 	Boundary     map[string]string `json:"boundary,omitempty"`
 	Completeness string            `json:"completeness"`
 	CreatedAt    time.Time         `json:"created_at"`
+	// QuarantinedTypes counts quarantined records per entity type ("" = unknown type).
+	QuarantinedTypes map[string]int `json:"quarantined_types,omitempty"`
+	// FullRead: this run read the source in full from its start to its end without gaps or
+	// quarantined records. It closes earlier gaps with its start (CreatedAt) as boundary.
+	FullRead bool `json:"full_read,omitempty"`
 	// Unchanged counts rows of a SQL snapshot read whose content equals the source's current
 	// ledger state (observed, recorded in the read's membership manifest, not appended).
 	Unchanged int `json:"unchanged,omitempty"`
@@ -475,6 +557,7 @@ type Reconciliation struct {
 	RuleHash          string            `json:"rule_hash"`
 	CrosswalkRevision int               `json:"crosswalk_revision"`
 	Cutoff            string            `json:"cutoff"`
+	KnownAt           string            `json:"known_at,omitempty"` // knowledge time (ADR-0004): only what was recorded by then is used
 	Sources           []string          `json:"sources"`
 	Completeness      map[string]any    `json:"completeness"`
 	Summary           json.RawMessage   `json:"summary,omitempty"`

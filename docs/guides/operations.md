@@ -170,9 +170,10 @@ entity's current state and the entity's newest ledger event are always kept, as 
 without an entity key. Pruning never changes the current state and opens no gap. The
 source records `history_purged_until`: the latest, over the entities whose history was
 pruned, of the earliest event time (observed time for events without one) that each of
-them still has. From that time on the ledger still holds the state of every entity; a
-reconciliation or investigation whose cutoff is earlier treats that source as a gap
-(`SOURCE_GAP`). Later cutoffs are unaffected, so with repeated SQL snapshot reads only
+them still has, and the same horizon per entity type
+(`history_purged_until_by_entity_type`). From that time on the ledger still holds the state
+of every entity; a reconciliation or investigation whose cutoff is earlier treats that
+entity type of the source as a gap (`SOURCE_GAP`) for the rules that read it. Later cutoffs are unaffected, so with repeated SQL snapshot reads only
 cutoffs before the oldest kept read become gaps. Pruning works per source key, so when a
 crosswalk maps several keys of one source to one logical entity, the history kept for that
 entity may not be contiguous.

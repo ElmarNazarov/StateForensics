@@ -238,8 +238,9 @@ enum Phase {
 }
 
 /// Classify events against the cutoff. Records absent from a complete snapshot taken at or
-/// before the cutoff are dropped (absent at the cutoff). Events without an event time are
-/// kept: their observed time is when they were read, not when the state changed.
+/// before the cutoff are dropped (absent at the cutoff). An event without an event time is
+/// known from its observed (read) time (ADR-0004): observed after the cutoff plus the
+/// source's clock uncertainty, it is not part of the state at the cutoff.
 fn as_of_cutoff(events: Vec<CanonicalEvent>, r: &PipelineReq) -> Result<Vec<(CanonicalEvent, Phase)>, String> {
     let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).map(|d| d.with_timezone(&chrono::Utc));
     let cut = parse(&r.cutoff).map_err(|e| format!("cutoff: {e}"))?;
@@ -256,7 +257,11 @@ fn as_of_cutoff(events: Vec<CanonicalEvent>, r: &PipelineReq) -> Result<Vec<(Can
                 return (*as_of > cut).then_some((e, Phase::NotProjected));
             }
             let unc = r.completeness.get(&e.source).map_or(0, |c| c.clock_uncertainty_ms);
-            let later = e.event_time.as_deref().and_then(|t| parse(t).ok()).is_some_and(|t| t > cut + chrono::Duration::milliseconds(unc as i64));
+            let known = match e.event_time.as_deref() {
+                Some(t) => parse(t).ok(),
+                None => parse(&e.observed_time).ok(),
+            };
+            let later = known.is_some_and(|t| t > cut + chrono::Duration::milliseconds(unc as i64));
             Some((e, if later { Phase::NotProjected } else { Phase::AtCutoff }))
         })
         .collect())

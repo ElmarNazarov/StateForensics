@@ -198,11 +198,12 @@ func (s *Service) ReprocessQuarantine(ctx context.Context, project, sourceID str
 	sort.Strings(digests)
 	batch.InputDigest = hashJSON(digests)
 	if batch.Quarantined > 0 {
-		g := quarantineGap(src, batch, s.Now())
-		if err := s.Store.Create(ctx, storage.KGap, project, g.ID, g); err != nil {
-			return res, err
+		for _, g := range quarantineGaps(src, batch, s.Now()) {
+			if err := s.Store.Create(ctx, storage.KGap, project, g.ID, g); err != nil {
+				return res, err
+			}
+			res.Gaps = append(res.Gaps, g)
 		}
-		res.Gaps = append(res.Gaps, g)
 	}
 	if batch.Revision, err = s.nextBatchRevision(ctx, project, sourceID); err != nil {
 		return res, err
@@ -251,7 +252,14 @@ func (s *Service) resolveReprocessedQuarantineGaps(ctx context.Context, project,
 			continue
 		}
 		var x domain.Gap
-		if s.Store.Update(ctx, storage.KGap, project, g.ID, &x, func() error { x.Resolved, x.ResolvedBy = true, "quarantine-reprocess:"+by; return nil }) == nil {
+		// The reprocess batch puts the records into the ledger: it closes the gap with its
+		// start as boundary (knowledge-time closure, ADR-0004), like a full re-read.
+		now := s.Now()
+		if s.Store.Update(ctx, storage.KGap, project, g.ID, &x, func() error {
+			x.Resolved, x.ResolvedBy, x.ResolvedAt = true, "quarantine-reprocess:"+by, &now
+			x.ClosedByBatch, x.ClosedBoundary, x.ClosedAt = by, now.UTC().Format(time.RFC3339Nano), &now
+			return nil
+		}) == nil {
 			s.audit(ctx, project, "gap.resolve", g.ID, map[string]string{"note": "all quarantined records of batch " + g.From + " reprocessed in " + by})
 			resolved = append(resolved, g.ID)
 		}
