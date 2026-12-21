@@ -25,7 +25,10 @@ class Fake(BaseHTTPRequestHandler):
     def do_GET(self):
         Fake.calls.append(("GET", self.path, self.headers.get("Authorization")))
         if self.path == "/v1/tokens?subject=%2A":
-            return self._send(200, {"items": [{"id": "tok_1", "subject": "alice"}, {"id": "tok_2", "subject": "bob", "kind": "session"}]})
+            return self._send(
+                200,
+                {"items": [{"id": "tok_1", "subject": "alice"}, {"id": "tok_2", "subject": "bob", "kind": "session"}]},
+            )
         if self.path == "/v1/tokens":
             return self._send(200, {"items": [{"id": "tok_1", "subject": "alice"}]})
         if self.path.startswith("/v1/jobs/job_1"):
@@ -54,7 +57,16 @@ class Fake(BaseHTTPRequestHandler):
         if self.path.endswith("/reconciliations"):
             return self._send(202, {"id": "job_1", "state": "QUEUED"})
         if self.path == "/v1/tokens":
-            return self._send(201, {"token": "sf_new", "id": "tok_3", "expires_at": "2026-12-27T00:00:00Z", "scopes": body.get("scopes"), "sources": body.get("sources")})
+            return self._send(
+                201,
+                {
+                    "token": "sf_new",
+                    "id": "tok_3",
+                    "expires_at": "2026-12-27T00:00:00Z",
+                    "scopes": body.get("scopes"),
+                    "sources": body.get("sources"),
+                },
+            )
         if self.path == "/v1/tokens/tok_1/revoke":
             return self._send(200, {"id": "tok_1", "revoked_at": "2026-12-20T00:00:00Z", "revoked_by": "alice"})
         if self.path.endswith("/approvals"):
@@ -104,7 +116,13 @@ def test_tokens_list_issue_and_revoke(client):
     issued = client.issue_token(scopes=["read", "ingest"], projects=["prj_1"], sources=["src_erp"], ttl_hours=24)
     assert issued["token"] == "sf_new" and issued["sources"] == ["src_erp"]
     post = [c for c in Fake.calls if c[0] == "POST" and c[1] == "/v1/tokens"][-1]
-    assert post[3] == {"subject": "", "scopes": ["read", "ingest"], "projects": ["prj_1"], "sources": ["src_erp"], "ttl_hours": 24}
+    assert post[3] == {
+        "subject": "",
+        "scopes": ["read", "ingest"],
+        "projects": ["prj_1"],
+        "sources": ["src_erp"],
+        "ttl_hours": 24,
+    }
     revoked = client.revoke_token("tok_1")
     assert revoked["revoked_at"] and revoked["revoked_by"] == "alice"
     with pytest.raises(APIError) as e:

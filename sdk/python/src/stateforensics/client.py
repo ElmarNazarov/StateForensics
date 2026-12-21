@@ -128,10 +128,22 @@ class Client:
         return Job.from_json(self.request("POST", f"/v1/jobs/{_q(job_id)}/cancel"))
 
     # -- tokens ------------------------------------------------------------------------
-    def issue_token(self, subject: str = "", scopes: list[str] | None = None, projects: list[str] | None = None, sources: list[str] | None = None,
-                    ttl_hours: int = 0) -> dict[str, Any]:
+    def issue_token(
+        self,
+        subject: str = "",
+        scopes: list[str] | None = None,
+        projects: list[str] | None = None,
+        sources: list[str] | None = None,
+        ttl_hours: int = 0,
+    ) -> dict[str, Any]:
         """Issue an API token (the secret is in ``token`` and is shown once). Restrictions only narrow the caller's."""
-        body: dict[str, Any] = {"subject": subject, "scopes": scopes or [], "projects": projects or [], "sources": sources or [], "ttl_hours": ttl_hours}
+        body: dict[str, Any] = {
+            "subject": subject,
+            "scopes": scopes or [],
+            "projects": projects or [],
+            "sources": sources or [],
+            "ttl_hours": ttl_hours,
+        }
         return self.request("POST", "/v1/tokens", body)
 
     def tokens(self, subject: str = "") -> list[dict[str, Any]]:

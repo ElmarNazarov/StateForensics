@@ -416,8 +416,7 @@ func TestODataFollowsDeltaLink(t *testing.T) {
 // appear in errors or gaps.
 func TestHTTPBasicAndOAuth2ClientCredentials(t *testing.T) {
 	tokens, tokenReqs := 0, 0
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/token":
 			tokenReqs++
@@ -765,8 +764,7 @@ func TestBuildRecordCarriesDeclaredClassification(t *testing.T) {
 // A REST collection that returns a delta link (a URL) is followed by the next read, like an
 // OData v4 delta link; an opaque delta token is never turned into a request.
 func TestRESTFollowsDeltaLink(t *testing.T) {
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("since") {
 		case "":
 			fmt.Fprint(w, `{"items":[{"id":"1","amount":"10.00"},{"id":"2","amount":"20.00"}],"deltaLink":"/orders?since=d1"}`)
