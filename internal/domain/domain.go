@@ -144,6 +144,9 @@ type SourceSpec struct {
 	EventID              EventIDSpec         `json:"eventId,omitempty"`
 	Completeness         string              `json:"completeness,omitempty"`
 	Limits               Limits              `json:"limits,omitempty"`
+	// Transform optionally maps raw records to canonical fields through an approved,
+	// sandboxed transform plugin (SF-FR-37).
+	Transform *SourceTransform `json:"transform,omitempty"`
 }
 
 type Source struct {
@@ -472,6 +475,75 @@ type Schedule struct {
 	CreatedBy       string     `json:"created_by"`
 	CreatedAt       time.Time  `json:"created_at"`
 	AlertWebhook    string     `json:"alert_webhook,omitempty"`
+	// RuleHash pins the approved rule set content: a schedule never runs rules that changed
+	// after its approval (part of the keyed signature).
+	RuleHash string `json:"rule_hash,omitempty"`
+	// RunAs is the scoped service principal runs execute as (svc:schedule:<id>): project-bound,
+	// reconcile scope only, holding no source credentials.
+	RunAs      string     `json:"run_as,omitempty"`
+	ApprovedAt *time.Time `json:"approved_at,omitempty"`
+	RevokedBy  string     `json:"revoked_by,omitempty"`
+	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+	// Suspended stops a schedule until it is approved again (a source it reads was revoked).
+	Suspended       bool       `json:"suspended,omitempty"`
+	SuspendedReason string     `json:"suspended_reason,omitempty"`
+	SuspendedAt     *time.Time `json:"suspended_at,omitempty"`
+}
+
+// Schedule alert statuses and severities (S10). An alert is a sanitized, pull-based record:
+// counts, rule ids/versions and a coverage summary, never business keys or values.
+const (
+	AlertCompleted = "completed"
+	AlertFailed    = "failed"
+	AlertCancelled = "cancelled"
+	AlertSkipped   = "skipped"
+	AlertSuspended = "suspended"
+
+	SeverityInfo     = "info"
+	SeverityWarning  = "warning"
+	SeverityCritical = "critical"
+)
+
+type AlertRule struct {
+	ID       string `json:"id"`
+	Version  int    `json:"version"`
+	Findings int    `json:"findings"`
+}
+
+type AlertSourceCoverage struct {
+	Source string `json:"source"`
+	Status string `json:"status"`
+}
+
+type AlertCoverage struct {
+	SourcesTotal    int                   `json:"sources_total"`
+	SourcesComplete int                   `json:"sources_complete"`
+	Incomplete      []AlertSourceCoverage `json:"incomplete"`
+	OpenGaps        int                   `json:"open_gaps"`
+}
+
+// ScheduleAlert is one sanitized result of a scheduled run. IDs are gapless per project
+// (alr_<seq>) so pollers and the SSE stream resume from a cursor without missing alerts.
+type ScheduleAlert struct {
+	ID               string         `json:"id"`
+	Seq              int64          `json:"seq"`
+	ProjectID        string         `json:"project_id"`
+	ScheduleID       string         `json:"schedule_id"`
+	Status           string         `json:"status"`
+	Severity         string         `json:"severity"`
+	Reason           string         `json:"reason,omitempty"`
+	ErrorCode        string         `json:"error_code,omitempty"`
+	JobID            string         `json:"job_id,omitempty"`
+	ReconciliationID string         `json:"reconciliation_id,omitempty"`
+	RuleSetID        string         `json:"ruleset_id"`
+	RuleVersion      int            `json:"rule_version,omitempty"`
+	RuleHash         string         `json:"rule_hash,omitempty"`
+	Rules            []AlertRule    `json:"rules"`
+	ByCategory       map[string]int `json:"by_category"`
+	Coverage         AlertCoverage  `json:"coverage"`
+	Cutoff           string         `json:"cutoff,omitempty"`
+	Digest           string         `json:"digest,omitempty"`
+	CreatedAt        time.Time      `json:"created_at"`
 }
 
 // Job states are separate from verdicts (§17.1).
@@ -560,4 +632,58 @@ type PluginManifest struct {
 	Approved          bool     `json:"approved"`
 	ApprovedBy        string   `json:"approved_by,omitempty"`
 	ConformanceDigest string   `json:"conformance_digest,omitempty"`
+	// Protocol is the host protocol the plugin speaks (sf-plugin/1).
+	Protocol string `json:"protocol,omitempty"`
+	// EntityTypes (transform) and Actions (lab-adapter) declare what the plugin handles;
+	// anything else must be refused by the plugin (contract suite: denied).
+	EntityTypes []string     `json:"entity_types,omitempty"`
+	Actions     []string     `json:"actions,omitempty"`
+	Limits      PluginLimits `json:"limits"`
+	// Projects optionally restricts which projects may reference the plugin.
+	Projects     []string   `json:"projects,omitempty"`
+	RegisteredBy string     `json:"registered_by,omitempty"`
+	RegisteredAt *time.Time `json:"registered_at,omitempty"`
+	ApprovedAt   *time.Time `json:"approved_at,omitempty"`
+	Revoked      bool       `json:"revoked,omitempty"`
+	RevokedBy    string     `json:"revoked_by,omitempty"`
+	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
+}
+
+// PluginLimits are the per-run quotas the sandbox enforces (0 = host default).
+type PluginLimits struct {
+	CPUMs       int   `json:"cpu_ms,omitempty"`
+	MemoryMB    int   `json:"memory_mb,omitempty"`
+	OutputBytes int64 `json:"output_bytes,omitempty"`
+	MaxRetries  int   `json:"max_retries,omitempty"`
+}
+
+// PluginConformance is a stored contract-suite run. Approval accepts only the Digest of a
+// passing run that the suite produced for the plugin's pinned artifact.
+type PluginConformance struct {
+	ID             string                  `json:"id"`
+	PluginID       string                  `json:"plugin_id"`
+	Suite          string                  `json:"suite"`
+	ArtifactDigest string                  `json:"artifact_digest"`
+	FixturesDigest string                  `json:"fixtures_digest"`
+	Runner         string                  `json:"runner"`
+	Cases          []PluginConformanceCase `json:"cases"`
+	Passed         bool                    `json:"passed"`
+	Digest         string                  `json:"digest"`
+	RunBy          string                  `json:"run_by"`
+	StartedAt      time.Time               `json:"started_at"`
+	FinishedAt     time.Time               `json:"finished_at"`
+}
+
+type PluginConformanceCase struct {
+	Name           string `json:"name"`
+	Passed         bool   `json:"passed"`
+	Detail         string `json:"detail,omitempty"`
+	EvidenceDigest string `json:"evidence_digest,omitempty"`
+}
+
+// SourceTransform names the approved transform plugin a source applies to its records before
+// normalization; the digest pins the artifact (part of the source spec hash).
+type SourceTransform struct {
+	Plugin string `json:"plugin"`
+	Digest string `json:"digest"`
 }

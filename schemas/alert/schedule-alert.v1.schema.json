@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stateforensics.dev/schemas/alert/schedule-alert.v1.json",
+  "title": "ScheduleAlert v1",
+  "description": "Sanitized result of one scheduled run or skipped slot (S10). Holds counts, rule ids/versions and a coverage summary only: never logical ids, keys, field values or error text.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "seq",
+    "project_id",
+    "schedule_id",
+    "status",
+    "severity",
+    "ruleset_id",
+    "rules",
+    "by_category",
+    "coverage",
+    "created_at"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^alr_[0-9]{16}$"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "schedule_id": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "completed",
+        "failed",
+        "cancelled",
+        "skipped",
+        "suspended"
+      ]
+    },
+    "severity": {
+      "enum": [
+        "info",
+        "warning",
+        "critical"
+      ]
+    },
+    "reason": {
+      "enum": [
+        "signature_invalid",
+        "rule_set_not_approved",
+        "rule_set_changed",
+        "rule_set_unreadable",
+        "source_unavailable",
+        "source_revoked",
+        "creator_lacks_reconcile_run",
+        "approver_lacks_schedule_approve",
+        "schedule_revoked",
+        "schedule_suspended"
+      ]
+    },
+    "error_code": {
+      "type": "string"
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "reconciliation_id": {
+      "type": "string"
+    },
+    "ruleset_id": {
+      "type": "string"
+    },
+    "rule_version": {
+      "type": "integer"
+    },
+    "rule_hash": {
+      "type": "string"
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "version",
+          "findings"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "findings": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "by_category": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "MATCHED",
+          "PENDING_WINDOW",
+          "CONFIRMED_MISMATCH",
+          "POSSIBLE_MISMATCH",
+          "AMBIGUOUS_IDENTITY",
+          "SOURCE_GAP",
+          "EXPECTED_DIFFERENCE",
+          "UNKNOWN_RULE",
+          "INFRA_ERROR"
+        ]
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sources_total",
+        "sources_complete",
+        "incomplete",
+        "open_gaps"
+      ],
+      "properties": {
+        "sources_total": {
+          "type": "integer"
+        },
+        "sources_complete": {
+          "type": "integer"
+        },
+        "incomplete": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source",
+              "status"
+            ],
+            "properties": {
+              "source": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "open_gaps": {
+          "type": "integer"
+        }
+      }
+    },
+    "cutoff": {
+      "type": "string"
+    },
+    "digest": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}
