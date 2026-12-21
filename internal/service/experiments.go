@@ -149,6 +149,10 @@ func (s *Service) experimentApproval(ctx context.Context, project string, f doma
 	var apps []domain.Approval
 	_ = listAll(ctx, s.Store, storage.KApproval, project, map[string]any{"subject_id": f.ID}, &apps)
 	h := experimentInputHash(f, req)
+	selfOK, _, err := s.selfApproval(ctx, project)
+	if err != nil {
+		return domain.Approval{}, err
+	}
 	var ok *domain.Approval
 	for i := range apps {
 		a := &apps[i]
@@ -158,7 +162,7 @@ func (s *Service) experimentApproval(ctx context.Context, project string, f doma
 		if a.Decision == "reject" {
 			return domain.Approval{}, &Error{Code: CodeApprovalRequired, Status: 403, Message: "the experiment was rejected by a reviewer"}
 		}
-		if a.Reviewer == requester && !s.Cfg.AllowSelfApproval {
+		if a.Reviewer == requester && !selfOK {
 			continue
 		}
 		ok = a

@@ -22,6 +22,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/cas"
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/engine"
+	"github.com/stateforensics/stateforensics/internal/plugins"
 	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
 	"github.com/stateforensics/stateforensics/internal/telemetry"
@@ -183,6 +184,10 @@ type Config struct {
 	SessionTTL time.Duration
 	// Vault resolves vault:// secret references (HashiCorp Vault KV v2); nil = not configured.
 	Vault *sources.VaultKV
+	// ScheduleKey is the base64 32-byte HMAC key that signs approved schedules
+	// (SF_SCHEDULE_SIGNING_KEY, shared by every API and worker replica); generated under
+	// DataDir/keys when empty.
+	ScheduleKey string
 }
 
 type Service struct {
@@ -200,6 +205,9 @@ type Service struct {
 	Jobs   *Jobs
 	// Metrics are the process's catalogued Prometheus metrics (§11): sanitized labels only.
 	Metrics *telemetry.Metrics
+	// Plugins runs approved plugins in the WebAssembly sandbox; nil disables plugin
+	// execution (registration still works, runs are refused with UNSUPPORTED).
+	Plugins *plugins.Host
 
 	keyMu      sync.Mutex
 	keyLoaded  bool
@@ -207,6 +215,13 @@ type Service struct {
 	publicKey  string
 
 	labSlots chan struct{}
+
+	schedKeyMu sync.Mutex
+	schedKey   []byte
+	alertMu    sync.Mutex
+	alertTally map[string]*alertTally
+	// beforeScheduleClaim is a test hook run between listing a due schedule and claiming it.
+	beforeScheduleClaim func(domain.Schedule)
 }
 
 func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service {
