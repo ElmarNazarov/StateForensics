@@ -116,7 +116,7 @@ func CheckCrosswalkRevision(doc []byte) error {
 		} `json:"entries"`
 	}
 	if err := json.Unmarshal(doc, &rev); err != nil {
-		return nil // not a crosswalk revision document; nothing to constrain
+		return nil //nolint:nilerr // not a crosswalk revision document; nothing to constrain
 	}
 	type span struct {
 		from, to       time.Time

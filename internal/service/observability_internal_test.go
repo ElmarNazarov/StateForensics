@@ -60,7 +60,7 @@ func TestQueuedJobContinuesSubmittersTraceAndRequestID(t *testing.T) {
 				t.Fatalf("job span parent %s, want request span %s", sp.Parent.SpanID(), reqSpan.SpanContext().SpanID())
 			}
 			for _, a := range sp.Attributes {
-				if strings.Contains(a.Value.Emit(), "{}") {
+				if strings.Contains(a.Value.String(), "{}") {
 					t.Fatalf("job span must not carry the job input: %v", a)
 				}
 			}

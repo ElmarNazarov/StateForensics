@@ -270,16 +270,35 @@ class Client:
             b["profile"] = profile
         return b
 
-    def approve_experiment(self, project: str, finding: str, hypothesis: str, fault: str = "", profile: str = "",
-                           comment: str = "", reject: bool = False) -> dict[str, Any]:
-        body = {**self._experiment_body(hypothesis, fault, profile), "decision": "reject" if reject else "approve", "comment": comment}
+    def approve_experiment(
+        self,
+        project: str,
+        finding: str,
+        hypothesis: str,
+        fault: str = "",
+        profile: str = "",
+        comment: str = "",
+        reject: bool = False,
+    ) -> dict[str, Any]:
+        body = {
+            **self._experiment_body(hypothesis, fault, profile),
+            "decision": "reject" if reject else "approve",
+            "comment": comment,
+        }
         return self.request("POST", self._p(project, "findings", finding, "experiments", "approvals"), body)
 
-    def run_experiment(self, project: str, finding: str, hypothesis: str, fault: str = "", profile: str = "",
-                       idempotency_key: str = "") -> Job:
+    def run_experiment(
+        self, project: str, finding: str, hypothesis: str, fault: str = "", profile: str = "", idempotency_key: str = ""
+    ) -> Job:
         h = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
-        return Job.from_json(self.request("POST", self._p(project, "findings", finding, "experiments"),
-                                          self._experiment_body(hypothesis, fault, profile), h))
+        return Job.from_json(
+            self.request(
+                "POST",
+                self._p(project, "findings", finding, "experiments"),
+                self._experiment_body(hypothesis, fault, profile),
+                h,
+            )
+        )
 
     def experiments(self, project: str, finding: str) -> list[dict[str, Any]]:
         return list(self.paginate(self._p(project, "findings", finding, "experiments")))
@@ -290,10 +309,15 @@ class Client:
             return self.request("POST", self._p(project, "recovery-plans", plan, "export"))
         return self.request("POST", self._p(project, "findings", finding, "export"))
 
-    def approve_finding_export(self, project: str, finding: str, comment: str = "", reject: bool = False) -> dict[str, Any]:
+    def approve_finding_export(
+        self, project: str, finding: str, comment: str = "", reject: bool = False
+    ) -> dict[str, Any]:
         """Reviewer export approval on a finding (any category that describes a case); another person exports."""
-        return self.request("POST", self._p(project, "findings", finding, "approvals"),
-                            {"decision": "reject" if reject else "approve", "scope": "export", "comment": comment})
+        return self.request(
+            "POST",
+            self._p(project, "findings", finding, "approvals"),
+            {"decision": "reject" if reject else "approve", "scope": "export", "comment": comment},
+        )
 
     def detokenize(self, project: str, tokens: list[str]) -> dict[str, Any]:
         """Reverse identifier tokens (idt_...) of this project's bundles with the project key."""

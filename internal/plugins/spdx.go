@@ -113,10 +113,10 @@ func (p *spdxParser) and() error {
 
 func (p *spdxParser) term() error {
 	t := p.peek()
-	switch {
-	case t == "":
+	switch t {
+	case "":
 		return fmt.Errorf("incomplete expression")
-	case t == "(":
+	case "(":
 		p.i++
 		if err := p.or(); err != nil {
 			return err
