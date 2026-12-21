@@ -3,6 +3,7 @@ package mcpserver_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"sort"
 	"strings"
 	"testing"
@@ -95,5 +96,60 @@ func TestToolErrorsUseStableCodesAndScopesAreEnforced(t *testing.T) {
 	}
 	if isErr, out, _ := call(t, cs, "cancel_job", map[string]any{"job_id": "job_nope"}); !isErr || out["error"] != "NOT_FOUND" {
 		t.Fatalf("cancel unknown job: %v", out)
+	}
+}
+
+// The read-only evidence tools carry the lab experiments of a finding and the plan manifest.
+func TestEvidenceToolsIncludeExperimentsAndManifest(t *testing.T) {
+	ctx := context.Background()
+	stub := http.NewServeMux()
+	reply := func(v any) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				t.Errorf("%s %s: evidence tools must only read", r.Method, r.URL.Path)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(v)
+		}
+	}
+	stub.Handle("/v1/projects/p/findings/f1/timeline", reply(map[string]any{"events": []any{}}))
+	stub.Handle("/v1/projects/p/findings/f1/hypotheses", reply(map[string]any{"items": []any{map[string]any{"kind": "downstream_processing_failure", "evidence_class": "EXPERIMENT_SUPPORTED"}}}))
+	stub.Handle("/v1/projects/p/findings/f1/experiments", reply(map[string]any{"items": []any{map[string]any{"id": "exp_1", "reproduced": true, "profile": "compose-demo@1"}}}))
+	stub.Handle("/v1/projects/p/recovery-plans/plan_1", reply(map[string]any{"id": "plan_1", "verdict": "LAB_VERIFIED"}))
+	stub.Handle("/v1/projects/p/recovery-plans/plan_1/trials", reply(map[string]any{"items": []any{}}))
+	stub.Handle("/v1/projects/p/recovery-plans/plan_1/manifest", reply(map[string]any{"schema": "validated-plan/v1", "plan_id": "plan_1"}))
+	srvT, cliT := mcp.NewInMemoryTransports()
+	go func() { _ = mcpserver.New(client.InProcess(stub, "t")).Run(ctx, srvT) }()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, cliT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	// Successful results are prefixed by the untrusted-data note; the JSON follows it.
+	body := func(text string) map[string]any {
+		var out map[string]any
+		if i := strings.Index(text, "{"); i >= 0 {
+			_ = json.Unmarshal([]byte(text[i:]), &out)
+		}
+		return out
+	}
+	isErr, _, text := call(t, cs, "get_evidence_timeline", map[string]any{"project": "p", "finding_id": "f1"})
+	out := body(text)
+	if isErr {
+		t.Fatalf("timeline: %s", text)
+	}
+	exps, _ := out["experiments"].(map[string]any)
+	items, _ := exps["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["reproduced"] != true {
+		t.Fatalf("experiments missing from timeline: %s", text)
+	}
+	isErr, _, text = call(t, cs, "get_recovery_evidence", map[string]any{"project": "p", "plan_id": "plan_1"})
+	out = body(text)
+	if isErr {
+		t.Fatalf("recovery evidence: %s", text)
+	}
+	if m, _ := out["manifest"].(map[string]any); m["plan_id"] != "plan_1" {
+		t.Fatalf("manifest missing from recovery evidence: %s", text)
 	}
 }
