@@ -38,13 +38,15 @@ engine:
 go-test: engine
     {{go_run}} go test {{go_pkgs}}
 
-# PostgreSQL contract tests against a throwaway container.
-go-test-pg:
+# PostgreSQL tests against a throwaway container: the storage contract, migrations and the
+# service-level retention, audit chain and backup tests (these need the engine). A skipped
+# PostgreSQL test fails the recipe.
+go-test-pg: engine
     docker network create sf-test >/dev/null 2>&1 || true
     docker rm -f sf-test-pg >/dev/null 2>&1 || true
     docker run -d --name sf-test-pg --network sf-test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=sf postgres:17-alpine >/dev/null
     sleep 6
-    docker run --rm --network sf-test -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -e SF_TEST_PG_DSN=postgres://postgres:test@sf-test-pg:5432/sf?sslmode=disable -w /src {{go_image}} go test -run PG ./internal/...
+    docker run --rm --network sf-test -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v {{target_vol}}:/target -e SF_ENGINE_BIN=/target/release/sf-engine -e GOFLAGS -e SF_TEST_PG_DSN=postgres://postgres:test@sf-test-pg:5432/sf?sslmode=disable -w /src {{go_image}} sh scripts/dev/go-test-pg.sh
     docker rm -f sf-test-pg >/dev/null
 
 # S3 CAS contract against a throwaway S3-compatible (MinIO) container. SF_MINIO_IMAGE
@@ -92,6 +94,11 @@ spec-release-check: spec-check spec-trace spec-contract-check
 # Labelled suite: 80 public + 24 locked holdout cases (writes measured artifacts).
 bench split="all": engine
     {{go_run}} go run ./benchmarks/sfbench -split {{split}} -out benchmarks/results
+
+# Persistence and recovery measurements (SF-NFR-17 lease recovery, SF-NFR-18 backup/restore)
+# with production lease/reaper timings; writes benchmarks/results/sfops-*.json|md.
+bench-ops *args:
+    {{go_run}} go run ./benchmarks/sfops -out benchmarks/results {{args}}
 
 # --- Everything --------------------------------------------------------------------
 test: spec-check spec-contract-check rust-test go-test py-test web-test
