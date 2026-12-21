@@ -44,6 +44,12 @@ Every environment variable the Go binaries read:
 | `SF_EMBEDDED_WORKER` | api | `1` | run a worker inside the API process |
 | `SF_WORKER_CONCURRENCY` | api, worker | 2 (api), 4 (worker) | parallel jobs |
 | `SF_HEALTH_LISTEN` | worker | (off) | worker `/healthz` endpoint |
+| `SF_METRICS_LISTEN` | worker, connector | (off) | serve `/metrics` and `/healthz` on this address (the API serves `/metrics` on `SF_LISTEN`) |
+| `SF_METRICS_TOKEN`, `SF_METRICS_TOKEN_FILE` | api, worker, connector | (none) | bearer token required on `/metrics`; the file form is preferred |
+| `SF_METRICS_STATE` | api, worker, connector | `1` | `0` turns off the store-derived gauges (queue, sources, backup, clock, disk) in this process |
+| `SF_OTEL_EXPORTER` | api, worker, connector | `none` | `otlp` exports OpenTelemetry spans over OTLP/HTTP; `none` keeps them in-process (ids still correlate) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | api, worker, connector | OTel defaults | standard OpenTelemetry SDK variables for the `otlp` exporter |
+| `SF_DOCTOR_MIN_FREE_DISK_MB`, `SF_DOCTOR_MIN_MEMORY_MB`, `SF_DOCTOR_MAX_CLOCK_SKEW_MS` | all | 1024, 2048, 2000 | `doctor` thresholds |
 | `SF_STREAM_INTERVAL_SECONDS` | connector | `30` | streaming poll interval |
 | `SF_LAB_LISTEN` | labsvc | `127.0.0.1:8099` | lab fixture listen address |
 | `SF_MCP_HTTP`, `SF_MCP_TLS_CERT`, `SF_MCP_TLS_KEY` | mcp | (stdio) | same as `-http`, `-tls-cert`, `-tls-key` |
@@ -57,13 +63,62 @@ variables, not read by the binaries.
 
 ## Health and metrics
 
-`/healthz` reports liveness and `/readyz` checks the store. `/metrics` (Prometheus)
-exposes `sf_http_requests_total`, `sf_http_request_seconds` and the Go runtime collectors.
-`GET /v1/ops/doctor` and `stateforensics doctor` (admin) check the engine, metadata store,
-CAS, lab, `source-secrets` (sources whose `secretRef` uses an unsupported form or points at
-a missing `file://` secret; see [sources](sources.md#credentials-secretref)) and memory, and
-confirm that live execution is disabled. A failing check makes the CLI exit 5.
-`GET /v1/ops/connector-health` lists source states, completeness and last errors.
+`/healthz` reports liveness and `/readyz` checks the store. `GET /v1/ops/connector-health`
+lists source states, completeness and last errors.
+
+### Metrics
+
+`/metrics` (Prometheus text format) is served by the API on its listener and by the worker
+and connector on `SF_METRICS_LISTEN`. Set `SF_METRICS_TOKEN` (or `SF_METRICS_TOKEN_FILE`)
+to require `Authorization: Bearer <token>`. Every metric is declared in one catalogue
+(`internal/telemetry/metrics.go`): HTTP requests and latency by route pattern, load shedding,
+ingest records and batches, gaps, findings by category, jobs (submitted, finished, duration,
+cancellations, lease expiries), queue depth and lag, lab rehearsals, actions and verdicts
+(always labelled `environment="lab"`), AI calls, time and tokens, retention and cleanup,
+artifact bytes, data-directory space, backup age, clock skew against the database and
+schedule budgets. Labels hold only generated project and source ids or bounded enums: a
+value outside its rule is recorded as `other` or `invalid`, so a business key, a raw path or
+a source name never becomes a label. Store-derived gauges are recomputed at most every 15 s
+and are reported by every replica; aggregate them with `max`, not `sum`.
+
+### Traces and correlation ids
+
+Every API request continues the caller's W3C `traceparent` or starts a trace. Its trace id is
+returned as `correlation_ref` in problem+json and in the `X-Correlation-Ref` header, next to
+`request_id`; jobs keep the request id and trace of the request that submitted them, and the
+worker, engine subprocess (`TRACEPARENT`), lab calls and AI helper continue that trace. Log
+lines are JSON with `trace_id`, `span_id` and `request_id`; attributes named like secrets or
+raw payloads (`token`, `password`, `dsn`, `payload`, `row`, …) are redacted. The CLI prints
+both ids when a call fails, so a report can quote them.
+
+Trace export is off by default (`SF_OTEL_EXPORTER=none`). With `SF_OTEL_EXPORTER=otlp` spans
+go over OTLP/HTTP to `OTEL_EXPORTER_OTLP_ENDPOINT` (standard OTel variables for headers, TLS
+and sampling). Span attributes are platform ids, enums and counts: no record values, source
+names, query text, URLs with paths, or credentials.
+
+### Alerts and dashboard
+
+`deploy/observability/prometheus/alerts.yaml` holds Prometheus alert rules for availability,
+API errors and latency, load shedding, job backlog, lease expiry, job failures, stale sources,
+gaps, quarantine growth, unresolved identities, lab and AI provider failures, backup age,
+clock skew, data-directory space, cleanup failures and schedule budgets.
+`deploy/observability/grafana/stateforensics-overview.json` is a Grafana dashboard over the
+same catalogue (import it, or use the Compose `observability` profile, which provisions both).
+Thresholds are starting points, not measured service levels. `just deploy-check` runs
+`promtool check rules`; Go tests check that rules and panels name only catalogued metrics and
+that every catalogued metric is on the dashboard.
+
+### Doctor
+
+`stateforensics doctor` (local or against `SF_SERVER`, admin) and `GET /v1/ops/doctor` check
+versions (build, API contract, engine, store and schema level), Go runtime, memory and disk
+against the `SF_DOCTOR_*` thresholds, the metadata store and its clock skew, the CAS (write,
+read back, verify, remove the probe), every lab profile endpoint (isolation handshake),
+`source-secrets` (sources whose `secretRef` uses an unsupported form or points at a missing
+`file://` secret; see [sources](sources.md#credentials-secretref)), permissions of the data
+directory, secrets, keys and token files, the import root, capabilities and the telemetry
+configuration, and confirm that live execution is disabled. Each check is `ok`, `warn` or
+`fail`; a failing check makes the CLI exit 5, warnings do not.
 
 ## Bootstrap admin
 
