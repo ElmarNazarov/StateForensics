@@ -38,6 +38,9 @@ class Fake(BaseHTTPRequestHandler):
         Fake.calls.append(("POST", self.path, self.headers.get("Idempotency-Key"), body))
         if self.path.endswith("/reconciliations"):
             return self._send(202, {"id": "job_1", "state": "QUEUED"})
+        if self.path.endswith("/bundles/detokenize"):
+            return self._send(200, {"identifiers": {t: "clear" for t in body["tokens"] if t.startswith("idt_")},
+                                    "unresolved": [t for t in body["tokens"] if not t.startswith("idt_")]})
         if self.path.endswith("/approvals"):
             return self._send(403, {"code": "POLICY_DENIED", "detail": "author cannot approve", "status": 403, "request_id": "req_2"}, "application/problem+json")
         self._send(404, {"code": "NOT_FOUND", "detail": "nope"})
@@ -73,3 +76,13 @@ def test_problem_json_becomes_api_error(client):
 
 def test_no_live_execution_surface():
     assert not [m for m in dir(Client) if "execute" in m or "apply" in m]
+
+
+def test_finding_export_approval_and_detokenize(client):
+    with pytest.raises(APIError):
+        client.approve_finding_export("p", "f1", comment="ok")
+    post = [c for c in Fake.calls if c[0] == "POST"][-1]
+    assert post[1] == "/v1/projects/p/findings/f1/approvals"
+    assert post[3] == {"decision": "approve", "scope": "export", "comment": "ok"}
+    r = client.detokenize("p", ["idt_abc", "x"])
+    assert r["identifiers"] == {"idt_abc": "clear"} and r["unresolved"] == ["x"]
