@@ -35,11 +35,15 @@ trap cleanup EXIT INT TERM
 # Test dependencies are installed before the browser joins the isolated network.
 docker run --rm -v "$root:/src" -w /src/apps/web-e2e "$pw_image" npm ci --no-audit --no-fund
 
+# A throwaway lab key for this run only (the lab refuses unsigned calls).
+lab_secret=$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')
 docker network create --internal "$net" >/dev/null
 docker run -d --name "$lab" --network "$net" --network-alias lab \
-  --entrypoint /usr/local/bin/stateforensics-labsvc -e SF_LAB_LISTEN=0.0.0.0:8099 "$image" >/dev/null
+  --entrypoint /usr/local/bin/stateforensics-labsvc -e SF_LAB_LISTEN=0.0.0.0:8099 -e SF_LAB_SECRET="$lab_secret" "$image" >/dev/null
+# Plain HTTP on the internal test network only (no route out, nothing published on the host):
+# the browser reaches the API over http://api:8080, so the session cookie cannot be Secure.
 docker run -d --name "$api" --network "$net" --network-alias api \
-  -e SF_BOOTSTRAP_ADMIN=admin -e SF_LISTEN=0.0.0.0:8080 \
+  -e SF_BOOTSTRAP_ADMIN=admin -e SF_LISTEN=0.0.0.0:8080 -e SF_LISTEN_PUBLISHED_LOOPBACK_ONLY=true -e SF_LAB_SECRET="$lab_secret" \
   -e SF_LAB_PROFILES=compose-demo@1=http://lab:8099 -e SF_LAB_ALLOW_HOSTS=lab \
   -v "$root/examples/erp-demo:/imports:ro" "$image" >/dev/null
 
