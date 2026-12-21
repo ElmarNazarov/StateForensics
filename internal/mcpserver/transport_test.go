@@ -95,7 +95,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestStreamableHTTPRequiresAValidTokenAndActsAsThatPrincipal(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	srv := httptest.NewServer(mcpserver.HTTPHandler(func(tok string) *client.Client { return client.InProcess(e.h, tok) }))
+	srv := httptest.NewServer(mcpserver.HTTPHandler(func(tok string) *client.Client { return client.InProcess(e.h, tok) }, mcpserver.HTTPOptions{}))
 	// Registered first so it runs last: client sessions (and their SSE streams) close before the server.
 	t.Cleanup(srv.Close)
 
@@ -140,5 +140,46 @@ func TestStreamableHTTPRequiresAValidTokenAndActsAsThatPrincipal(t *testing.T) {
 	}
 	if isErr, out, _ := call(t, connect(other), "list_sources", map[string]any{"project": e.prj}); !isErr || out["error"] != "NOT_FOUND" {
 		t.Fatalf("other principal reached the project over HTTP: %v", out)
+	}
+}
+
+// SF-NFR-15 / SF-T-01: revoking an agent's token takes effect on the MCP Streamable HTTP
+// transport at once: an open session's next call fails and a new session is refused.
+func TestStreamableHTTPRefusesARevokedToken(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	srv := httptest.NewServer(mcpserver.HTTPHandler(func(tok string) *client.Client { return client.InProcess(e.h, tok) }, mcpserver.HTTPOptions{}))
+	t.Cleanup(srv.Close)
+	tok, rec, err := auth.IssueToken(ctx, e.st, "alice", []string{"read"}, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &mcp.StreamableClientTransport{Endpoint: srv.URL, HTTPClient: &http.Client{Transport: bearer{tok, http.DefaultTransport}}}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "revoke-test"}, nil).Connect(ctx, tr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if isErr, _, text := call(t, cs, "list_sources", map[string]any{"project": e.prj}); isErr {
+		t.Fatalf("before revocation: %s", text)
+	}
+	if _, err := auth.Revoke(ctx, e.st, rec.ID, "alice", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "list_sources", Arguments: map[string]any{"project": e.prj}})
+	if err == nil && !r.IsError {
+		t.Fatal("open MCP session still acts with a revoked token")
+	}
+	req, _ := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("new session with a revoked token: %d", resp.StatusCode)
 	}
 }

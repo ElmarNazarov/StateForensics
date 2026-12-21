@@ -60,6 +60,15 @@ api:
   oidc:
     issuer: ""
     clientId: ""
+  # TLS for the API (tokens, session cookies and evidence never cross a network in clear).
+  # existingSecret: a kubernetes.io/tls Secret (tls.crt, tls.key) served by the API itself.
+  # terminatedUpstream: an Ingress or service mesh terminates TLS in front of the ClusterIP
+  # service (the pod listens in plaintext on the pod network only; session cookies are Secure).
+  # Rendering fails when neither is set, or for a NodePort/LoadBalancer service without
+  # existingSecret.
+  tls:
+    existingSecret: ""
+    terminatedUpstream: true
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { memory: 1Gi }

@@ -22,6 +22,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/engine"
 	"github.com/stateforensics/stateforensics/internal/lab"
 	"github.com/stateforensics/stateforensics/internal/service"
+	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
@@ -219,6 +220,9 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 		}
 		cfg.MaxEvents = n
 	}
+	if err := accessConfig(&cfg); err != nil {
+		return nil, err
+	}
 	svc := service.New(st, cs, eng, cfg)
 	svc.Jobs.Inline = o.InlineJobs
 	// Lab profiles: SF_LAB_PROFILES="compose-demo@1=http://labsvc:8099"; local mode starts the
@@ -334,3 +338,45 @@ func (c *CommandAI) Propose(ctx context.Context, req service.AIRequest) ([]json.
 }
 
 func defaultHTTP() *http.Client { return &http.Client{Timeout: 2 * time.Minute} }
+
+// accessConfig reads token and session lifetimes and the Vault resolver from the
+// environment (SF-NFR-13, SF-NFR-15):
+//
+//	SF_TOKEN_DEFAULT_TTL_HOURS  default API token lifetime (7 days)
+//	SF_TOKEN_MAX_TTL_HOURS      longest API token lifetime that may be requested (90 days)
+//	SF_SESSION_TTL_HOURS        longest browser session (8 hours)
+//	SF_VAULT_ADDR, SF_VAULT_TOKEN_FILE, SF_VAULT_KV_MOUNT, SF_VAULT_PREFIX,
+//	SF_VAULT_NAMESPACE, SF_VAULT_CACERT, SF_VAULT_ALLOW_PLAINTEXT  vault:// secret references
+func accessConfig(cfg *service.Config) error {
+	hours := func(k string) (time.Duration, error) {
+		v := os.Getenv(k)
+		if v == "" {
+			return 0, nil
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return 0, fmt.Errorf("%s must be a positive number of hours", k)
+		}
+		return time.Duration(n) * time.Hour, nil
+	}
+	var err error
+	if cfg.TokenDefaultTTL, err = hours("SF_TOKEN_DEFAULT_TTL_HOURS"); err != nil {
+		return err
+	}
+	if cfg.TokenMaxTTL, err = hours("SF_TOKEN_MAX_TTL_HOURS"); err != nil {
+		return err
+	}
+	if cfg.SessionTTL, err = hours("SF_SESSION_TTL_HOURS"); err != nil {
+		return err
+	}
+	if addr := os.Getenv("SF_VAULT_ADDR"); addr != "" {
+		v, err := sources.NewVaultKV(sources.VaultConfig{Addr: addr, TokenFile: os.Getenv("SF_VAULT_TOKEN_FILE"), Mount: os.Getenv("SF_VAULT_KV_MOUNT"),
+			Prefix: os.Getenv("SF_VAULT_PREFIX"), Namespace: os.Getenv("SF_VAULT_NAMESPACE"), CAFile: os.Getenv("SF_VAULT_CACERT"),
+			AllowPlaintext: os.Getenv("SF_VAULT_ALLOW_PLAINTEXT") == "true"})
+		if err != nil {
+			return err
+		}
+		cfg.Vault = v
+	}
+	return nil
+}

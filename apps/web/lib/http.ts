@@ -32,13 +32,66 @@ export async function problem(res: Response): Promise<ApiError> {
 }
 
 /**
- * Downloads a binary body through fetch (the bearer token never appears in a URL).
+ * Downloads a binary body through fetch (no credential ever appears in a URL). With a token
+ * it is sent as a bearer header; without one the browser session cookie is used.
  * Throws ApiError on a non-2xx status, so an error page is never saved as a file.
  */
 export async function fetchBlob(path: string, token: string, f: typeof fetch = fetch, base: string = BASE): Promise<Blob> {
   const h: Record<string, string> = {};
   if (token) h.Authorization = `Bearer ${token}`;
-  const res = await f(base + path, { method: "GET", headers: h, credentials: "omit" });
+  const res = await f(base + path, { method: "GET", headers: h, credentials: token ? "omit" : "same-origin" });
   if (!res.ok) throw await problem(res);
   return res.blob();
+}
+
+// ---- browser sessions --------------------------------------------------------------------
+// The console never keeps an API token. Signing in exchanges a personal token (or, later, an
+// identity-provider sign-in) once for a short-lived session held in an HttpOnly,
+// SameSite=Strict cookie the page cannot read. State-changing requests carry the session's
+// CSRF token in this header; the CSRF token alone is useless without the cookie.
+
+export const CSRF_HEADER = "X-SF-CSRF";
+
+export interface Session {
+  id: string;
+  subject: string;
+  projects?: string[];
+  expires_at: string;
+  csrf_token: string;
+}
+
+const SAFE = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/** RequestInit for a cookie-authenticated API call: same-origin credentials, CSRF on writes. */
+export function sessionInit(method: string, csrf: string, body?: unknown, signal?: AbortSignal, headers: Record<string, string> = {}): RequestInit {
+  const h: Record<string, string> = { Accept: "application/json", ...headers };
+  if (body !== undefined) h["Content-Type"] = "application/json";
+  if (!SAFE.has(method.toUpperCase()) && csrf) h[CSRF_HEADER] = csrf;
+  return { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), signal, credentials: "same-origin" };
+}
+
+/** Exchanges a personal API token for a browser session; the token is used for this one request. */
+export async function openSession(token: string, f: typeof fetch = fetch, base: string = BASE): Promise<Session> {
+  const res = await f(base + "/v1/sessions", {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: "{}",
+    credentials: "same-origin",
+  });
+  if (!res.ok) throw await problem(res);
+  return (await res.json()) as Session;
+}
+
+/** The current session (from the cookie), or null when there is none. */
+export async function currentSession(f: typeof fetch = fetch, base: string = BASE): Promise<Session | null> {
+  const res = await f(base + "/v1/sessions/current", { method: "GET", headers: { Accept: "application/json" }, credentials: "same-origin" });
+  if (res.status === 401 || res.status === 404) return null;
+  if (!res.ok) throw await problem(res);
+  return (await res.json()) as Session;
+}
+
+/** Ends the session server-side (revokes it and clears the cookie). */
+export async function closeSession(csrf: string, f: typeof fetch = fetch, base: string = BASE): Promise<void> {
+  const res = await f(base + "/v1/sessions/current", sessionInit("DELETE", csrf));
+  if (!res.ok && res.status !== 401) throw await problem(res);
 }

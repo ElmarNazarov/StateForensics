@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense } from "react";
-import { useGet } from "@/lib/api";
+import { enc, useGet } from "@/lib/api";
 import { fmtTime, useI18n } from "@/lib/i18n";
 import { ProjectPage } from "@/components/ProjectPage";
 import { Empty, KV, Load, Section } from "@/components/ui";
@@ -16,10 +16,11 @@ interface Health {
   updated_at: string;
 }
 
-function Ops() {
+function Ops({ p }: { p: string }) {
   const { t, lang } = useI18n();
-  const health = useGet<{ items: Health[] }>("/v1/ops/connector-health");
-  const pools = useGet<Record<string, unknown>>("/v1/ops/worker-pools");
+  // Project operators see their project's operations; the deployment-wide view is CLI/API only.
+  const health = useGet<{ items: Health[] }>(`/v1/ops/connector-health?project=${enc(p)}`);
+  const pools = useGet<Record<string, unknown>>(`/v1/ops/worker-pools?project=${enc(p)}`);
   const caps = useGet<{ version: string; engine_version: string; lab_profiles: string[]; ai_providers: string[]; live_execution: boolean }>("/v1/capabilities");
   const denied = health.error?.status === 403;
   return (
@@ -99,7 +100,7 @@ export default function Page() {
   const { t } = useI18n();
   return (
     <Suspense>
-      <ProjectPage title={t("ops")}>{() => <Ops />}</ProjectPage>
+      <ProjectPage title={t("ops")}>{(p) => <Ops p={p} />}</ProjectPage>
     </Suspense>
   );
 }

@@ -24,6 +24,16 @@ if [ $? -ne 0 ]; then bad "helm template (defaults): $out"; else
 
 fi
 
+# The API never serves plaintext on the pod network without an explicit setting.
+out=$(helm template sf "$CHART" --set api.tls.terminatedUpstream=false 2>&1)
+[ $? -ne 0 ] && has "$out" "api.tls.existingSecret" && ok "refuses an API without TLS or a TLS-terminating proxy" || bad "an API without TLS must not render"
+out=$(helm template sf "$CHART" --set service.type=LoadBalancer 2>&1)
+[ $? -ne 0 ] && has "$out" "NodePort or LoadBalancer" && ok "refuses a LoadBalancer service without TLS" || bad "a LoadBalancer service without TLS must not render"
+out=$(helm template sf "$CHART" --set api.tls.existingSecret=sf-api-tls --set api.tls.terminatedUpstream=false 2>&1)
+if [ $? -ne 0 ]; then bad "helm template (api tls): $out"; else
+  has "$out" "SF_TLS_CERT" && has "$out" "secretName: sf-api-tls" && has "$out" "scheme: HTTPS" && ok "api.tls.existingSecret mounts the certificate and probes use HTTPS" || bad "api TLS secret not wired"
+fi
+
 multi="--set api.replicas=3 --set worker.replicas=2 --set connector.replicas=2 --set s3.enabled=true --set s3.endpoint=https://s3.example.test --set persistence.enabled=false --set bundleSigning.existingSecret=sf-bundle-signing"
 out=$(helm template sf "$CHART" $multi 2>&1)
 if [ $? -ne 0 ]; then bad "helm template (replicas>1 + s3): $out"; else
