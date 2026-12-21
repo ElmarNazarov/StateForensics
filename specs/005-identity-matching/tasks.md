@@ -9,7 +9,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SF-T-11 — verified
 - [x] SF-T-12 — verified
 
-## Engine semantics work package
+## Engine semantics
 
 - [x] Crosswalk revisions validate the `<entityType>:` prefix and reject overlapping validity
 - [x] Crosswalk schema defines the entry (prefix pattern, statuses the service accepts)

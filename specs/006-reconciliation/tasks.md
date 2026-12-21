@@ -18,7 +18,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SF-T-22 — verified
 - [x] SF-T-23 — verified
 
-## Engine semantics work package
+## Engine semantics
 
 - [x] Ambiguous authorities: overlap check in `validate_rules`, `UNKNOWN_RULE` at evaluation
 - [x] Finding signature includes the authority source and version
