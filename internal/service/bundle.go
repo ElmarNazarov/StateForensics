@@ -171,6 +171,11 @@ func (s *Service) ExportBundle(ctx context.Context, project string, req ExportRe
 	if err != nil {
 		return domain.Bundle{}, err
 	}
+	if pol, err := s.policy(ctx, project); err != nil {
+		return domain.Bundle{}, err
+	} else if !pol.ExportAllowed {
+		return domain.Bundle{}, Denied("the project policy (version %d) does not allow case-bundle exports", pol.Version)
+	}
 	var plan *domain.RecoveryPlan
 	findingID := req.FindingID
 	if req.PlanID != "" {

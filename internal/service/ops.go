@@ -89,19 +89,24 @@ func (s *Service) ApproveSchedule(ctx context.Context, project, id string) (doma
 	if _, err := s.approvedRuleSet(ctx, project, sc.RuleSetID); err != nil {
 		return sc, err
 	}
+	selfOK, pol, err := s.selfApproval(ctx, project)
+	if err != nil {
+		return sc, err
+	}
 	err = s.Store.Update(ctx, storage.KSchedule, project, id, &sc, func() error {
-		if sc.CreatedBy == p.Subject && !s.Cfg.AllowSelfApproval {
+		if sc.CreatedBy == p.Subject && !selfOK {
 			return Denied("schedule approver must differ from its creator")
 		}
 		if sc.Revoked {
 			return Conflict("schedule revoked")
 		}
 		sc.Approved, sc.ApprovedBy = true, p.Subject
+		sc.PolicyVersion, sc.PolicyHash = pol.Version, pol.Hash
 		sc.Signature = scheduleSig(sc)
 		return nil
 	})
 	if err == nil {
-		s.audit(ctx, project, "schedule.approve", id, map[string]string{"signature": sc.Signature})
+		s.audit(ctx, project, "schedule.approve", id, map[string]any{"signature": sc.Signature, "policy_version": pol.Version, "policy_hash": pol.Hash})
 	}
 	return sc, err
 }
@@ -183,6 +188,11 @@ func (s *Service) scheduleBlocked(ctx context.Context, sc domain.Schedule) strin
 	}
 	if s.Authz.Authorize(ctx, &auth.Principal{Subject: sc.ApprovedBy, Kind: "user"}, sc.ProjectID, auth.ScheduleApprove) != nil {
 		return "approver may no longer approve schedules"
+	}
+	if sc.CreatedBy == sc.ApprovedBy {
+		if ok, _, err := s.selfApproval(ctx, sc.ProjectID); err != nil || !ok {
+			return "self-approval is no longer permitted by the project policy"
+		}
 	}
 	return ""
 }
@@ -447,12 +457,42 @@ func (s *Service) Restore(ctx context.Context, r io.Reader) error {
 // non-admin caller can only narrow its own token: the new token's scopes, projects and
 // lifetime never exceed the caller's (omitted scopes/projects inherit the caller's).
 func (s *Service) IssueToken(ctx context.Context, subj string, scopes, projects []string, ttl time.Duration) (string, domain.APIToken, error) {
+	return s.IssueTokenFor(ctx, TokenRequest{Subject: subj, Scopes: scopes, Projects: projects, TTL: ttl})
+}
+
+// TokenRequest describes an API token to issue. Sources restricts the token to some source
+// ids of its projects (a connector-scoped service principal: read the project and ingest
+// those sources, nothing else).
+type TokenRequest struct {
+	Subject  string
+	Scopes   []string
+	Projects []string
+	Sources  []string
+	TTL      time.Duration
+}
+
+// IssueTokenFor issues an API token. Restrictions only narrow: a non-admin caller's scopes,
+// projects, sources and lifetime bound the new token's; omitted ones are inherited. Tokens
+// for OIDC subjects ("oidc:...") are issued only to that same subject, since the identity
+// provider vouches for them; nobody else can impersonate an OIDC user. A token the caller
+// mints for itself is linked to the caller's token, so revoking that token revokes it too.
+func (s *Service) IssueTokenFor(ctx context.Context, req TokenRequest) (string, domain.APIToken, error) {
 	p := auth.From(ctx)
 	if p == nil {
 		return "", domain.APIToken{}, auth.ErrUnauthenticated
 	}
+	subj, scopes, projects, sources, ttl := req.Subject, req.Scopes, req.Projects, req.Sources, req.TTL
+	if subj == "" {
+		subj = p.Subject
+	}
 	if subj != p.Subject && !p.Admin {
 		return "", domain.APIToken{}, Denied("only admins can issue tokens for other subjects")
+	}
+	if subj != p.Subject && strings.HasPrefix(subj, auth.OIDCSubjectPrefix) {
+		return "", domain.APIToken{}, Denied("tokens for OIDC subjects are issued only to that subject (signed in through the identity provider)")
+	}
+	if strings.TrimSpace(subj) == "" || strings.ContainsAny(subj, "/\\ \t\r\n") || len(subj) > 300 {
+		return "", domain.APIToken{}, Invalid("subject must not contain slashes or whitespace (max 300 characters)")
 	}
 	for _, sc := range scopes {
 		switch sc {
@@ -489,9 +529,41 @@ func (s *Service) IssueToken(ctx context.Context, subj string, scopes, projects 
 				}
 			}
 		}
+		if len(p.Sources) > 0 {
+			if len(sources) == 0 {
+				sources = slices.Clone(p.Sources)
+			}
+			for _, src := range sources {
+				if !slices.Contains(p.Sources, src) {
+					return "", domain.APIToken{}, Denied("cannot grant source %q beyond the calling token", src)
+				}
+			}
+		}
 	}
-	if ttl <= 0 || ttl > 90*24*time.Hour {
-		ttl = 30 * 24 * time.Hour
+	if len(sources) > 0 {
+		if len(projects) == 0 {
+			return "", domain.APIToken{}, Invalid("a source-restricted token must also name its projects")
+		}
+		for _, src := range sources {
+			found := false
+			for _, pr := range projects {
+				var x domain.Source
+				if s.Store.Get(ctx, storage.KSource, pr, src, &x) == nil {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return "", domain.APIToken{}, Invalid("source %q is not a source of the token's projects", src)
+			}
+		}
+	}
+	if ttl <= 0 {
+		ttl = s.Cfg.TokenDefaultTTL
+	}
+	if ttl > s.Cfg.TokenMaxTTL {
+		return "", domain.APIToken{}, &Error{Code: CodeInvalidInput, Status: 400, Message: "token lifetime exceeds the deployment maximum of " + s.Cfg.TokenMaxTTL.String(),
+			Fields: map[string]string{"ttl_hours": "at most " + itoa(int(s.Cfg.TokenMaxTTL/time.Hour))}}
 	}
 	if !p.ExpiresAt.IsZero() {
 		// One second of margin: the token's expiry is stamped slightly after this point.
@@ -501,9 +573,25 @@ func (s *Service) IssueToken(ctx context.Context, subj string, scopes, projects 
 		}
 		ttl = min(ttl, left)
 	}
-	tok, t, err := auth.IssueToken(ctx, s.Store, subj, scopes, projects, ttl)
+	spec := auth.TokenSpec{Subject: subj, Scopes: scopes, Projects: projects, Sources: sources, TTL: ttl, Origin: p.Via}
+	if subj == p.Subject {
+		spec.ParentID = p.TokenID
+	} else {
+		spec.IssuedWith = p.TokenID
+	}
+	tok, t, err := auth.Mint(ctx, s.Store, spec)
 	if err == nil {
-		s.audit(ctx, storage.GlobalProject, "token.issue", t.ID, map[string]any{"subject": subj, "scopes": scopes, "projects": projects, "expires_at": t.ExpiresAt})
+		s.audit(ctx, storage.GlobalProject, "token.issue", t.ID, map[string]any{"subject": subj, "scopes": scopes, "projects": projects, "sources": sources, "expires_at": t.ExpiresAt,
+			"parent": p.TokenID, "issued_by": p.Subject})
+		if subj != p.Subject {
+			// Visible to the owners of every project the subject belongs to: an administrator
+			// issuing a token for another subject is acting as that subject.
+			if ids, _ := s.memberProjects(ctx, subj); len(ids) > 0 {
+				for _, id := range ids {
+					s.audit(ctx, id, "token.issue.for_member", subj, map[string]any{"token_id": t.ID, "issued_by": p.Subject, "expires_at": t.ExpiresAt})
+				}
+			}
+		}
 	}
 	return tok, t, err
 }

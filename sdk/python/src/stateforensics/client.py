@@ -103,6 +103,22 @@ class Client:
     def cancel(self, job_id: str) -> Job:
         return Job.from_json(self.request("POST", f"/v1/jobs/{_q(job_id)}/cancel"))
 
+    # -- tokens ------------------------------------------------------------------------
+    def issue_token(self, subject: str = "", scopes: list[str] | None = None, projects: list[str] | None = None, sources: list[str] | None = None,
+                    ttl_hours: int = 0) -> dict[str, Any]:
+        """Issue an API token (the secret is in ``token`` and is shown once). Restrictions only narrow the caller's."""
+        body: dict[str, Any] = {"subject": subject, "scopes": scopes or [], "projects": projects or [], "sources": sources or [], "ttl_hours": ttl_hours}
+        return self.request("POST", "/v1/tokens", body)
+
+    def tokens(self, subject: str = "") -> list[dict[str, Any]]:
+        """List your tokens and browser sessions (global admins: another ``subject`` or ``"*"``). Hashes are never returned."""
+        q = f"?subject={_q(subject)}" if subject else ""
+        return self.request("GET", "/v1/tokens" + q)["items"]
+
+    def revoke_token(self, token_id: str) -> dict[str, Any]:
+        """Revoke a token or session, and every token minted with it; effective immediately and idempotent."""
+        return self.request("POST", f"/v1/tokens/{_q(token_id)}/revoke")
+
     # -- projects & sources ------------------------------------------------------------
     def create_project(self, name: str) -> dict[str, Any]:
         return self.request("POST", "/v1/projects", {"name": name})

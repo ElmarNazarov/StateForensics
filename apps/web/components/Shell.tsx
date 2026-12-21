@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
-import { getToken, setToken, useGet, proj } from "@/lib/api";
+import { getToken, resumeSession, signOut, useGet, proj } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { Key } from "@/lib/dict";
 
@@ -17,13 +17,17 @@ const SECTIONS: [string, Key][] = [
   ["/audit", "audit"],
 ];
 
-/** null until sessionStorage has been read (avoids flashing the sign-in form). */
+/**
+ * The browser session's CSRF token ("" when signed out); null until known (avoids flashing
+ * the sign-in form). A tab without one asks the server whether its session cookie is live.
+ */
 export function useToken(): string | null {
   const [tok, setTok] = useState<string | null>(null);
   useEffect(() => {
     const read = () => setTok(getToken());
-    read();
     window.addEventListener("sf-token", read);
+    if (getToken()) read();
+    else void resumeSession().then(setTok);
     return () => window.removeEventListener("sf-token", read);
   }, []);
   return tok;
@@ -80,7 +84,7 @@ export function Shell({ children, title }: { children: ReactNode; title?: string
           {tok ? <Who /> : null}
           <LangSwitch />
           {tok ? (
-            <button type="button" className="btn btn-quiet" onClick={() => setToken("")}>
+            <button type="button" className="btn btn-quiet" onClick={() => void signOut()}>
               {t("signOut")}
             </button>
           ) : null}

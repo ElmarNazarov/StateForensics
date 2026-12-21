@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -316,27 +317,66 @@ func (j *Jobs) Reap(ctx context.Context) int {
 	return n
 }
 
+// GetJob returns a job of a project the caller can read; any other job is not found. Job
+// results summarise evidence (reconciliation counts, lab verdicts), so they are withheld
+// from callers without evidence.read, except ingest results (operational counts). A
+// source-restricted principal sees only ingest jobs of its own sources.
 func (s *Service) GetJob(ctx context.Context, id string) (domain.Job, error) {
 	var job domain.Job
 	if err := s.Store.Get(ctx, storage.KJob, storage.GlobalProject, id, &job); err != nil {
 		return job, err
 	}
-	if _, err := s.authorize(ctx, job.ProjectID, auth.ProjectRead); err != nil {
+	p, err := s.authorize(ctx, job.ProjectID, auth.ProjectRead)
+	if err != nil {
+		return domain.Job{}, storage.ErrNotFound
+	}
+	evidence := s.Authz.Authorize(ctx, p, job.ProjectID, auth.EvidenceRead) == nil
+	if !jobVisible(p, &job, evidence) {
 		return domain.Job{}, storage.ErrNotFound
 	}
 	return job, nil
 }
 
+// jobVisible applies the job read rules of GetJob to a job of a project the caller can read:
+// it reports whether a source-restricted principal may see the job at all, and withholds the
+// result of a non-ingest job from a caller without evidence.read.
+func jobVisible(p *auth.Principal, job *domain.Job, evidence bool) bool {
+	if p != nil && len(p.Sources) > 0 {
+		var in struct {
+			SourceID string `json:"source_id"`
+		}
+		_ = json.Unmarshal(job.Input, &in)
+		if job.Kind != "ingest" || !slices.Contains(p.Sources, in.SourceID) {
+			return false
+		}
+	}
+	if job.Kind != "ingest" && !evidence {
+		job.Result = nil
+	}
+	return true
+}
+
+// ListJobs lists the jobs of a project under the same rules as GetJob: results of
+// non-ingest jobs need evidence.read, and a source-restricted principal sees only the
+// ingest jobs of its own sources. Events are left out (GET /v1/jobs/{id} has them).
 func (s *Service) ListJobs(ctx context.Context, project string) ([]domain.Job, error) {
-	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+	p, err := s.authorize(ctx, project, auth.ProjectRead)
+	if err != nil {
 		return nil, err
 	}
-	out := []domain.Job{}
-	err := listAll(ctx, s.Store, storage.KJob, storage.GlobalProject, map[string]any{"project_id": project}, &out)
-	for i := range out {
-		out[i].Events = nil
+	evidence := s.Authz.Authorize(ctx, p, project, auth.EvidenceRead) == nil
+	all := []domain.Job{}
+	if err := listAll(ctx, s.Store, storage.KJob, storage.GlobalProject, map[string]any{"project_id": project}, &all); err != nil {
+		return nil, err
 	}
-	return out, err
+	out := make([]domain.Job, 0, len(all))
+	for _, j := range all {
+		j.Events = nil
+		if jobVisible(p, &j, evidence) {
+			out = append(out, j)
+		}
+	}
+	return out, nil
 }
 
 // CancelJob is idempotent; a running job observes the request at its next heartbeat.

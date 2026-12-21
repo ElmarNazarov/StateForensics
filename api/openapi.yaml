@@ -11,6 +11,7 @@ servers:
   - url: "http://127.0.0.1:8080"
 security:
   - bearer: []
+  - session: []
 tags:
   - name: "meta"
   - name: "auth"
@@ -117,7 +118,7 @@ paths:
     post:
       tags:
         - "auth"
-      summary: "Issue an API token (shown once; scopes cannot exceed the caller's)"
+      summary: "Issue an API token (shown once; scopes, projects, sources and lifetime cannot exceed the caller's)"
       operationId: "post_v1_tokens"
       requestBody:
         required: true
@@ -132,6 +133,252 @@ paths:
             "application/json":
               schema:
                 $ref: "#/components/schemas/TokenIssued"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+    get:
+      tags:
+        - "auth"
+      summary: "List your API tokens and browser sessions (global admins: ?subject=<s> or *); hashes are never returned"
+      operationId: "get_v1_tokens"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/TokenPage"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/tokens/{token}/revoke":
+    post:
+      tags:
+        - "auth"
+      summary: "Revoke a token or session and every token minted with it (immediate, idempotent; another subject's token is 404)"
+      operationId: "post_v1_tokens_token_revoke"
+      parameters:
+        - name: "token"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/APIToken"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/sessions":
+    post:
+      tags:
+        - "auth"
+      summary: "Exchange a personal sf_ token or OIDC ID token for a short-lived HttpOnly SameSite=Strict session cookie (global admin and service tokens are refused)"
+      operationId: "post_v1_sessions"
+      parameters:
+        - name: "X-SF-CSRF"
+          in: "header"
+          required: false
+          schema:
+            type: "string"
+          description: "the session's csrf_token; required on state-changing requests authenticated by the session cookie"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/SessionRequest"
+      responses:
+        "201":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Session"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/sessions/current":
+    get:
+      tags:
+        - "auth"
+      summary: "The current browser session and its CSRF token (cookie authentication only)"
+      operationId: "get_v1_sessions_current"
+      parameters:
+        - name: "X-SF-CSRF"
+          in: "header"
+          required: false
+          schema:
+            type: "string"
+          description: "the session's csrf_token; required on state-changing requests authenticated by the session cookie"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Session"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+    delete:
+      tags:
+        - "auth"
+      summary: "Sign out: revoke the browser session and clear its cookie (needs X-SF-CSRF)"
+      operationId: "delete_v1_sessions_current"
+      parameters:
+        - name: "X-SF-CSRF"
+          in: "header"
+          required: false
+          schema:
+            type: "string"
+          description: "the session's csrf_token; required on state-changing requests authenticated by the session cookie"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Object"
         "400":
           description: "invalid input"
           content:
@@ -513,7 +760,7 @@ paths:
     get:
       tags:
         - "ops"
-      summary: "Source state, completeness and last error across projects"
+      summary: "Source state, completeness and last error: ?project=<id> for a project operator (ops.read); without it, every project (global admin)"
       operationId: "get_v1_ops_connector_health"
       responses:
         "200":
@@ -535,7 +782,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "403":
-          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED) (global admin required)"
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
           content:
             "application/problem+json":
               schema:
@@ -556,7 +803,7 @@ paths:
     get:
       tags:
         - "ops"
-      summary: "Queue depth by job state"
+      summary: "Queue depth by job state: ?project=<id> for a project operator (ops.read); without it, the deployment (global admin)"
       operationId: "get_v1_ops_worker_pools"
       responses:
         "200":
@@ -578,7 +825,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "403":
-          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED) (global admin required)"
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
           content:
             "application/problem+json":
               schema:
@@ -965,7 +1212,7 @@ paths:
     put:
       tags:
         - "projects"
-      summary: "Enable or disable AI assistance (off by default)"
+      summary: "Enable or disable AI assistance (off by default; a cloud provider is an owner decision)"
       operationId: "put_v1_projects_project_ai"
       parameters:
         - name: "project"
@@ -1000,6 +1247,218 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "403":
           description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/policy":
+    get:
+      tags:
+        - "projects"
+      summary: "The project policy in force: version, hash, self-approval, export, role overrides"
+      operationId: "get_v1_projects_project_policy"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Policy"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+    put:
+      tags:
+        - "projects"
+      summary: "Replace the project policy (owners only; expected_version must match; approvals made under an older policy become stale)"
+      operationId: "put_v1_projects_project_policy"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/PolicyUpdate"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Policy"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/policy/versions/{version}":
+    get:
+      tags:
+        - "projects"
+      summary: "A stored policy version (approvals reference the version and hash they were made under)"
+      operationId: "get_v1_projects_project_policy_versions_version"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "version"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Policy"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/break-glass":
+    post:
+      tags:
+        - "projects"
+      summary: "Global admins: an explicit, expiring (max 24h), audited auditor or owner membership; needs a reason; refused to browser sessions"
+      operationId: "post_v1_projects_project_break_glass"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/BreakGlass"
+      responses:
+        "201":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Member"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED) (global admin required)"
           content:
             "application/problem+json":
               schema:
@@ -4919,7 +5378,12 @@ components:
     bearer:
       type: "http"
       scheme: "bearer"
-      description: "sf_ API token or OIDC access token"
+      description: "sf_ API token or OIDC ID token"
+    session:
+      type: "apiKey"
+      in: "cookie"
+      name: "__Host-sf_session"
+      description: "browser session from POST /v1/sessions (sf_session without TLS); state-changing requests also need the X-SF-CSRF header"
   schemas:
     Object:
       type: "object"
@@ -4986,6 +5450,25 @@ components:
           type: "array"
           items:
             type: "string"
+        projects:
+          type: "array"
+          items:
+            type: "string"
+        sources:
+          type: "array"
+          items:
+            type: "string"
+        token_id:
+          type: "string"
+        expires_at:
+          type: "string"
+          format: "date-time"
+        via:
+          type: "string"
+          enum:
+            - "token"
+            - "oidc"
+            - "session"
     TokenRequest:
       type: "object"
       properties:
@@ -5007,9 +5490,16 @@ components:
           type: "array"
           items:
             type: "string"
+        sources:
+          type: "array"
+          items:
+            type: "string"
+          description: "restrict to these source ids of the token's projects: read the project and ingest only"
         ttl_hours:
           type: "integer"
+          minimum: 0
           maximum: 2160
+          description: "0 = deployment default (7 days); the deployment maximum may be lower"
     TokenIssued:
       type: "object"
       properties:
@@ -5020,6 +5510,186 @@ components:
         expires_at:
           type: "string"
           format: "date-time"
+        scopes:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "string"
+        projects:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "string"
+        sources:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "string"
+    APIToken:
+      type: "object"
+      required:
+        - "id"
+        - "subject"
+        - "expires_at"
+      properties:
+        id:
+          type: "string"
+        subject:
+          type: "string"
+        scopes:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "string"
+        projects:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "string"
+        sources:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "string"
+        kind:
+          type: "string"
+          enum:
+            - ""
+            - "session"
+        parent_id:
+          type: "string"
+        issued_with:
+          type: "string"
+        origin:
+          type: "string"
+        expires_at:
+          type: "string"
+          format: "date-time"
+        created_at:
+          type: "string"
+          format: "date-time"
+        revoked_at:
+          type: "string"
+          format: "date-time"
+        revoked_by:
+          type: "string"
+    TokenPage:
+      type: "object"
+      required:
+        - "items"
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/APIToken"
+    SessionRequest:
+      type: "object"
+      properties:
+        projects:
+          type: "array"
+          items:
+            type: "string"
+          description: "narrow the session to some of the caller's projects"
+    Session:
+      type: "object"
+      required:
+        - "id"
+        - "subject"
+        - "expires_at"
+        - "csrf_token"
+      properties:
+        id:
+          type: "string"
+        subject:
+          type: "string"
+        projects:
+          type: "array"
+          items:
+            type: "string"
+        origin:
+          type: "string"
+        expires_at:
+          type: "string"
+          format: "date-time"
+        csrf_token:
+          type: "string"
+          description: "send in X-SF-CSRF on every state-changing request made with the session cookie"
+    Policy:
+      type: "object"
+      properties:
+        project_id:
+          type: "string"
+        version:
+          type: "integer"
+        hash:
+          type: "string"
+        allow_self_approval:
+          type: "boolean"
+        export_allowed:
+          type: "boolean"
+        role_overrides:
+          type: "object"
+          additionalProperties:
+            type: "array"
+            items:
+              type: "string"
+        previous_hash:
+          type: "string"
+        updated_by:
+          type: "string"
+        updated_at:
+          type: "string"
+          format: "date-time"
+        deployment_allows_self_approval:
+          type: "boolean"
+        effective_self_approval:
+          type: "boolean"
+    PolicyUpdate:
+      type: "object"
+      required:
+        - "expected_version"
+        - "allow_self_approval"
+        - "export_allowed"
+      properties:
+        expected_version:
+          type: "integer"
+        allow_self_approval:
+          type: "boolean"
+        export_allowed:
+          type: "boolean"
+        role_overrides:
+          type: "object"
+          description: "role -> actions; each list stays within the role's bounds; owner cannot be overridden"
+          additionalProperties:
+            type: "array"
+            items:
+              type: "string"
+    BreakGlass:
+      type: "object"
+      required:
+        - "role"
+        - "reason"
+      properties:
+        role:
+          type: "string"
+          enum:
+            - "auditor"
+            - "owner"
+        reason:
+          type: "string"
+          minLength: 10
+          maxLength: 500
+        ttl_hours:
+          type: "integer"
+          minimum: 1
+          maximum: 24
+          default: 4
     Job:
       type: "object"
       properties:
