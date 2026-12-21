@@ -29,7 +29,8 @@ Every environment variable the Go binaries read:
 | `SF_ENGINE_BIN` | all | `sf-engine` next to the binary, else on `PATH` | the Rust engine |
 | `SF_BUNDLE_SIGNING_KEY` | all | (generated in `$SF_DATA_DIR/keys`) | base64 32-byte Ed25519 seed shared by every pod; generate with `stateforensics keygen` |
 | `SF_BUNDLE_PUBLIC_KEY` | all | (derived) | optional; must match the seed, otherwise start-up of signing fails |
-| `SF_ALLOW_SELF_APPROVAL` | all | `false` | `true` lets authors approve their own rules, plans and schedules (personal deployments only); local CLI mode on a file store always allows it |
+| `SF_ALLOW_SELF_APPROVAL` | all | `false` | `true` lets authors approve their own rules, plans, schedules, sources and source revisions (personal deployments only; audited as `self_approved`); local CLI mode on a file store always allows it |
+| `SF_MAX_EVENTS` | all | `5000000` | reconciliation event budget: the default for every project and the most a project may set (see [Project limits](#project-limits)); a value that is not a positive integer stops start-up |
 | `SF_LAB_PROFILES` | all | (none) | `profile=url` pairs, for example `compose-demo@1=http://lab:8099` |
 | `SF_LAB_ALLOW_HOSTS` | all | (loopback only) | comma-separated lab hostnames accepted besides loopback; required when `SF_LAB_PROFILES` points at another host |
 | `SF_LAB_PROFILE` | all | `compose-demo@1` | profile used when a rehearsal names none |
@@ -54,6 +55,16 @@ Every environment variable the Go binaries read:
 
 The compose file also reads `SF_DB_PASSWORD` and `SF_IMPORTS_DIR`; these are compose
 variables, not read by the binaries.
+
+## Project limits
+
+`GET /v1/projects/{p}/limits` shows a project's effective reconciliation event budget, its
+own setting and the deployment maximum (`SF_MAX_EVENTS`). A project admin can lower it with
+`PUT /v1/projects/{p}/limits` (`{"reconcile_event_budget": <n>}`, at most the maximum; `0`
+restores the deployment default); the change is audited as `project.limits`.
+`GET /v1/capabilities` reports the deployment default, the maximum and this endpoint under
+`limits`. A reconciliation whose sources hold more ledger events than the budget fails with
+`RESOURCE_LIMIT` and names the sources by event count.
 
 ## Health and metrics
 
@@ -146,7 +157,8 @@ worker applies retention hourly; `POST /v1/ops/purge` applies it at once.
 
 | What | Rule |
 |---|---|
-| Quarantine records (raw) | deleted `raw_days` after they were quarantined |
+| Quarantine records (raw) | deleted `raw_days` after they were quarantined, together with their restricted raw input (kept only when `raw_days > 0`) |
+| SQL snapshot membership manifests | sanitized artifacts, expiring after `sanitized_days` like other artifacts |
 | Artifacts (bundles: 30 days; other artifacts: `sanitized_days`) | metadata deleted at expiry; the CAS object is deleted only when no artifact of any project still references it |
 | Ledger history | only superseded history is pruned (below) |
 | Webhook replay keys | deleted after they expire (10 minutes), also under legal hold |

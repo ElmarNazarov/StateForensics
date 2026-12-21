@@ -66,7 +66,7 @@ func (c *rabbitConnector) Discover(ctx context.Context) (Discovery, error) {
 	if err != nil {
 		return Discovery{}, err
 	}
-	return Discovery{Capabilities: SupportedAdapters[c.spec.Adapter], EntityTypes: []string{entityTypeOf(c.spec)},
+	return Discovery{Capabilities: SupportedAdapters[c.spec.Adapter], EntityTypes: EntityTypes(c.spec),
 		Partitions: []string{"queue:" + q.Name}, Sample: q.Messages, ReadScopes: []string{"basic.get:" + q.Name + " (manual ack after commit)"}}, nil
 }
 

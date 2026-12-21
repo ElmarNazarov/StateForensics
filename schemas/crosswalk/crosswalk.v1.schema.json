@@ -3,20 +3,82 @@
   "$id": "https://stateforensics.dev/schemas/crosswalk/crosswalk.v1.json",
   "title": "Crosswalk revision v1",
   "type": "object",
-  "required": ["revision", "entries"],
+  "required": [
+    "revision",
+    "entries"
+  ],
   "properties": {
-    "revision": {"type": "integer", "minimum": 1},
-    "parentRevision": {"type": ["integer", "null"]},
-    "entries": {"type": "array", "items": {
-      "type": "object", "required": ["source", "namespace", "externalId", "logicalId", "status"],
-      "properties": {
-        "source": {"type": "string"}, "namespace": {"type": "string"},
-        "externalId": {"type": "string"}, "logicalId": {"type": "string"},
-        "validFrom": {"type": "string"}, "validTo": {"type": "string"},
-        "confidence": {"enum": ["exact", "reviewed", "suggested"]},
-        "status": {"enum": ["approved", "proposed", "rejected", "superseded"]},
-        "reviewId": {"type": "string"}
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "parentRevision": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/entry"
       }
-    }}
+    }
+  },
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "required": [
+        "source",
+        "externalId",
+        "logicalId"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "externalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "logicalId": {
+          "type": "string",
+          "pattern": "^[^:]+:.+$",
+          "description": "<entityType>:<key>; the entity type must be declared by a rule set of the project that maps the entry's source."
+        },
+        "validFrom": {
+          "type": "string",
+          "description": "RFC 3339 instant or YYYY-MM-DD (inclusive)"
+        },
+        "validTo": {
+          "type": "string",
+          "description": "RFC 3339 instant or YYYY-MM-DD (exclusive)"
+        },
+        "confidence": {
+          "enum": [
+            "exact",
+            "reviewed",
+            "suggested"
+          ]
+        },
+        "status": {
+          "enum": [
+            "approved",
+            "candidate",
+            "rejected",
+            "retired"
+          ],
+          "description": "Default approved. Approved entries of one (source, namespace, externalId) must not overlap in validity, and approved entries mapping different external ids of one source to one logical id must not overlap either."
+        },
+        "reviewId": {
+          "type": "string"
+        }
+      }
+    }
   }
 }

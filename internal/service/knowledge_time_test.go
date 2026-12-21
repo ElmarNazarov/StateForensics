@@ -263,7 +263,7 @@ func TestInfraFailureYieldsInfraError(t *testing.T) {
 	w.svc.Env.HTTP = srv.Client()
 	api := m(w.svc.CreateSource(w.alice, w.project, domain.SourceSpec{SourceID: "api", Adapter: "odata-v4", Location: srv.URL, SchemaVersion: "v1",
 		Scope: domain.SourceScope{EntityType: "order", EntitySets: []string{"Orders"}}, Keys: map[string][]string{"order": {"Ref_Key"}}, Fields: map[string]domain.FieldDef{"Ref_Key": {Type: "id"}}}))
-	m(w.svc.ApproveSource(w.alice, w.project, api.ID))
+	approveSrc(t, w.svc, w.alice, w.project, api.ID)
 	if _, err := w.svc.Ingest(w.alice, w.project, api.ID, 0); err == nil {
 		t.Fatal("expected the read to fail")
 	}
@@ -314,7 +314,7 @@ func TestGapWriteFailureStopsReadBeforeCheckpoint(t *testing.T) {
 	spec := wmsSpec()
 	spec.Adapter, spec.Location, spec.Completeness, spec.Time.EventTimeField = "kafka-v1", "events.jsonl", "", ""
 	src := m(svc.CreateSource(alice, prj.ID, spec))
-	m(svc.ApproveSource(alice, prj.ID, src.ID))
+	approveSrc(t, svc, alice, prj.ID, src.ID)
 	orig := svc.Store
 	svc.Store = &failingStore{Store: orig, kind: storage.KGap}
 	if _, err := svc.Ingest(alice, prj.ID, src.ID, 0); err == nil {
@@ -417,7 +417,7 @@ func TestDebeziumSnapshotInProgressIsPartial(t *testing.T) {
 	spec := domain.SourceSpec{SourceID: "erp-cdc", Adapter: "debezium-postgres-v1", Location: "cdc.jsonl", SchemaVersion: "v1",
 		Scope: domain.SourceScope{EntityType: "order"}, Keys: map[string][]string{"order": {"id"}}, Fields: map[string]domain.FieldDef{"id": {Type: "id"}, "status": {Type: "string"}}}
 	src := m(svc.CreateSource(alice, prj.ID, spec))
-	m(svc.ApproveSource(alice, prj.ID, src.ID))
+	approveSrc(t, svc, alice, prj.ID, src.ID)
 	rec := func(off int, id, snap string) string {
 		return fmt.Sprintf(`{"topic":"erp.orders","partition":0,"offset":%d,"value":{"payload":{"op":"r","after":{"id":%q,"status":"NEW"},"source":{"snapshot":%q,"lsn":%d}}}}`, off, id, snap, 10+off)
 	}
@@ -465,7 +465,7 @@ func TestHTTPFailedPageReReadClosesGap(t *testing.T) {
 	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "odata"}))
 	src := m(svc.CreateSource(alice, prj.ID, domain.SourceSpec{SourceID: "onec", Adapter: "odata-v4", Location: srv.URL, SchemaVersion: "v1", Completeness: "declared-complete",
 		Scope: domain.SourceScope{EntityType: "order", EntitySets: []string{"Orders"}}, Keys: map[string][]string{"order": {"Ref_Key"}}, Fields: map[string]domain.FieldDef{"Ref_Key": {Type: "id"}}}))
-	m(svc.ApproveSource(alice, prj.ID, src.ID))
+	approveSrc(t, svc, alice, prj.ID, src.ID)
 	r := m(svc.Ingest(alice, prj.ID, src.ID, 0))
 	if len(r.Gaps) != 1 || r.Gaps[0].Kind != service.GapUnreadablePage {
 		t.Fatalf("first read: %+v quarantine %+v", r.Gaps, m(svc.ListQuarantine(alice, prj.ID, src.ID)))
