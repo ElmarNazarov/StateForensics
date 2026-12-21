@@ -263,7 +263,11 @@ func (s *Service) ApprovePlan(ctx context.Context, project, planID string, req A
 		return domain.Approval{}, err
 	}
 	self := plan.CreatedBy == p.Subject
-	if self && !s.Cfg.AllowSelfApproval {
+	selfOK, pol, err := s.selfApproval(ctx, project)
+	if err != nil {
+		return domain.Approval{}, err
+	}
+	if self && !selfOK {
 		return domain.Approval{}, Denied("the plan author cannot approve it; a separate reviewer is required")
 	}
 	if s.Now().After(plan.ExpiresAt) {
@@ -272,11 +276,11 @@ func (s *Service) ApprovePlan(ctx context.Context, project, planID string, req A
 	inputHash := hashJSON([]any{plan.Candidates, plan.PreconditionHash, plan.Selected})
 	id := "apr-" + hashJSON([]string{planID, p.Subject, req.Scope, inputHash})[7:27]
 	var existing domain.Approval
-	if s.Store.Get(ctx, storage.KApproval, project, id, &existing) == nil && existing.Decision == req.Decision {
+	if s.Store.Get(ctx, storage.KApproval, project, id, &existing) == nil && existing.Decision == req.Decision && existing.PolicyHash == pol.Hash {
 		return existing, nil // idempotent
 	}
 	a := domain.Approval{ID: id, ProjectID: project, SubjectKind: "plan", SubjectID: planID, InputHash: inputHash, Reviewer: p.Subject, Decision: req.Decision, Scope: req.Scope,
-		Comment: req.Comment, ExpiresAt: s.Now().Add(s.Cfg.ApprovalTTL), CreatedAt: s.Now()}
+		Comment: req.Comment, ExpiresAt: s.Now().Add(s.Cfg.ApprovalTTL), CreatedAt: s.Now(), PolicyVersion: pol.Version, PolicyHash: pol.Hash}
 	if err := s.Store.Put(ctx, storage.KApproval, project, a.ID, a); err != nil {
 		return a, err
 	}
@@ -288,21 +292,33 @@ func (s *Service) ApprovePlan(ctx context.Context, project, planID string, req A
 		}
 		return nil
 	})
-	s.audit(ctx, project, "plan.approval", planID, map[string]any{"decision": req.Decision, "scope": req.Scope, "self_approved": self, "input_hash": inputHash})
+	s.audit(ctx, project, "plan.approval", planID, map[string]any{"decision": req.Decision, "scope": req.Scope, "self_approved": self, "input_hash": inputHash,
+		"policy_version": pol.Version, "policy_hash": pol.Hash})
 	return a, nil
 }
 
+// validApproval reports whether the plan holds an unexpired, non-rejected approval of the
+// scope, bound to the plan's input hash and made under the project policy now in force (an
+// approval made under an earlier policy is stale; legacy approvals without a policy hash
+// count only while the project still runs the default policy). Rejections always block.
 func (s *Service) validApproval(ctx context.Context, project string, plan domain.RecoveryPlan, scope string) bool {
 	var apps []domain.Approval
 	_ = listAll(ctx, s.Store, storage.KApproval, project, map[string]any{"subject_id": plan.ID}, &apps)
 	inputHash := hashJSON([]any{plan.Candidates, plan.PreconditionHash, plan.Selected})
+	pol, err := s.policy(ctx, project)
+	if err != nil {
+		return false
+	}
 	ok := false
 	for _, a := range apps {
 		if a.Scope != scope || a.InputHash != inputHash || s.Now().After(a.ExpiresAt) {
 			continue
 		}
 		if a.Decision == "reject" {
-			return false
+			return false // a rejection blocks whatever policy it was made under (fail closed)
+		}
+		if a.PolicyHash != pol.Hash && (a.PolicyHash != "" || pol.Version != 0) {
+			continue
 		}
 		ok = true
 	}
@@ -503,6 +519,11 @@ func nonNilStr(o []string) []string {
 
 func (s *Service) ListTrials(ctx context.Context, project, planID string) ([]domain.LabTrial, error) {
 	if _, err := s.authorize(ctx, project, auth.EvidenceRead); err != nil {
+		return nil, err
+	}
+	// A plan id of another project (or none) is not found, never an empty list (SF-T-01).
+	var plan domain.RecoveryPlan
+	if err := s.Store.Get(ctx, storage.KPlan, project, planID, &plan); err != nil {
 		return nil, err
 	}
 	out := []domain.LabTrial{}
