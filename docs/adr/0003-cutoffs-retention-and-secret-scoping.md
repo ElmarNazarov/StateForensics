@@ -74,13 +74,27 @@ Alternatives rejected: a per-project allowlist of env names held in project sett
 moving parts, still shared variables), and keeping the import root as the secret root (a
 file source could read secrets).
 
-### 4. Schedule `alert_webhook` is rejected
+### 4. Schedule alerts are pull-based; `alert_webhook` is rejected
 
-No alert delivery exists, and a safe one would need the egress allowlist, redirect checks,
-signing and a sanitized payload, while the project rules forbid adding paths that send
-real messages without that review. Creating a schedule with `alert_webhook` returns
-`UNSUPPORTED`; results are read from findings and the audit trail. The field remains in
-the stored schedule format. Scenario S10's sanitized result alert remains unimplemented.
+StateForensics sends no outbound message. A safe push path would need the egress allowlist,
+redirect checks, signing and a sanitized payload, and the project rules forbid adding paths
+that send real messages. Instead, every scheduled run, skipped slot and suspension appends
+one sanitized alert record (scenario S10): counts per finding category, rule ids and
+versions, and a coverage summary (source names, completeness status, open gap count). It
+never holds logical ids, keys, field values or free-text error messages; skip and suspend
+reasons are fixed codes. Alerts are pulled:
+
+- `GET /v1/projects/{project}/alerts` (cursor paginated, filters `severity` and
+  `schedule_id`; ids are gapless per project, so a poller resuming from its cursor never
+  misses one);
+- `GET /v1/projects/{project}/alerts/stream` (Server-Sent Events, resumes after
+  `Last-Event-ID`);
+- the `sf_schedule_alerts_total{project,severity}` counter on `/metrics`, which the
+  operator's own Prometheus and Alertmanager turn into notifications (example rules in
+  `deploy/prometheus/schedule-alerts.rules.yml`).
+
+Creating a schedule with `alert_webhook` still returns `UNSUPPORTED`; the field remains in
+the stored schedule format.
 
 ### 5. Related choices
 
@@ -101,7 +115,7 @@ the stored schedule format. Scenario S10's sanitized result alert remains unimpl
 Deployments need operator configuration (per-project secret names, file secrets, the import
 directory, shared storage for Helm); see [operations](../guides/operations.md).
 Historical re-runs can still use data read after their cutoff, audit storage grows without
-bound, and schedules cannot alert. These are listed in
+bound, and schedule alerts must be pulled (no push delivery). These are listed in
 [known limits](../guides/known-limits.md) and in `docs/specifications/traceability.yaml`.
 
 ## Open
@@ -109,4 +123,4 @@ bound, and schedules cannot alert. These are listed in
 - Knowledge-time cutoffs (as-of completeness and membership).
 - Audit retention that keeps the chain verifiable.
 - A finding-scoped export approval.
-- Safe alert delivery for schedules.
+- Push delivery of schedule alerts (deliberately absent; pull-based alerts cover S10).

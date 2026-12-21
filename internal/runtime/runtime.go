@@ -23,6 +23,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/cas"
 	"github.com/stateforensics/stateforensics/internal/engine"
 	"github.com/stateforensics/stateforensics/internal/lab"
+	"github.com/stateforensics/stateforensics/internal/plugins"
 	"github.com/stateforensics/stateforensics/internal/service"
 	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
@@ -210,7 +211,10 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 		LabProfile: env("SF_LAB_PROFILE", lab.Profile),
 		// Shared bundle signing key (with SF_BUNDLE_PUBLIC_KEY), e.g. from a Kubernetes Secret, so
 		// every replica signs alike; otherwise a key is generated under DataDir/keys.
-		SigningKey: os.Getenv("SF_BUNDLE_SIGNING_KEY")}
+		SigningKey: os.Getenv("SF_BUNDLE_SIGNING_KEY"),
+		// Shared schedule HMAC key (every API and worker replica must agree); otherwise a key is
+		// generated under DataDir/keys.
+		ScheduleKey: os.Getenv("SF_SCHEDULE_SIGNING_KEY")}
 	if hs := os.Getenv("SF_ALLOW_HOSTS"); hs != "" {
 		cfg.AllowHosts = strings.Split(hs, ",")
 	}
@@ -228,6 +232,9 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 	}
 	svc := service.New(st, cs, eng, cfg)
 	svc.Jobs.Inline = o.InlineJobs
+	if svc.Plugins, err = pluginHost(); err != nil {
+		return nil, err
+	}
 	// Lab profiles: SF_LAB_PROFILES="compose-demo@1=http://labsvc:8099"; local mode starts the
 	// fixture in-process on loopback.
 	// SF_LAB_ALLOW_HOSTS="lab,lab.internal" lists the non-loopback lab hostnames accepted.
@@ -249,6 +256,15 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 		rt.cleanup = append(rt.cleanup, stop)
 		runner = r
 	}
+	if svc.Plugins != nil {
+		// Approved lab-adapter plugins serve the plugin-lab@1 profile on loopback.
+		base, stop, err := plugins.StartLabProfile(&plugins.LabProfile{Host: svc.Plugins, Resolve: svc.LabPlugin})
+		if err != nil {
+			return nil, err
+		}
+		rt.cleanup = append(rt.cleanup, stop)
+		runner.Profiles_[plugins.LabProfileName] = base
+	}
 	if len(runner.Profiles_) > 0 {
 		if runner.HTTP == nil {
 			runner.HTTP = defaultHTTP()
@@ -262,6 +278,17 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 	}
 	rt.Svc = svc
 	return rt, nil
+}
+
+// pluginHost configures plugin execution from SF_PLUGIN_DIR (unset: plugins can be
+// registered but never run). Plugins are WebAssembly modules executed by the in-process
+// wazero sandbox (no filesystem, network or environment; deterministic; quotas enforced).
+func pluginHost() (*plugins.Host, error) {
+	dir := os.Getenv("SF_PLUGIN_DIR")
+	if dir == "" {
+		return nil, nil
+	}
+	return &plugins.Host{Dir: dir, Runner: &plugins.WasmRunner{}}, nil
 }
 
 // CommandAI runs the Python AI package as a subprocess. The subprocess receives a redacted

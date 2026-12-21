@@ -42,6 +42,9 @@ func NewJobs(s *Service) *Jobs {
 		if err := json.Unmarshal(job.Input, &req); err != nil {
 			return nil, err
 		}
+		if req.ScheduleID != "" {
+			return s.runScheduledReconciliation(ctx, job, req)
+		}
 		return s.runReconciliation(ctx, job, req)
 	}
 	j.handlers["ingest"] = func(ctx context.Context, job *domain.Job) (any, error) {

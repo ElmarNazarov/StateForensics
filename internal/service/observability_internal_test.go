@@ -125,9 +125,17 @@ func TestJobMetricsCountOutcomesDurationsCancellationsAndReaps(t *testing.T) {
 type fakeInfoStore struct {
 	storage.Store
 	info storage.Info
+	// skew, when set, puts the store clock this far ahead of the wall clock at each call, so
+	// the measured skew does not depend on how long the test took to get there.
+	skew time.Duration
 }
 
-func (f fakeInfoStore) Info(context.Context) (storage.Info, error) { return f.info, nil }
+func (f fakeInfoStore) Info(context.Context) (storage.Info, error) {
+	if f.skew != 0 {
+		f.info.Now = time.Now().UTC().Add(f.skew)
+	}
+	return f.info, nil
+}
 
 // SF-FR-38 / §13: store-derived gauges: queue depth and lag, sources by state, freshness lag,
 // open gaps, unresolved identities, schedule budget usage, backup age and clock skew.
@@ -151,7 +159,7 @@ func TestStateMetricsFromStore(t *testing.T) {
 	must(t, s.Store.Create(bg, storage.KJob, storage.GlobalProject, "job_new", domain.Job{ID: "job_new", Kind: "reconcile", State: domain.JobQueued, CreatedAt: now}))
 	must(t, s.Store.Create(bg, storage.KJob, storage.GlobalProject, "job_run", domain.Job{ID: "job_run", Kind: "reconcile", State: domain.JobRunning, CreatedAt: now}))
 	must(t, s.RecordBackupSuccess(bg, now.Add(-2*time.Hour)))
-	s.Store = fakeInfoStore{Store: s.Store, info: storage.Info{Backend: "postgres", Now: now.Add(3 * time.Second)}}
+	s.Store = fakeInfoStore{Store: s.Store, info: storage.Info{Backend: "postgres"}, skew: 3 * time.Second}
 	if err := s.EnableStateMetrics(0); err != nil {
 		t.Fatal(err)
 	}

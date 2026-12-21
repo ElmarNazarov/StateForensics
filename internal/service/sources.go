@@ -100,8 +100,16 @@ func ValidateSpec(spec domain.SourceSpec) map[string]string {
 		errs["time.allowedLateSeconds"] = "must be >= 0"
 	}
 	validateEntityTypesAndFormat(spec, errs)
+	if t := spec.Transform; t != nil && (!transformPluginRe.MatchString(t.Plugin) || !transformDigestRe.MatchString(t.Digest)) {
+		errs["transform"] = "transform needs plugin <name>@<version> and its pinned digest sha256:<64 hex>"
+	}
 	return errs
 }
+
+var (
+	transformPluginRe = regexp.MustCompile(`^[a-z][a-z0-9-]{1,62}@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]{1,32})?$`)
+	transformDigestRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+)
 
 var credentialParamParts = []string{"token", "secret", "password", "passwd", "signature", "apikey", "api_key", "access_key", "credential", "authorization"}
 
@@ -198,6 +206,10 @@ func (s *Service) ApproveSource(ctx context.Context, project, id string) (domain
 	if err != nil {
 		return domain.Source{}, err
 	}
+	selfOK, _, err := s.selfApproval(ctx, project)
+	if err != nil {
+		return domain.Source{}, err
+	}
 	var src domain.Source
 	self := false
 	err = s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
@@ -206,7 +218,7 @@ func (s *Service) ApproveSource(ctx context.Context, project, id string) (domain
 		}
 		self = false
 		if src.CreatedBy != "" && src.CreatedBy == p.Subject {
-			if !s.Cfg.AllowSelfApproval {
+			if !selfOK {
 				return Denied("source approval must come from a member other than its registrant")
 			}
 			self = true
@@ -237,6 +249,8 @@ func (s *Service) RevokeSource(ctx context.Context, project, id string) (domain.
 	if err == nil {
 		s.audit(ctx, project, "source.revoke", id, nil)
 		s.auditSourceState(ctx, project, id, from, domain.SrcStopped, map[string]any{"reason": "revoked"})
+		// Revoking a source revokes its credentials: schedules reading it are suspended.
+		s.suspendSchedulesForSource(ctx, project, src.Spec.SourceID, reasonSourceRevoked)
 	}
 	return src, err
 }
@@ -855,6 +869,25 @@ func (s *Service) ingestPage(ctx context.Context, project string, src domain.Sou
 		batch.Quarantined++
 		batch.QuarantinedTypes[""]++
 		batch.Count++
+	}
+	if src.Spec.Transform != nil && len(pg.Records) > 0 {
+		// An approved, sandboxed transform plugin maps raw records to canonical fields; any
+		// failure fails the page closed (nothing is appended, the checkpoint stays).
+		recs, rejects, err := s.applyTransform(ctx, project, src, pg.Records)
+		if err != nil {
+			return err
+		}
+		pg.Records = recs
+		for _, r := range rejects {
+			q := domain.QuarantineRecord{ID: domain.NewID("qr"), SourceID: src.ID, BatchID: batch.ID, Index: r.Index, Reason: "transform_rejected", Detail: json.RawMessage(strconv.Quote(r.Reason)),
+				RawDigest: r.RawDigest, CreatedAt: now, ExpiresAt: now.Add(rawTTL)}
+			if err := s.Store.Create(ctx, storage.KQuarantine, project_, q.ID, q); err != nil {
+				return err
+			}
+			batch.Quarantined++
+			batch.QuarantinedTypes[""]++
+			batch.Count++
+		}
 	}
 	// Records are grouped by entity type and schema version, each group normalized with the
 	// approved version it carries.

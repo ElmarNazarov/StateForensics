@@ -29,8 +29,11 @@ ROUTES = [
     ("get", "/v1/jobs/{job}/events", "jobs", "Ordered job events as Server-Sent Events; resumes after Last-Event-ID", None, 200, None, "S"),
     ("post", "/v1/bundles/replay", "bundles", "Verify and replay an uploaded case bundle (zip body); optional trusted_key query (accepts that signer for integrity only; trusted stays false unless the deployment key signed it)", "Zip", 200, "ReplayResult", ""),
     ("get", "/v1/plugins", "plugins", "List registered plugin manifests", None, 200, "Page", ""),
-    ("post", "/v1/plugins", "plugins", "Register a signed plugin manifest (digest, SPDX licence, capabilities)", "Object", 201, "Object", "A"),
-    ("post", "/v1/plugins/{plugin}/approve", "plugins", "Approve a plugin after conformance tests", "Object", 200, "Object", "A"),
+    ("post", "/v1/plugins", "plugins", "Register a pinned plugin manifest (static preflight: protocol, contract, sha256 digest of the installed artifact, SPDX licence, allowlisted capabilities, quotas); name@version is immutable", "PluginManifest", 201, "Object", "A"),
+    ("post", "/v1/plugins/{plugin}/approve", "plugins", "Approve a plugin for the digest of a passing contract-suite run of its pinned artifact (approver differs from the registrant)", "PluginApproval", 200, "Object", "A"),
+    ("post", "/v1/plugins/{plugin}/conformance", "plugins", "Run the contract suite (preflight/normal/denied/mismatch/timeout/cancel/retry/cleanup) in the sandbox and store the result digest", None, 200, "PluginConformance", "A"),
+    ("get", "/v1/plugins/{plugin}/conformance", "plugins", "Stored contract-suite runs of a plugin", None, 200, "Page", "A"),
+    ("post", "/v1/plugins/{plugin}/revoke", "plugins", "Revoke a plugin: every later run (transform, lab action) fails closed", None, 200, "Object", "A"),
     ("get", "/v1/ops/connector-health", "ops", "Source state, completeness and last error: ?project=<id> for a project operator (ops.read); without it, every project (global admin)", None, 200, "Page", ""),
     ("get", "/v1/ops/worker-pools", "ops", "Queue depth by job state: ?project=<id> for a project operator (ops.read); without it, the deployment (global admin)", None, 200, "Object", ""),
     ("post", "/v1/ops/purge", "ops", "Apply retention (quarantine, artifacts, events) now", None, 200, "Object", "A"),
@@ -119,7 +122,9 @@ ROUTES = [
     ("post", "/v1/projects/{project}/schedules", "schedules", "Create a budgeted schedule (inactive until approved)", "ScheduleRequest", 201, "Object", ""),
     ("get", "/v1/projects/{project}/schedules", "schedules", "List schedules", None, 200, "Page", ""),
     ("post", "/v1/projects/{project}/schedules/{schedule}/approve", "schedules", "Approve and sign a schedule", None, 200, "Object", ""),
-    ("post", "/v1/projects/{project}/schedules/{schedule}/revoke", "schedules", "Revoke a schedule", None, 200, "Object", ""),
+    ("post", "/v1/projects/{project}/schedules/{schedule}/revoke", "schedules", "Revoke a schedule and cancel the runs it queued", None, 200, "Object", ""),
+    ("get", "/v1/projects/{project}/alerts", "schedules", "Sanitized schedule result alerts (counts per category, rule ids/versions, coverage; no business keys or values), cursor paginated; filters severity, schedule_id", None, 200, "AlertPage", ""),
+    ("get", "/v1/projects/{project}/alerts/stream", "schedules", "Schedule alerts as Server-Sent Events in sequence order; resumes after Last-Event-ID (the alert id)", None, 200, None, "S"),
     ("post", "/v1/webhooks/{project}/{source}", "sources", "Signed push receiver (X-SF-Signature: t=<unix>,v1=<hmac>; replay-protected)", "Object", 202, "Object", "W"),
 ]
 
@@ -227,6 +232,17 @@ SCHEMAS = {
     "ScheduleRequest": {"type": "object", "required": ["ruleset_id"], "properties": {"ruleset_id": {"type": "string"}, "interval_seconds": {"type": "integer", "minimum": 300},
         "budget_runs": {"type": "integer", "minimum": 1}}},
     "Zip": {"type": "string", "format": "binary"},
+    "PluginManifest": {"$ref": "../schemas/plugin/plugin-manifest.v1.schema.json"},
+    "PluginApproval": {"type": "object", "required": ["conformance_digest"], "properties": {"conformance_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}},
+    "PluginConformance": {"type": "object", "required": ["id", "plugin_id", "suite", "artifact_digest", "cases", "passed", "digest"], "properties": {
+        "id": {"type": "string"}, "plugin_id": {"type": "string"}, "suite": {"type": "string"}, "artifact_digest": {"type": "string"},
+        "fixtures_digest": {"type": "string"}, "runner": {"type": "string", "enum": ["wasm"]}, "passed": {"type": "boolean"},
+        "digest": {"type": "string"}, "cases": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string",
+            "enum": ["preflight", "normal", "denied", "mismatch", "timeout", "cancel", "retry", "cleanup"]}, "passed": {"type": "boolean"},
+            "detail": {"type": "string"}, "evidence_digest": {"type": "string"}}}}}},
+    "ScheduleAlert": {"$ref": "../schemas/alert/schedule-alert.v1.schema.json"},
+    "AlertPage": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/ScheduleAlert"}},
+        "next": {"type": "string"}}},
 }
 
 
