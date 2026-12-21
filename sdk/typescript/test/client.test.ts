@@ -45,6 +45,34 @@ test("problem+json becomes APIError with stable code", async () => {
   await assert.rejects(c.finding("p", "x"), (e: unknown) => e instanceof APIError && e.code === "NOT_FOUND");
 });
 
+test("experiments and plan manifest use the lab-only experiment endpoints", async () => {
+  const { f, calls } = fake({
+    "POST /v1/projects/p/findings/f1/experiments/approvals": () =>
+      json({ id: "apr_1", subject_kind: "experiment", scope: "lab_experiment", decision: "approve" }, 201),
+    "POST /v1/projects/p/findings/f1/experiments": () => json({ id: "job_9", state: "QUEUED", kind: "experiment" }, 202),
+    "GET /v1/projects/p/findings/f1/experiments": () =>
+      json({ items: [{ id: "exp_1", finding_id: "f1", hypothesis_kind: "downstream_processing_failure", fault: "handler_failure",
+        profile: "compose-demo@1", fixture_version: "1", status: "COMPLETED", reproduced: true, checks: [], note: "lab only" }] }),
+    "GET /v1/projects/p/recovery-plans/plan_1/manifest": () => json({ schema: "stateforensics.validated-plan.v1", plan_id: "plan_1" }),
+  });
+  const c = new Client("http://sf", "t", { fetch: f });
+  const apr = await c.approveExperiment("p", "f1", { hypothesis: "downstream_processing_failure", fault: "handler_failure", comment: "lab only" });
+  assert.equal(apr.scope, "lab_experiment");
+  assert.deepEqual(JSON.parse(String(calls[0].init.body)),
+    { hypothesis_kind: "downstream_processing_failure", fault: "handler_failure", decision: "approve", comment: "lab only" });
+  const job = await c.runExperiment("p", "f1", { hypothesis: "downstream_processing_failure", profile: "compose-demo@1" }, "k9");
+  assert.equal(job.kind, "experiment");
+  assert.deepEqual(JSON.parse(String(calls[1].init.body)), { hypothesis_kind: "downstream_processing_failure", profile: "compose-demo@1" });
+  assert.equal((calls[1].init.headers as Record<string, string>)["Idempotency-Key"], "k9");
+  const exps = await c.experiments("p", "f1");
+  assert.equal(exps[0].reproduced, true);
+  assert.equal(exps[0].status, "COMPLETED");
+  const m = await c.planManifest("p", "plan_1");
+  assert.equal(m.plan_id, "plan_1");
+  await c.approveExperiment("p", "f1", { hypothesis: "h", reject: true });
+  assert.equal(JSON.parse(String(calls[4].init.body)).decision, "reject");
+});
+
 test("no live execution surface", () => {
   const names = Object.getOwnPropertyNames(Client.prototype);
   assert.ok(!names.some((n) => /execute|apply/i.test(n)));
