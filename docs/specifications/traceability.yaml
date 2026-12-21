@@ -697,7 +697,7 @@ requirements:
   evidence:
   - schemas/
   - api/openapi.yaml
-  note: SBOM and licence scan not produced yet.
+  note: CI and `just audit` fail on known vulnerabilities in Rust, Go and npm dependencies (cargo audit, govulncheck, npm audit); SBOM and licence scan not produced yet.
 - id: SF-NFR-22
   feature: 012-operations-release
   status: implemented
