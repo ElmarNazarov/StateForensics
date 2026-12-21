@@ -4,7 +4,7 @@ Status: see `docs/specifications/traceability.yaml`.
 
 ## Scope
 
-SourceSpec v1, read-only adapters (files, SQL, REST/OData, Debezium, Kafka, RabbitMQ mirror, webhooks, OTLP), checkpoints, gaps and quarantine.
+SourceSpec v1, read-only adapters (files, SQL, REST/OData, Debezium, Kafka, RabbitMQ mirror, webhooks, OTLP), checkpoints, gaps and quarantine. Also: deterministic entity type routing, the source lifecycle, four-eyes source approval, schema version history with reviewed revisions, the restricted quarantine raw buffer and reprocessing, SQL snapshot dedup with membership manifests, declared CSV encodings and the configurable reconciliation event budget (see `decisions.md`).
 
 ## Requirements
 

@@ -17,3 +17,16 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SF-T-17 — verified
 - [x] SF-T-22 — verified
 - [x] SF-T-23 — verified
+
+## Engine semantics
+
+- [x] Ambiguous authorities: overlap check in `validate_rules`, `UNKNOWN_RULE` at evaluation
+- [x] Finding signature includes the authority source and version
+- [x] Revision chains scoped per rule set; historical cutoffs get their own scope
+- [x] Per-reconciliation occurrences, immutable; revision records keep their first report
+- [x] Result digest independent of history; lineage and previous digests recorded
+- [x] Reconciliation records pinned inputs; `loadCase` evaluates them or is `INCONCLUSIVE`
+- [x] Finding filters: status, category, cutoff, source, rule, reconciliation
+- [x] Closed rule documents; `tolerance.scale` and `negativeControl` semantics
+- [x] Cross-process, thread-count and delivery-order determinism tests; plan digest rerun
+- [x] Out-of-order events across batches, occurrence dedup and distinct findings tests

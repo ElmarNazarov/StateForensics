@@ -3,8 +3,11 @@ package service
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -60,6 +63,7 @@ type finding struct {
 	Severity    string          `json:"severity"`
 	Revision    int             `json:"revision"`
 	Supersedes  *string         `json:"supersedes"`
+	Cutoff      string          `json:"cutoff"`
 	Evidence    json.RawMessage `json:"evidence"`
 }
 
@@ -78,10 +82,12 @@ type pipelineOut struct {
 		Digest     string               `json:"digest"`
 	} `json:"matching"`
 	Reconcile struct {
-		Findings   []json.RawMessage `json:"findings"`
-		Superseded []string          `json:"superseded"`
-		Summary    json.RawMessage   `json:"summary"`
-		Digest     string            `json:"digest"`
+		Findings       []json.RawMessage `json:"findings"`
+		Superseded     []string          `json:"superseded"`
+		Summary        json.RawMessage   `json:"summary"`
+		Digest         string            `json:"digest"`
+		LineageDigest  string            `json:"lineage_digest"`
+		PreviousDigest string            `json:"previous_digest"`
 	} `json:"reconcile"`
 	Parents     map[string]string `json:"parents"`
 	EntityCount int               `json:"entity_count"`
@@ -259,34 +265,70 @@ func (s *Service) writeEventsKnown(ctx context.Context, project string, srcs []s
 	if err != nil {
 		return 0, nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	in, err := s.streamEventsKnown(ctx, project, srcs, path, 0, knownAt)
 	if err != nil {
-		return 0, nil, err
-	}
-	defer f.Close()
-	w := bufio.NewWriterSize(f, 1<<20)
-	n := 0
-	per := map[string]int{}
-	err = s.eachEvent(ctx, project, srcs, func(e domain.LedgerEvent) error {
-		if !knownBy(e, knownAt) {
-			return nil
-		}
-		w.Write(e.Event)
-		w.WriteByte('\n')
-		n++
-		per[e.Source]++
-		if n > s.Cfg.MaxEvents {
-			return budgetError(s.Cfg.MaxEvents, per)
-		}
-		return nil
-	})
-	if err != nil {
-		return n, nil, err
+		return in.N, nil, err
 	}
 	if absent == nil {
 		absent = []snapshotAbsentKey{}
 	}
-	return n, absent, w.Flush()
+	return in.N, absent, nil
+}
+
+// ledgerInput identifies the events streamed to the engine: how many, the highest ledger
+// sequence among them and the digest of the streamed bytes (SF-NFR-05: the run's input
+// set can be re-identified and rebuilt).
+type ledgerInput struct {
+	N      int
+	MaxSeq int64
+	Digest string
+}
+
+// streamEvents writes the ledger events of the given sources with sequence <= upTo (all
+// when upTo is 0) to a JSONL file and returns what was streamed.
+func (s *Service) streamEvents(ctx context.Context, project string, srcs []string, path string, upTo int64) (ledgerInput, error) {
+	return s.streamEventsKnown(ctx, project, srcs, path, upTo, time.Time{})
+}
+
+// streamEventsKnown is streamEvents restricted to the events observed by knownAt (all events
+// when knownAt is zero): a run with a knowledge time never sees what was read later.
+func (s *Service) streamEventsKnown(ctx context.Context, project string, srcs []string, path string, upTo int64, knownAt time.Time) (ledgerInput, error) {
+	var in ledgerInput
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return in, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	w := bufio.NewWriterSize(io.MultiWriter(f, h), 1<<20)
+	per := map[string]int{}
+	budget := s.eventBudget(ctx, project)
+	errStop := fmt.Errorf("stop")
+	err = s.eachEvent(ctx, project, srcs, func(e domain.LedgerEvent) error {
+		if upTo > 0 && e.Seq > upTo {
+			return errStop
+		}
+		if !knownAt.IsZero() && !knownBy(e, knownAt) {
+			return nil
+		}
+		w.Write(e.Event)
+		w.WriteByte('\n')
+		in.N++
+		in.MaxSeq = e.Seq
+		per[e.Source]++
+		if in.N > budget {
+			return budgetError(budget, per)
+		}
+		return nil
+	})
+	if err != nil && err != errStop {
+		return in, err
+	}
+	if err := w.Flush(); err != nil {
+		return in, err
+	}
+	in.Digest = "sha256:" + hex.EncodeToString(h.Sum(nil))
+	return in, nil
 }
 
 // budgetError explains an exceeded event budget: the ledger of the run's sources, superseded
@@ -306,7 +348,8 @@ func budgetError(limit int, per map[string]int) error {
 		parts = append(parts, fmt.Sprintf("%s=%d", k, per[k]))
 	}
 	return errf(CodeResourceLimit, 413, "event budget %d exceeded: the ledger of this rule set's sources holds more events, superseded history included (counted before stopping: %s). "+
-		"Each SQL snapshot read adds one event per row and retention removes superseded reads only after the project's sanitized_days: "+
+		"Each SQL snapshot read adds one event per new or changed row and retention removes superseded events only after the project's sanitized_days: "+
+		"raise the project's reconcile_event_budget (PUT /v1/projects/{project}/limits, up to the deployment maximum SF_MAX_EVENTS), "+
 		"read large SQL sources less often, or lower sanitized_days; nothing was concluded from a partial ledger", limit, strings.Join(parts, ", "))
 }
 
@@ -411,7 +454,20 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	}
 	defer os.RemoveAll(dir)
 	evPath := filepath.Join(dir, "events.jsonl")
-	nEvents, absent, err := s.writeEventsKnown(ctx, project, srcNames, evPath, knownAt)
+	absent, err := s.snapshotAbsent(ctx, project, srcNames, knownAt)
+	if err != nil {
+		return fail(err)
+	}
+	if absent == nil {
+		absent = []snapshotAbsentKey{}
+	}
+	ledger, err := s.streamEventsKnown(ctx, project, srcNames, evPath, 0, knownAt)
+	if err != nil {
+		return fail(err)
+	}
+	nEvents := ledger.N
+	absentJSON, _ := json.Marshal(absent)
+	absentArt, err := s.putArtifact(ctx, project, "snapshot_absent.json", "sanitized", absentJSON, s.retention(ctx, project))
 	if err != nil {
 		return fail(err)
 	}
@@ -419,23 +475,14 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	if err != nil {
 		return fail(err)
 	}
-	ruleIDs := map[string]bool{}
-	var invs []struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(doc.Invariants, &invs)
-	for _, i := range invs {
-		ruleIDs[i.ID] = true
-	}
-	var prevRecs []domain.FindingRecord
-	if err := listAll(ctx, s.Store, storage.KFinding, project, map[string]any{"superseded": false}, &prevRecs); err != nil {
+	ruleSources := ruleSourcesOf(doc)
+	scope, err := s.findingScope(ctx, project, rs.Name, req.Cutoff)
+	if err != nil {
 		return fail(err)
 	}
-	previous := []json.RawMessage{}
-	for _, p := range prevRecs {
-		if ruleIDs[p.RuleID] {
-			previous = append(previous, p.Finding)
-		}
+	previous, err := s.previousFindings(ctx, project, scope, rs.Name, ruleSources)
+	if err != nil {
+		return fail(err)
 	}
 	s.updateRecState(ctx, project, &rec, domain.RecMatching)
 	s.Jobs.Event(ctx, job, "state", "MATCHING")
@@ -446,7 +493,7 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	outPath := filepath.Join(dir, "findings.jsonl")
 	var out pipelineOut
 	err = s.Engine.Call(ctx, "pipeline", map[string]any{"rules": doc.engineRules(), "matching": matching, "events_path": evPath, "crosswalk": crosswalkForEngine(xw),
-		"cutoff": req.Cutoff, "completeness": completeness, "previous": previous, "include_matched": true, "output_path": outPath, "snapshot_absent": absent}, &out)
+		"cutoff": req.Cutoff, "completeness": completeness, "previous": previous, "finding_scope": scope, "include_matched": true, "output_path": outPath, "snapshot_absent": absent}, &out)
 	if err != nil {
 		return fail(err)
 	}
@@ -478,14 +525,39 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 		if f.Category == "MATCHED" && f.Supersedes == nil {
 			continue
 		}
-		fr := domain.FindingRecord{ID: f.FindingID, ProjectID: project, ReconciliationID: rec.ID, Category: f.Category, Status: f.Status, LogicalID: f.LogicalID, EntityType: f.EntityType,
-			RuleID: f.RuleID, RuleVersion: f.RuleVersion, Revision: f.Revision, Signature: f.Signature, Severity: f.Severity, Finding: json.RawMessage(line), CreatedAt: s.Now()}
-		var old domain.FindingRecord
-		if s.Store.Get(ctx, storage.KFinding, project, fr.ID, &old) == nil {
-			fr.CreatedAt, fr.Review, fr.ReviewedBy = old.CreatedAt, old.Review, old.ReviewedBy
-		}
-		if err := s.Store.Put(ctx, storage.KFinding, project, fr.ID, fr); err != nil {
+		srcs := findingSources(ruleSources[f.RuleID], f.Evidence)
+		body := json.RawMessage(line)
+		// What this run reported: written once, never rewritten (SF-FR-18).
+		occ := domain.FindingOccurrence{ID: rec.ID + ":" + f.FindingID, ProjectID: project, ReconciliationID: rec.ID, FindingID: f.FindingID, Scope: scope, Category: f.Category,
+			Status: f.Status, LogicalID: f.LogicalID, EntityType: f.EntityType, RuleID: f.RuleID, RuleVersion: f.RuleVersion, Revision: f.Revision, Signature: f.Signature,
+			Severity: f.Severity, Cutoff: f.Cutoff, Sources: srcs, Finding: body, CreatedAt: s.Now()}
+		if err := s.Store.Create(ctx, storage.KFindingOccurrence, project, occ.ID, occ); err != nil {
 			return fail(err)
+		}
+		// The revision record is created once; a later report of the same revision only
+		// moves the chain's latest body forward (its occurrences), never the first report.
+		fr := domain.FindingRecord{ID: f.FindingID, ProjectID: project, ReconciliationID: rec.ID, Category: f.Category, Status: f.Status, LogicalID: f.LogicalID, EntityType: f.EntityType,
+			RuleID: f.RuleID, RuleVersion: f.RuleVersion, Revision: f.Revision, Signature: f.Signature, Severity: f.Severity, Finding: body, CreatedAt: s.Now(),
+			Scope: scope, Cutoff: f.Cutoff, Sources: srcs, Latest: body, LastReconciliationID: rec.ID}
+		if err := s.Store.Create(ctx, storage.KFinding, project, fr.ID, fr); err != nil {
+			// First stored by an attempt that never completed (a retried job): this run is
+			// the first complete report; the chain state and review stay. (Looked up before
+			// Update: the store must not be read inside an Update callback.)
+			var existing domain.FindingRecord
+			takeOver := s.Store.Get(ctx, storage.KFinding, project, fr.ID, &existing) == nil && !s.completedRun(ctx, project, existing.ReconciliationID)
+			var cur domain.FindingRecord
+			if uerr := s.Store.Update(ctx, storage.KFinding, project, fr.ID, &cur, func() error {
+				if takeOver {
+					keep := cur
+					cur = fr
+					cur.Review, cur.ReviewedBy, cur.Superseded, cur.SupersededBy = keep.Review, keep.ReviewedBy, keep.Superseded, keep.SupersededBy
+					return nil
+				}
+				cur.Latest, cur.LastReconciliationID = body, rec.ID
+				return nil
+			}); uerr != nil {
+				return fail(uerr)
+			}
 		}
 		stored++
 	}
@@ -515,6 +587,8 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 		rec.State, rec.Summary, rec.Matching, rec.Digest, rec.EventCount, rec.EntityCount, rec.FinishedAt = domain.RecCompleted, out.Reconcile.Summary, matchingJSON, out.Digest, nEvents, out.EntityCount, &now
 		rec.Completeness = completeness
 		rec.CrosswalkRevision = xw.Revision
+		rec.FindingScope, rec.LedgerSeq, rec.EventsDigest, rec.SnapshotAbsentArtifact = scope, ledger.MaxSeq, ledger.Digest, absentArt.Digest
+		rec.ResultDigest, rec.LineageDigest, rec.PreviousDigest = out.Reconcile.Digest, out.Reconcile.LineageDigest, out.Reconcile.PreviousDigest
 		if rec.Parameters == nil {
 			rec.Parameters = map[string]string{}
 		}
@@ -526,6 +600,105 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	}
 	s.audit(ctx, project, "reconcile.complete", rec.ID, map[string]any{"digest": rec.Digest, "events": nEvents, "findings": counts, "candidates": nCand})
 	return map[string]any{"reconciliation_id": rec.ID, "digest": rec.Digest, "by_category": counts, "stored_findings": stored, "match_candidates": nCand}, nil
+}
+
+// completedRun reports whether the reconciliation exists and completed.
+func (s *Service) completedRun(ctx context.Context, project, id string) bool {
+	var r domain.Reconciliation
+	return id != "" && s.Store.Get(ctx, storage.KReconciliation, project, id, &r) == nil && r.State == domain.RecCompleted
+}
+
+// ruleSourcesOf maps each invariant id to the sources it declares (requires).
+func ruleSourcesOf(doc RuleDoc) map[string][]string {
+	var invs []struct {
+		ID       string   `json:"id"`
+		Requires []string `json:"requires"`
+	}
+	_ = json.Unmarshal(doc.Invariants, &invs)
+	out := map[string][]string{}
+	for _, i := range invs {
+		out[i.ID] = append(out[i.ID], i.Requires...)
+	}
+	return out
+}
+
+// findingSources is the sorted union of the rule's sources and the evidence sources.
+func findingSources(rule []string, evidence json.RawMessage) []string {
+	set := map[string]bool{}
+	for _, s := range rule {
+		set[s] = true
+	}
+	var ev []struct {
+		Source string `json:"source"`
+	}
+	_ = json.Unmarshal(evidence, &ev)
+	for _, e := range ev {
+		if e.Source != "" {
+			set[e.Source] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for s := range set {
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// findingScope is the finding chain scope of a run of rule set `name` at `cutoff`: the name
+// itself for a live run, "<name>@<cutoff>" when a completed live run of the same rule set
+// has a later cutoff (a historical run, which must not revise the newer chain).
+func (s *Service) findingScope(ctx context.Context, project, name, cutoff string) (string, error) {
+	var recs []domain.Reconciliation
+	if err := listAll(ctx, s.Store, storage.KReconciliation, project, map[string]any{"finding_scope": name, "state": domain.RecCompleted}, &recs); err != nil {
+		return "", err
+	}
+	for _, r := range recs {
+		if laterTime(r.Cutoff, cutoff) {
+			return name + "@" + normInstant(cutoff), nil
+		}
+	}
+	return name, nil
+}
+
+// normInstant formats an RFC 3339 instant in UTC with millisecond precision (the engine's
+// form); unparsable input is returned unchanged.
+func normInstant(v string) string {
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return v
+	}
+	return t.UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+// previousFindings are the chain heads (latest, not superseded) of the scope, as last
+// reported. Heads created before scopes existed (no scope) whose rule belongs to the live
+// rule set are passed too, so the engine continues them under the scoped key.
+func (s *Service) previousFindings(ctx context.Context, project, scope, name string, ruleSources map[string][]string) ([]json.RawMessage, error) {
+	var heads []domain.FindingRecord
+	if err := listAll(ctx, s.Store, storage.KFinding, project, map[string]any{"scope": scope, "superseded": false}, &heads); err != nil {
+		return nil, err
+	}
+	if scope == name {
+		var all []domain.FindingRecord
+		if err := listAll(ctx, s.Store, storage.KFinding, project, map[string]any{"superseded": false}, &all); err != nil {
+			return nil, err
+		}
+		for _, f := range all {
+			if _, ok := ruleSources[f.RuleID]; ok && f.Scope == "" {
+				heads = append(heads, f)
+			}
+		}
+	}
+	out := make([]json.RawMessage, 0, len(heads))
+	for _, f := range heads {
+		if len(f.Latest) > 0 {
+			out = append(out, f.Latest)
+		} else {
+			out = append(out, f.Finding)
+		}
+	}
+	return out, nil
 }
 
 // finalizeEarlierAttempts marks reconciliations left non-terminal by an earlier attempt of
@@ -583,10 +756,17 @@ func (s *Service) ListReconciliations(ctx context.Context, project string) ([]do
 	return out, err
 }
 
+// FindingFilter selects findings (SF-FR-18). With ReconciliationID or Cutoff the listing
+// reads what those reconciliations reported (immutable occurrences, one row per
+// reconciliation, IncludeSuperseded does not apply); otherwise it lists finding revisions
+// (by default only the chain heads).
 type FindingFilter struct {
 	ReconciliationID  string `json:"reconciliation_id,omitempty"`
 	Category          string `json:"category,omitempty"`
 	RuleID            string `json:"rule_id,omitempty"`
+	Status            string `json:"status,omitempty"`
+	Source            string `json:"source,omitempty"`
+	Cutoff            string `json:"cutoff,omitempty"`
 	IncludeSuperseded bool   `json:"include_superseded,omitempty"`
 	After             string `json:"after,omitempty"`
 	Limit             int    `json:"limit,omitempty"`
@@ -597,21 +777,94 @@ func (s *Service) ListFindings(ctx context.Context, project string, f FindingFil
 		return nil, "", err
 	}
 	where := map[string]any{}
-	if f.ReconciliationID != "" {
-		where["reconciliation_id"] = f.ReconciliationID
-	}
 	if f.Category != "" {
 		where["category"] = strings.ToUpper(f.Category)
 	}
 	if f.RuleID != "" {
 		where["rule_id"] = f.RuleID
 	}
+	if f.Status != "" {
+		where["status"] = strings.ToLower(f.Status)
+	}
+	if f.Cutoff != "" {
+		if _, err := time.Parse(time.RFC3339Nano, f.Cutoff); err != nil {
+			return nil, "", Invalid("cutoff must be RFC 3339")
+		}
+		where["cutoff"] = normInstant(f.Cutoff)
+	}
+	limit := f.Limit
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	hasSource := func(srcs []string) bool {
+		if f.Source == "" {
+			return true
+		}
+		for _, x := range srcs {
+			if x == f.Source {
+				return true
+			}
+		}
+		return false
+	}
+	if f.ReconciliationID != "" || f.Cutoff != "" {
+		if f.ReconciliationID != "" {
+			where["reconciliation_id"] = f.ReconciliationID
+		}
+		occs, next, err := listMatching(ctx, s.Store, storage.KFindingOccurrence, project, where, f.After, limit,
+			func(o domain.FindingOccurrence) string { return o.ID }, func(o domain.FindingOccurrence) bool { return hasSource(o.Sources) })
+		if err != nil {
+			return nil, "", err
+		}
+		out := make([]domain.FindingRecord, 0, len(occs))
+		for _, o := range occs {
+			fr := domain.FindingRecord{ID: o.FindingID, ProjectID: project, ReconciliationID: o.ReconciliationID, Category: o.Category, Status: o.Status, LogicalID: o.LogicalID,
+				EntityType: o.EntityType, RuleID: o.RuleID, RuleVersion: o.RuleVersion, Revision: o.Revision, Signature: o.Signature, Severity: o.Severity, Finding: o.Finding,
+				CreatedAt: o.CreatedAt, Scope: o.Scope, Cutoff: o.Cutoff, Sources: o.Sources}
+			// Chain state (later history) from the revision record; the reported content
+			// above is the occurrence's own.
+			var chain domain.FindingRecord
+			if s.Store.Get(ctx, storage.KFinding, project, o.FindingID, &chain) == nil {
+				fr.Superseded, fr.SupersededBy, fr.Review, fr.ReviewedBy, fr.LastReconciliationID = chain.Superseded, chain.SupersededBy, chain.Review, chain.ReviewedBy, chain.LastReconciliationID
+			}
+			out = append(out, fr)
+		}
+		return out, next, nil
+	}
 	if !f.IncludeSuperseded {
 		where["superseded"] = false
 	}
-	out := []domain.FindingRecord{}
-	next, err := s.Store.List(ctx, storage.KFinding, project, storage.ListQuery{Where: where, After: f.After, Limit: f.Limit}, &out)
-	return out, next, err
+	return listMatching(ctx, s.Store, storage.KFinding, project, where, f.After, limit,
+		func(r domain.FindingRecord) string { return r.ID }, func(r domain.FindingRecord) bool { return hasSource(r.Sources) })
+}
+
+// listMatching pages through a kind with equality filters and keeps the objects that also
+// satisfy keep, until limit objects are collected. The cursor is the id of the last
+// returned object when more matching objects remain, else empty.
+func listMatching[T any](ctx context.Context, st storage.Store, kind, project string, where map[string]any, after string, limit int, id func(T) string, keep func(T) bool) ([]T, string, error) {
+	out := []T{}
+	cursor, last := after, ""
+	for {
+		var page []T
+		next, err := st.List(ctx, kind, project, storage.ListQuery{Where: where, After: cursor, Limit: 1000}, &page)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, v := range page {
+			if !keep(v) {
+				continue
+			}
+			if len(out) == limit {
+				return out, last, nil
+			}
+			out = append(out, v)
+			last = id(v)
+		}
+		if next == "" {
+			return out, "", nil
+		}
+		cursor = next
+	}
 }
 
 func (s *Service) GetFinding(ctx context.Context, project, id string) (domain.FindingRecord, error) {

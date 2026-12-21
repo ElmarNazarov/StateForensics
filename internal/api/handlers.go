@@ -181,6 +181,54 @@ func (s *Server) quarantine(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.ListQuarantine(r.Context(), pp(r, "project"), pp(r, "source"))
 	s.respond(w, r, 200, page[domain.QuarantineRecord]{Items: v}, err)
 }
+func (s *Server) quarantineRaw(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.GetQuarantineRaw(r.Context(), pp(r, "project"), pp(r, "source"), pp(r, "record"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) reprocessQuarantine(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.ReprocessRequest](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.ReprocessQuarantine(r.Context(), pp(r, "project"), pp(r, "source"), in)
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) sourceProfile(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.GetSourceProfile(r.Context(), pp(r, "project"), pp(r, "source"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) schemaVersions(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListSchemaVersions(r.Context(), pp(r, "project"), pp(r, "source"))
+	s.respond(w, r, 200, page[domain.SchemaVersion]{Items: v}, err)
+}
+func (s *Server) listRevisions(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ListSourceRevisions(r.Context(), pp(r, "project"), pp(r, "source"))
+	s.respond(w, r, 200, page[domain.SourceRevision]{Items: v}, err)
+}
+func (s *Server) proposeRevision(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[service.ProposeRevision](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.ProposeSourceRevision(r.Context(), pp(r, "project"), pp(r, "source"), in)
+	s.respond(w, r, 201, v, err)
+}
+func (s *Server) approveRevision(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.ApproveSourceRevision(r.Context(), pp(r, "project"), pp(r, "source"), pp(r, "revision"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) getLimits(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.GetProjectLimits(r.Context(), pp(r, "project"))
+	s.respond(w, r, 200, v, err)
+}
+func (s *Server) setLimits(w http.ResponseWriter, r *http.Request) {
+	in, ok := body[domain.ProjectLimits](s, w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Svc.SetProjectLimits(r.Context(), pp(r, "project"), in)
+	s.respond(w, r, 200, v, err)
+}
 func (s *Server) batches(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Svc.ListBatches(r.Context(), pp(r, "project"), pp(r, "source"))
 	s.respond(w, r, 200, page[domain.IngestBatch]{Items: v}, err)
@@ -317,6 +365,7 @@ func findingFilter(r *http.Request) service.FindingFilter {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	return service.FindingFilter{ReconciliationID: q.Get("reconciliation_id"), Category: q.Get("category"), RuleID: q.Get("rule_id"),
+		Status: q.Get("status"), Source: q.Get("source"), Cutoff: q.Get("cutoff"),
 		IncludeSuperseded: q.Get("include_superseded") == "true", After: q.Get("cursor"), Limit: limit}
 }
 func (s *Server) recFindings(w http.ResponseWriter, r *http.Request) {

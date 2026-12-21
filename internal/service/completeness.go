@@ -340,6 +340,7 @@ func (s *Service) closeGap(ctx context.Context, project, gapID string, b domain.
 	})
 	if err == nil {
 		s.audit(ctx, project, "gap.close", gapID, map[string]string{"batch": b.ID, "boundary": g.ClosedBoundary, "kind": gapKind(g)})
+		s.refreshSourceState(ctx, project, g.SourceID)
 	}
 	return err
 }

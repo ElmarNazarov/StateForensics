@@ -56,6 +56,14 @@ const (
 	// KCompletenessState is the per-source completeness history (domain.CompletenessState).
 	KCompletenessState = "completeness_state"
 	KBootstrap         = "bootstrap" // one-time installation markers (global project)
+	// KSchemaVersion holds the approved schema versions of a source (id "<source id>|<version>").
+	KSchemaVersion = "schema_version"
+	// KSourceRevision holds proposed and approved source spec revisions.
+	KSourceRevision = "source_revision"
+	// KSourceProfile holds the discovered schema/profile of a source (id = source id).
+	KSourceProfile = "source_profile"
+	// KFindingOccurrence: one immutable record per (reconciliation, finding revision) reported.
+	KFindingOccurrence = "finding_occurrence"
 )
 
 // GlobalProject is the pseudo project for global objects (tokens, plugins).

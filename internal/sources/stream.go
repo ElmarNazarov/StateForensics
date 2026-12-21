@@ -116,7 +116,7 @@ func newStreamConnector(spec domain.SourceSpec, env Env) (*streamConnector, erro
 func partKey(topic string, p int32) string { return topic + ":" + strconv.Itoa(int(p)) }
 
 func (c *streamConnector) Discover(ctx context.Context) (Discovery, error) {
-	d := Discovery{Capabilities: SupportedAdapters[c.spec.Adapter], EntityTypes: []string{entityTypeOf(c.spec)}}
+	d := Discovery{Capabilities: SupportedAdapters[c.spec.Adapter], EntityTypes: EntityTypes(c.spec)}
 	pg, err := c.ReadPage(ctx, map[string]string{}, 50)
 	if err != nil {
 		return d, err
@@ -428,7 +428,7 @@ func (c *streamConnector) decode(m stream, pk, off string, now time.Time) (RawRe
 	if !c.debezium {
 		f := map[string]*string{}
 		flatten("", doc, f)
-		rec := buildRecord(c.spec, pk, off, f, now)
+		rec := buildRecordFor(c.spec, m.topic, pk, off, f, now)
 		if rec.EventID == nil {
 			rec.EventID = sp(pk + ":" + off)
 		}
@@ -452,7 +452,7 @@ func (c *streamConnector) decode(m stream, pk, off string, now time.Time) (RawRe
 	f := map[string]*string{}
 	flatten("", state, f)
 	src, _ := doc["source"].(map[string]any)
-	rec := buildRecord(c.spec, pk, off, f, now)
+	rec := buildRecordFor(c.spec, m.topic, pk, off, f, now)
 	rec.Op = sp(op)
 	boundary := ""
 	if src != nil {

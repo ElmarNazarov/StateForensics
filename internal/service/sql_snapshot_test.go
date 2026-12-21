@@ -52,7 +52,7 @@ func TestSQLReSnapshotIsNewObservationNotConflict(t *testing.T) {
 	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "sql"}))
 	t.Setenv(sources.ProjectSecretEnvPrefix(prj.ID)+"ERPDSN", "postgres://ro:synthetic@db.test:5432/erp")
 	src := m(svc.CreateSource(alice, prj.ID, sqlSpec(prj.ID)))
-	m(svc.ApproveSource(alice, prj.ID, src.ID))
+	approveSrc(t, svc, alice, prj.ID, src.ID)
 	s := func(v string) *string { return &v }
 	qty, snap := "10", "100:100:"
 	defer sources.SetSQLSnapshotForTest(func() ([]map[string]*string, map[string]string) {

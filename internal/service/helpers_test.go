@@ -32,6 +32,8 @@ type world struct {
 	dir      string
 	// lastCounts is by_category of the last reconcile (MATCHED findings are not stored).
 	lastCounts map[string]int
+	// lastRec is the id of the last reconciliation.
+	lastRec string
 }
 
 // setup creates a project with the S1 ERP/WMS sources (declared-complete files) and an
@@ -50,7 +52,7 @@ func setup(t *testing.T, erp, wms string) *world {
 	w.erp = m(w.svc.CreateSource(w.alice, prj.ID, erpSpec()))
 	w.wms = m(w.svc.CreateSource(w.alice, prj.ID, wmsSpec()))
 	for _, s := range []domain.Source{w.erp, w.wms} {
-		m(w.svc.ApproveSource(w.alice, prj.ID, s.ID))
+		approveSrc(t, w.svc, w.alice, prj.ID, s.ID)
 	}
 	raw, err := os.ReadFile("testdata/s1/rules.json")
 	if err != nil {
@@ -95,6 +97,7 @@ func (w *world) reconcile(t *testing.T, cutoff string) map[string]string {
 		out[f.LogicalID] = f.Category
 	}
 	w.lastCounts = res.ByCategory
+	w.lastRec = res.ID
 	return out
 }
 

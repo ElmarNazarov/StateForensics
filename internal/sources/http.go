@@ -356,7 +356,7 @@ func resolveNext(base, next string) string {
 }
 
 func (c *httpConnector) Discover(ctx context.Context) (Discovery, error) {
-	d := Discovery{Capabilities: SupportedAdapters[c.spec.Adapter], EntityTypes: []string{entityTypeOf(c.spec)}, Partitions: c.sets()}
+	d := Discovery{Capabilities: SupportedAdapters[c.spec.Adapter], EntityTypes: EntityTypes(c.spec), Partitions: c.sets()}
 	set := c.sets()[0]
 	b, _, err := c.get(ctx, c.collectionURL(set), 0)
 	if err != nil {
@@ -486,7 +486,7 @@ func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, 
 					continue
 				}
 			}
-			rec := buildRecord(c.spec, part, "", f, now)
+			rec := buildRecordFor(c.spec, set, part, "", f, now)
 			if p.removed[i] {
 				rec.Op = sp("DELETE")
 			}
