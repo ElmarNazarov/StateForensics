@@ -150,6 +150,26 @@ fn bundle_roundtrip_via_dispatch() {
     assert_eq!(v["ok"]["files"]["findings.json"], "[]");
 }
 
+/// Parquet copies of bundle tables: requested by `tables`, signed like every member, and
+/// read back by `bundle_verify` into the same JSONL bytes (same SHA-256).
+#[test]
+fn bundle_tables_are_written_as_parquet_and_read_back() {
+    let (k, _) = call(json!({"op": "keygen"}));
+    let sk = k["ok"]["signing_key"].as_str().unwrap();
+    let pk = k["ok"]["public_key"].as_str().unwrap();
+    let manifest = json!({"bundle_version": "1", "case_id": "c", "created_at": "2026-12-20T00:00:00Z", "scope": {}, "files": [], "inputs_digest": "sha256:x", "policy": {}, "signature": null});
+    let views = "{\"logical_id\":\"order_line:idt_abc\",\"entity_type\":\"order_line\"}\n";
+    let (z, c) = call(json!({"op": "bundle_create", "manifest": manifest, "signing_key": sk, "tables": ["views.jsonl"],
+        "files": [{"path": "views.jsonl", "content": views, "classification": "sanitized"}]}));
+    assert_eq!(c, 0, "{z}");
+    let (v, c) = call(json!({"op": "bundle_verify", "zip_b64": z["ok"]["zip_b64"], "trusted_keys": [pk]}));
+    assert_eq!(c, 0, "{v}");
+    let t = &v["ok"]["tables"]["views.parquet"];
+    assert_eq!(t["jsonl"], views);
+    assert_eq!(t["digest_match"], true);
+    assert_eq!(t["rows"], 1);
+}
+
 fn s1_rules() -> Value {
     json!({
         "version": 1,
