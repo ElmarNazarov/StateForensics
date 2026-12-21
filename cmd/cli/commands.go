@@ -1365,7 +1365,6 @@ func cmdSchedule(a *app) *cobra.Command {
 	cr.Flags().IntVar(&interval, "interval", 3600, "seconds between runs")
 	cr.Flags().IntVar(&budget, "budget", 24, "maximum number of runs")
 	for _, verb := range []string{"approve", "revoke"} {
-		verb := verb
 		c.AddCommand(&cobra.Command{Use: verb + " SCHEDULE_ID", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			cl, err := a.conn(cmd.Context())
 			if err != nil {

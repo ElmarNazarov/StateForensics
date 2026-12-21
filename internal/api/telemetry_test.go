@@ -321,7 +321,7 @@ func TestSpansCarryNoSecretsOrBusinessValues(t *testing.T) {
 			if !allowedKey.MatchString(string(a.Key)) {
 				t.Errorf("span %q: attribute %s outside the allowlist", s.Name, a.Key)
 			}
-			v := a.Value.Emit()
+			v := a.Value.String()
 			for _, f := range forbidden {
 				if strings.Contains(v, f) {
 					t.Errorf("span %q: %s=%q contains %q", s.Name, a.Key, v, f)
@@ -331,7 +331,7 @@ func TestSpansCarryNoSecretsOrBusinessValues(t *testing.T) {
 		for _, e := range s.Events {
 			for _, a := range e.Attributes {
 				for _, f := range forbidden {
-					if strings.Contains(a.Value.Emit(), f) {
+					if strings.Contains(a.Value.String(), f) {
 						t.Errorf("span %q event %s: %s contains %q", s.Name, e.Name, a.Key, f)
 					}
 				}

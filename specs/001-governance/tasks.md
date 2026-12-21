@@ -2,7 +2,7 @@
 
 Checked = implemented and verified by the tests listed in the test plan.
 
-- [ ] SF-NFR-21 — implemented (SBOM and licence scan not produced yet.)
+- [ ] SF-NFR-21 — implemented (CycloneDX/SPDX SBOM: `just sbom`; licence policy: `just license-check` with `scripts/license/allowlist.toml`, CI job `supply-chain`. Three reviewed exceptions await owner confirmation.)
 - [x] SD-01 — verified
 - [x] SD-02 — verified
 - [ ] SD-03 — implemented (Every feature has a feature folder, but readiness before coding was not gated.)

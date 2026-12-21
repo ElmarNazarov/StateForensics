@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         resp = propose(req, provider)
-    except Exception as e:  # noqa: BLE001 - provider failures must not leak case data
+    except Exception as e:
         print(f"provider failed: {type(e).__name__}", file=sys.stderr)
         return 5
     sys.stdout.write(json.dumps(resp.model_dump(mode="json")))
