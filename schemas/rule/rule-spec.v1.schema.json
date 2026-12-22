@@ -481,7 +481,8 @@
                     "type": "number"
                   },
                   "param": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "decimal_close: tolerance; date_within_days: days; jaro_winkler: absent (legal-form-aware organisation name) or 'raw' (plain string similarity)."
                   }
                 },
                 "additionalProperties": false,
