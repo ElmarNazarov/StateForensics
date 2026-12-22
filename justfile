@@ -246,7 +246,6 @@ go-test-service: engine
 # Formatting, lints, vet and the full test suite: what every change must pass.
 verify: lint go-vet test
 
-<<<<<<< HEAD
 # --- Distribution checks ------------------------------------------------------------
 # Secret scan of the full git history (gitleaks, pinned image, .gitleaks.toml); run from a
 # regular clone, not a git worktree.
@@ -268,7 +267,7 @@ compose-clean-install:
 helm-kind cluster="sf-ci":
     docker build -f deploy/docker/Dockerfile -t stateforensics:ci .
     KIND_CLUSTER={{cluster}} SF_IMAGE=stateforensics:ci bash scripts/dev/helm-kind.sh
-=======
+
 <<<<<<< HEAD
 # Cross-cutting suites (tests/contract, tests/e2e, tests/security, tests/recovery): every
 # contract suite against every implementation, the CLI end to end, cross-project and at-rest
@@ -280,7 +279,6 @@ test-suites: engine
 # Unit tests of the spec gates: feature readiness (SD-03) and the test-first rule (SD-05).
 spec-test:
     {{py_run}} sh -c "apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git >/dev/null && pip install -q pyyaml pytest && python -m pytest -q -p no:cacheprovider scripts/spec"
->>>>>>> ci/sdd-gates
 >>>>>>> test/cross-cutting-suites
 
 # Hand-authored unseen-failure holdout (benchmarks/unseen/cases, pinned by
