@@ -245,3 +245,10 @@ go-test-service: engine
 
 # Formatting, lints, vet and the full test suite: what every change must pass.
 verify: lint go-vet test
+
+# Cross-cutting suites (tests/contract, tests/e2e, tests/security, tests/recovery): every
+# contract suite against every implementation, the CLI end to end, cross-project and at-rest
+# security, worker loss, graceful drain. Their PostgreSQL parts run in go-test-pg.
+test-suites: engine
+    {{go_run}} go vet ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
+    {{go_run}} go test -count=1 ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...

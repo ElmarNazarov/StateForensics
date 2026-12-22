@@ -5,7 +5,7 @@
 set -u
 : "${SF_TEST_PG_DSN:?SF_TEST_PG_DSN must point at a throwaway PostgreSQL database}"
 log=$(mktemp)
-go test -count=1 -v -run PG ./internal/... >"$log" 2>&1
+go test -count=1 -v -run PG ./internal/... ./tests/contract/ ./tests/recovery/ >"$log" 2>&1
 rc=$?
 grep -E -- '^(=== RUN|--- (PASS|FAIL|SKIP)|ok|FAIL|PASS)' "$log"
 if [ $rc -ne 0 ]; then
