@@ -4,17 +4,17 @@ Checked = implemented and verified by the tests listed in the test plan.
 
 - [x] SF-FR-02 — verified
 - [x] SF-FR-03 — verified
-- [x] SF-FR-04 — verified (proposed; profile kept on validation, MySQL privilege check, snapshot dedup, snapshot comparability)
+- [x] SF-FR-04 — verified (READ ONLY snapshot transactions run against live PostgreSQL 17 and MySQL 8 containers in the CI job sql-live (just go-test-sql-live), not in just test.)
 - [x] SF-FR-05 — verified
 - [x] SF-FR-06 — verified
-- [x] SF-FR-07 — verified
+- [x] SF-FR-07 — verified (Kafka reads run against a single-node Redpanda broker in the CI job team-profile (TestKafkaLiveReadOnlyResume); RabbitMQ and Debezium are tested with fixtures only.)
 - [x] SF-FR-09 — verified
 - [x] SF-FR-10 — verified
 - [x] SF-NFR-09 — verified
 - [x] SF-NFR-10 — verified
 - [x] SF-T-02 — verified
 - [x] SF-T-03 — verified
-- [x] SF-T-04 — verified (proposed; live PostgreSQL and MySQL tests via `just go-test-sql-live` and the CI job `sql-live`)
+- [x] SF-T-04 — verified (Live SQL tests run in the CI job sql-live (just go-test-sql-live), not in just test.)
 - [x] SF-T-05 — verified
 - [x] SF-T-06 — verified
 - [x] SF-T-07 — verified

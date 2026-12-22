@@ -4,7 +4,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 
 - [x] SF-FR-14 — verified
 - [x] SF-FR-15 — verified
-- [x] SF-FR-16 — verified
+- [x] SF-FR-16 — verified (Knowledge-time model of ADR-0004 (specs/013): completeness, watermarks and gaps are evaluated as of known_at. Unresolved identity still blocks absence per (entity type, source), which is conservative.)
 - [x] SF-FR-17 — verified
 - [x] SF-FR-18 — verified
 - [x] SF-FR-23 — verified

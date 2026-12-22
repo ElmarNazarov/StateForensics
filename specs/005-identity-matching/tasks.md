@@ -5,7 +5,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SF-FR-11 — verified
 - [x] SF-FR-12 — verified
 - [x] SF-NFR-02 — verified
-- [x] SF-NFR-07 — exact-key coverage measured on synthetic cases; fuzzy top-1 precision measured on the locked fuzzy holdout (see test plan)
+- [x] SF-NFR-07 — verified (Exact-key coverage meets the target. Fuzzy top-1 precision is 1.0000 on the locked holdout (95% CI 0.9854-1.0000) and on all 10 cases (CI 0.9943-1.0000) with legal-form-aware name matching (target >= 0.95). Labels are synthetic generator ground truth, not reviewed real candidates; fee-deducted payments (39 of 705 true pairs) are not proposed by design.)
 - [x] SF-T-11 — verified
 - [x] SF-T-12 — verified
 

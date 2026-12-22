@@ -16,7 +16,8 @@ Streaming adapters also implement `Committer.AfterCommit`. It is called only aft
 ledger append and checkpoint are durable.
 
 Rules every adapter must follow. Tests live in `internal/sources/*_test.go`; rule 1 for SQL
-(the `READ ONLY` transaction) is not exercised against a live database (SF-T-04).
+(the `READ ONLY` transaction) runs against live PostgreSQL and MySQL in the CI job `sql-live`
+(`internal/sources/sql_live_test.go`, SF-T-04).
 
 1. It is read-only. It issues no writes, no business acknowledgements and no consumer-group
    commits. SQL runs inside a `READ ONLY` transaction on approved tables, and there is no

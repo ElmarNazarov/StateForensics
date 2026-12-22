@@ -1,30 +1,37 @@
 # Known limits
 
-This page states what has **not** been built, measured or tested. The status of every
-requirement is in [traceability-report.md](../specifications/traceability-report.md).
-Items marked *mitigated* are partly addressed but not closed; items marked *open* are not
-addressed yet.
+This page states what has **not** been built, measured or tested, and where a measured
+result falls short of its target. The status of every requirement is in
+[traceability-report.md](../specifications/traceability-report.md). Items marked
+*mitigated* are partly addressed but not closed; items marked *open* are not addressed yet.
+Nothing is `accepted`: acceptance needs an independent reviewer (SD-08).
 
-## Not measured yet
+## Measured results that do not meet the target as specified
 
-| Target | Requirement | Status |
-|---|---|---|
-| 1M rows per side in ≤ 10 min on 8 vCPU / 32 GiB | SF-NFR-01 | not run |
-| 5k events/s for 15 min on 3 nodes | SF-NFR-03 | no reference cluster |
-| p95 ≤ 10 s event-to-classification | SF-NFR-04 | not measured |
-| fuzzy-match precision ≥ 95 % | SF-NFR-07 | not measured; only exact-key cases are in the benchmark |
-| ≥ 95 % fresh replay of certified cases | SF-NFR-11 | demo cases only |
-| metadata API p95 ≤ 500 ms at 50 clients | SF-NFR-16 | not load-tested |
-| worker lease recovery ≤ 5 min | SF-NFR-17 | mechanism exists, timing not measured |
-| backup RPO ≤ 15 min / RTO ≤ 2 h | SF-NFR-18 | not measured |
-| ≥ 85 % coverage on critical engine parts | SF-NFR-19 | not measured |
+Artifacts are in [benchmarks/results](../../benchmarks/results). Each artifact records the
+machine it ran on; the reference machines and clusters of the specification were not used.
+
+| Target | Requirement | Measured | Status |
+|---|---|---|---|
+| 1M rows per side in ≤ 10 min on 8 vCPU / 32 GiB | SF-NFR-01 | 100k and 500k rows per side (500k: 150.9 s parse + exact match + compare, exact coverage 1.0) on 8 CPUs / 15.6 GiB; the 1M run ran out of memory on that host | *open*: missed on this host, not run on the 32 GiB reference machine |
+| 5k events/s for 15 min on 3 nodes | SF-NFR-03 | 5002.8 accepted events/s for 905 s, bounded backlog, no loss (`nfr03-stream-20261221T204504Z.json`) | *mitigated*: single-Docker-host simulation (3 worker containers on one host), not a 3-node cluster |
+| p95 ≤ 10 s event-to-classification at reference load | SF-NFR-04 | p95 8.5 s, p99 11.0 s on one local node with 100k background lines per side | *mitigated*: not measured at the team reference load |
+| backup RPO ≤ 15 min / RTO ≤ 2 h | SF-NFR-18 | backup 3.9 s, restore 1.9 s, RPO bound 604 s on 3000 documents and 1000 CAS objects (file store) | *mitigated*: small dataset only; PostgreSQL, S3 and reference-size data not measured |
+| ≥ 85 % coverage on critical engine parts | SF-NFR-19 | critical set 90.5 %, Rust 91.3 %, web 99.3 %, Python 87.0 %, **Go overall 71.0 %** (`coverage-20261221.json`) | *open*: met only if the critical-set mapping in `scripts/coverage/summarize.py` is accepted as the scope |
+
+Met on the measured setup: SF-NFR-07 fuzzy top-1 precision 1.0000 on the locked holdout
+(95 % CI 0.9854–1.0000; synthetic labels, and fee-deducted payments are deliberately not
+proposed, so top-1 recall is 0.949), SF-NFR-11 fresh replay 105/105 (target ≥ 95 %), SF-NFR-16 API
+p95 92 ms at 50 clients (target 500 ms; one local node, file store, load generator on the
+same machine) and SF-NFR-17 lease recovery 31.1 s (target 300 s).
 
 ## What the benchmark does and does not show
 
 `benchmarks/sfbench` has 104 labelled synthetic cases (80 public, 24 holdout locked by
 digest). The holdout comes from the same generator templates with other seeds. So it tests
 generalisation across data, not across unseen fault types. Real customer systems have not
-been used, and must not be used, as fixtures.
+been used, and must not be used, as fixtures. The fuzzy and replay suites reuse the same
+generator; their labels are synthetic ground truth, not a human review of real data.
 
 The committed artifact (`benchmarks/results/sfbench-all-20261219T112024Z.*`) also reports
 20 findings outside the truth set (`AMBIGUOUS_IDENTITY` on `unresolved:*` records). They are
@@ -32,120 +39,100 @@ not verdicts, so they do not count as false positives; a verdict outside the tru
 
 ## Reconciliation semantics
 
-- **Cutoffs are event-time, not knowledge-time** (*mitigated*). Records observed only after
-  the cutoff are unknown at the cutoff (`SOURCE_GAP`), and snapshot deletions apply only
-  from the snapshot on. Still open: events without an `event_time` (most snapshot reads)
-  count as known at the cutoff, and source completeness, watermarks and open gaps are the
-  current state, not the state at the cutoff. A historical re-run can therefore use data
-  read after its cutoff. See [ADR-0003](../adr/0003-cutoffs-retention-and-secret-scoping.md).
-- **Snapshot comparability** (*open*): a SQL or file snapshot counts as complete as of its
-  last successful read; the comparable time is not limited to `min(cutoff, snapshot time)`.
+- **Default knowledge time is the job start** (by design, [ADR-0004](../adr/0004-knowledge-time-cutoffs.md)):
+  a run uses everything recorded when it starts. A strict historical re-run must set
+  `known_at` (CLI `--known-at`). `investigate` uses the knowledge time "now", not the
+  reconciliation's `known_at`.
 - **Unresolved identity is scoped per (entity type, source)** (*mitigated*, conservative):
   one unmatched or ambiguous record makes every missing record of that type in that source
   `AMBIGUOUS_IDENTITY` for the run. This errs towards fewer confirmed results.
-- **Quarantine gaps are per source** (*open*): one quarantined record blocks absence
-  conclusions for every entity type of that source until the gap is resolved.
-- **Crosswalk prefix** (*open*): `ReviseCrosswalk` and the crosswalk schema do not check the
-  `<entityType>:` prefix; unprefixed entries are normalised or ignored at match time.
+- **Retention horizon per entity type, not per key** (*mitigated*, conservative): one purged
+  entity makes cutoffs before its horizon a gap for the whole entity type of that source.
+  Pruning works per source key, so with a crosswalk that maps several keys of one source to
+  one entity, the kept history may not be contiguous.
+- **Snapshot membership history is not kept**: with `known_at` before the latest snapshot,
+  rows missing from it are unknown, not absent.
 
 ## Sources and ingest
 
-- **HTTP and OData** (*open*): delta links are recorded but not followed, so every pull
-  re-reads finished collections in full. A collection whose page failed is kept as a gap in
-  its checkpoint and is not read again; the API has no checkpoint reset.
-- **SQL snapshots** (*open*) grow the ledger by one event per row per read (including
-  `verify-current-state` re-reads). Retention prunes superseded reads only after
-  `sanitized_days` (default 30), not as soon as a newer read exists: pruning earlier would
-  turn every cutoff before the newest read into `SOURCE_GAP`. A 100k-row table read daily
-  holds about 3M events within 30 days; reconciliation fails with `RESOURCE_LIMIT` above
-  5,000,000 events (the error names the sources by event count). Unchanged rows are not
-  deduplicated, and the event budget is not configurable.
-- **`history_purged_until`** (*mitigated*, conservative) is per source, not per entity:
-  a cutoff before it makes the whole source `gap`.
-- **SQL `READ ONLY` transaction** is not exercised against a live database (SF-T-04); the
-  SQL tests use a test hook with fixed rows.
-- **Kafka, RabbitMQ and Debezium** are tested with fixtures only. A production Kafka profile
-  (SF-FR-39) is not built.
-- **Streaming retries** have no backoff: a failing stream is re-polled every interval.
-- **`vault://` secretRefs** pass validation but cannot be resolved in this build.
-- **Unsupported secret references** are not rewritten automatically. `doctor`
-  lists refs outside the project's `SF_SECRET_<PROJECT>__*` prefix (with the variable to
-  set) and missing `file://` secrets, but not env variables that are unset.
+- **Opaque REST delta tokens** are recorded but not followed; only OData v4 delta links and
+  REST `deltaLink`/`delta_link` URLs are.
+- **Kafka** runs against a single-node Redpanda broker in CI; **RabbitMQ and Debezium** are
+  tested with fixtures only. Transactional topics whose tail is a control marker can stay
+  `partial` until a newer record arrives.
+- **Unsupported secret references** are not rewritten automatically. `doctor` lists refs
+  outside the project's `SF_SECRET_<PROJECT>__*` prefix and missing `file://` secrets, but
+  not env variables that are unset.
 - **Env secrets per project** can be named only after the project exists, and the server
   reads its environment at start: adding one means restarting `api`, `worker` and
   `connector`. `file://` secrets avoid the restart.
-- **Source approval is not four-eyes**: whoever has `source.approve` may approve a source
-  they registered.
 
 ## Investigation and recovery
 
-- **`EXPERIMENT_SUPPORTED` is unreachable** (*open*): lab rehearsals are recovery evidence,
-  and no cause-injection lab trial exists, so no hypothesis reaches that class.
-- **Lab**: one fixture profile, `compose-demo@1` (ERP/warehouse reservations). Other
-  systems need their own lab adapters.
+- **Lab fixtures** are in-memory models (`compose-demo@1`, `shipping-demo@1`), not deployed
+  ERP or warehouse services. Other systems need their own lab adapters or lab-adapter
+  plugins. The second profile is deployed by Compose, not by the Helm chart.
+- **`EXPERIMENT_SUPPORTED`** holds only for the lab profile and fixture version of the
+  experiment; a fixture that does not model the case reproduces nothing. No benchmark case
+  measures experiment precision.
 - **Plans and approvals expire after 24 hours**, and plan inputs expire with the project's
   `sanitized_days`; after that, rehearsal and verification are `INCONCLUSIVE`.
 
 ## Bundles and export
 
-- **Finding-level export** (*mitigated*): only `CONFIRMED_MISMATCH` findings with an
-  export-approved recovery plan can be exported. Other categories are refused with
-  `UNSUPPORTED`; there is no finding-scoped export approval.
-- **Identifiers are not tokenized** (*mitigated*): a `pii`/`secret` field in an entity key,
-  or a finding about a restricted field, refuses the export instead of tokenizing it.
-- **Leak check and generated ids** (*mitigated*, fail closed): short or numeric restricted
-  values are not matched inside offsets, partitions, timestamps and event ids generated from
-  ledger positions (SQL, file, stream), but still inside other generated ids (webhook
-  `wh:<signature>:<n>`, Debezium and AMQP digests), which can refuse an export.
-- **`signer_matches_supplied_key`** (API replay) is `true` for every valid bundle not signed
-  by the deployment key, even if no matching key was supplied. `trusted` is correct.
+- `MATCHED` and `INFRA_ERROR` findings cannot be exported (by design: no case, or no
+  evidence of the data).
+- **Restricted values** (fail closed): a finding about a `pii`/`secret` field, or a
+  `pii`/`secret` field that is also an identifier, refuses the export instead of tokenizing
+  it. Short or numeric restricted values can still match inside generated ids other than
+  ledger positions (for example webhook or Debezium digests) and refuse an export.
+- A bundle exported by an earlier engine can replay with `graph_digest_match: false` after
+  the evidence-graph contract changed; the manifest's engine version does not say why.
 
 ## Surfaces
 
-- **MCP over HTTP** authenticates with StateForensics bearer tokens, not the MCP OAuth
-  protected-resource-metadata flow. Resources are capped summaries (20 items, `total`,
-  `truncated`), not paginated with cursors. Host compatibility is tested only with the Go
-  MCP SDK client.
-- **Schedules** cannot send alerts: `alert_webhook` is refused with `UNSUPPORTED`, and the
-  sanitized result alert of scenario S10 is not implemented.
-- **Plugins**: registry and approval only, with no out-of-process execution, and no test of
-  the registry or approval flow.
-- **Web UI**: plain React state and fetch instead of TanStack Query; the graph is drawn with
-  SVG and no graph library. There are no Playwright end-to-end tests, and keyboard use was
-  checked by hand only.
-- **Scope parity** across API, CLI, MCP and SDK is enforced by one service layer, but no test
-  runs the same read-only token against every surface.
+- **Schedule alerts are pull-based only** (by design, ADR-0003): `alert_webhook` is refused
+  with `UNSUPPORTED`; results are read from the alerts list, the SSE stream or the
+  `sf_schedule_alerts_total` metric.
+- **Plugins**: transform and lab-adapter plugins run in a WebAssembly sandbox. Connector
+  plugins are refused (source adapters are built in). Sandbox overhead under load is not
+  measured.
+- **Cross-surface parity**, the keyboard e2e and the live SQL, PostgreSQL and team-profile
+  tests run in their own CI jobs (`parity`, `web-e2e`, `sql-live`, `postgres`,
+  `team-profile`), not in `just test`.
 
 ## Operations
 
-- **Audit retention is not enforced** (*open*): `audit_days` is recorded, but audit events
-  are kept indefinitely, because all projects share one hash chain.
-- **Audit chain** (*mitigated*): restore recomputes and checks the chain, but the chain is
-  unkeyed (anyone who can write a backup can recompute it), and a cut tail shows only in
-  the `ops.restore` event.
+- **Audit chain** (*mitigated*): retention prunes behind a checkpoint signed with the
+  deployment key, and restore recomputes and checks the chain, but the chain itself is
+  unkeyed (anyone who can write a backup can recompute it), and a cut tail shows only in the
+  `ops.restore` event.
 - **Local file store** is single-process: the CLI cannot run while another process (other
   than the per-request local MCP server) holds the data directory.
-- **Retention pruning** is per source key; with a crosswalk that maps several keys of one
-  source to one entity, the kept history may not be contiguous.
-- **Not tested in this repository**: the lease reaper re-queueing a job (only lease
-  ownership is tested), schedule revocation, cross-project lab access, that tokens are
-  stored hashed, and the PostgreSQL store, which is tested only by `just go-test-pg`
-  (`TestPGStoreContract` skips without `SF_TEST_PG_DSN`). Purge by sequence and the
-  canonical audit hash have not been run against PostgreSQL.
-- **Deployment**: the Helm chart passes lint and template checks; it has not been installed
-  on a cluster here. Compose has not been run end to end as a clean install by an
-  independent party.
+- **Deployment**: the Helm chart (including the team profile and the lab NetworkPolicy)
+  passes lint and template checks only; it has not been installed on a real cluster.
+  Kafka and ClickHouse are tested against local single-node containers, not production
+  clusters.
+- **Clean install** (SF-NFR-22): a fresh-clone install was recorded by the maintainers
+  (`benchmarks/results/clean-install-20261221.json`); no independent person has installed it
+  yet.
+- **Source approval** is four-eyes, but **branch protection** on `main` is a hosting
+  setting and is not configured (SD-06).
 
 ## Stack deviations from the specification (ADR-0002)
 
-- **Orchestration:** jobs run on a PostgreSQL/file-backed queue with leases. Temporal is
-  not used.
-- **Analytics:** there is no ClickHouse team profile and no DuckDB. Reconciliation runs in
-  the Rust engine over JSON lines. Apache Arrow/Parquet chunks are not used, and decimals
-  travel as exact strings.
-- **Streaming:** Kafka is read through fixtures and a group-less reader.
-- **Plugins:** registry and approval only.
+- **Orchestration** (*open*, owner decision): jobs run on a PostgreSQL/file-backed queue
+  with leases, worker pools and quotas. Temporal is not used.
+- **Analytics** (*open*, owner decision): reconciliation runs in the Rust engine over JSON
+  lines. DuckDB and Apache Arrow are not used; Parquet is used only for bundle tables, and
+  ClickHouse is an optional derived index, never the source of truth.
 
-## Release
+## Supply chain and release
 
-No signed release has been produced yet (SF-FR-40).
+- **Licence exceptions** (*open*, owner decision): three dependencies pass the licence
+  policy only through reviewed exceptions in `scripts/license/allowlist.toml`:
+  `segmentio/asm` (MIT-0, not classified by the scanner), `@img/sharp` (LGPL-3.0 libvips,
+  build-time only, not shipped) and `caniuse-lite` (CC-BY-4.0 build-time data).
+- **No signed release** (SF-FR-40, SD-11): the tag-triggered release workflow
+  (`.github/workflows/release.yml`, [release guide](release.md)) has never run: no tag has been
+  pushed. The workflow file passes actionlint. Tagging and publishing are for the owner.
