@@ -62,12 +62,48 @@ groups:
         annotations:
           summary: "{{ $labels.kind }} job leases expired"
           description: "A worker stopped renewing its lease (crash, OOM kill or network partition); the reaper re-queued the job. Check worker restarts."
+      - alert: StateForensicsJobLeaseRenewFailures
+        expr: sum by (kind, reason) (increase(sf_job_lease_renew_failures_total[15m])) > 0
+        labels: { severity: warning, topic: lease-expiry }
+        annotations:
+          summary: "{{ $labels.kind }} job lease renewals failing ({{ $labels.reason }})"
+          description: "reason=lost: another worker took the lease, so this worker stopped the job (long store pauses or clock skew); reason=error: the metadata store refused the renewal. Leases that keep failing expire and the reaper re-queues the job."
       - alert: StateForensicsJobFailures
         expr: sum by (kind, code) (increase(sf_jobs_finished_total{state="FAILED"}[30m])) > 3
         labels: { severity: warning, topic: provider-failures }
         annotations:
           summary: "{{ $labels.kind }} jobs failing with {{ $labels.code }}"
           description: "More than 3 {{ $labels.kind }} jobs failed in 30 minutes; inspect them with stateforensics status <job-id>."
+
+  - name: stateforensics.quotas
+    rules:
+      - alert: StateForensicsQuotaRefusingSubmits
+        expr: sum by (quota) (increase(sf_quota_refused_total[15m])) > 0
+        labels: { severity: warning, topic: resource-limits }
+        annotations:
+          summary: "Job submissions refused by the {{ $labels.quota }} quota"
+          description: "{{ $value }} submissions got HTTP 429 RESOURCE_LIMIT in 15 minutes because a project's queue is full (SF_QUOTA_PROJECT_QUEUED). Raise the quota or add workers."
+      - alert: StateForensicsQuotaSaturated
+        expr: sum by (quota) (rate(sf_quota_deferred_total[5m])) > 0
+        for: 15m
+        labels: { severity: warning, topic: resource-limits }
+        annotations:
+          summary: "Queued jobs held back by a full {{ $labels.quota }} quota for 15 minutes"
+          description: "Workers keep finding the running quota full (SF_QUOTA_POOL_RUNNING or SF_QUOTA_PROJECT_RUNNING), so jobs wait in the queue; see sf_job_queue_oldest_age_seconds."
+      - alert: StateForensicsPoolQuotaNearLimit
+        expr: max by (pool) (sf_quota_pool_usage_ratio) >= 0.9
+        for: 15m
+        labels: { severity: info, topic: resource-limits }
+        annotations:
+          summary: "Pool {{ $labels.pool }} runs at {{ $value | humanizePercentage }} of its running quota"
+          description: "New jobs of this pool will wait in the queue once the quota is full; raise SF_QUOTA_POOL_RUNNING or add workers."
+      - alert: StateForensicsProjectQuotaNearLimit
+        expr: max by (project, quota) (sf_quota_project_usage_ratio) >= 0.9
+        for: 15m
+        labels: { severity: info, topic: resource-limits }
+        annotations:
+          summary: "Project {{ $labels.project }} uses {{ $value | humanizePercentage }} of its {{ $labels.quota }} quota"
+          description: "At the queued quota new submissions are refused with HTTP 429; at the running quota jobs wait in the queue."
 
   - name: stateforensics.sources
     rules:

@@ -211,7 +211,7 @@ func (j *Jobs) execute(parent context.Context, id, worker string) bool {
 	j.mu.Unlock()
 	defer func() { j.mu.Lock(); delete(j.cancels, id); j.mu.Unlock() }()
 	done := make(chan struct{})
-	go j.heartbeat(ctx, id, owner, slots, cancel, done)
+	go j.heartbeat(ctx, id, job.Kind, owner, slots, cancel, done)
 	var result any
 	var runErr error
 	func() {
@@ -261,7 +261,7 @@ func (j *Jobs) execute(parent context.Context, id, worker string) bool {
 	return true
 }
 
-func (j *Jobs) heartbeat(ctx context.Context, id, owner string, slots []string, cancel context.CancelFunc, done chan struct{}) {
+func (j *Jobs) heartbeat(ctx context.Context, id, kind, owner string, slots []string, cancel context.CancelFunc, done chan struct{}) {
 	t := time.NewTicker(j.LeaseTTL / 3)
 	defer t.Stop()
 	for {
@@ -286,7 +286,11 @@ func (j *Jobs) heartbeat(ctx context.Context, id, owner string, slots []string, 
 					return nil
 				})
 			}
-			if err == nil && !ok {
+			switch {
+			case err != nil && ctx.Err() == nil:
+				j.s.Metrics.Inc(telemetry.MJobLeaseRenewFailures, kind, "error")
+			case err == nil && !ok:
+				j.s.Metrics.Inc(telemetry.MJobLeaseRenewFailures, kind, "lost")
 				cancel() // lost the lease: another worker owns the job now
 			}
 		}

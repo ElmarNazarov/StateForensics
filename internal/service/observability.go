@@ -238,11 +238,13 @@ func (s *Service) stateMetrics(ctx context.Context) []prometheus.Metric {
 	now := s.Now()
 	// Queue depth and lag.
 	oldest := 0.0
+	byJobState := map[string][]domain.Job{}
 	for _, st := range []string{domain.JobQueued, domain.JobRunning} {
 		var jobs []domain.Job
 		if err := listAll(ctx, s.Store, storage.KJob, storage.GlobalProject, map[string]any{"state": st}, &jobs); err != nil {
 			ok = false
 		}
+		byJobState[st] = jobs
 		g(telemetry.MQueueDepth, float64(len(jobs)), st)
 		if st == domain.JobQueued {
 			for _, j := range jobs {
@@ -253,6 +255,17 @@ func (s *Service) stateMetrics(ctx context.Context) []prometheus.Metric {
 		}
 	}
 	g(telemetry.MQueueOldest, oldest)
+	// Quota usage (only quotas configured on this process).
+	poolUse, prjRun, prjQueued := s.Jobs.quotaUsage(byJobState[domain.JobQueued], byJobState[domain.JobRunning])
+	for pool, v := range poolUse {
+		g(telemetry.MQuotaPoolUsage, v, pool)
+	}
+	for p, v := range prjRun {
+		g(telemetry.MQuotaProjectUsage, v, p, "running")
+	}
+	for p, v := range prjQueued {
+		g(telemetry.MQuotaProjectUsage, v, p, "queued")
+	}
 	// Sources: state counts, freshness lag and open gaps.
 	var srcs []domain.Source
 	if err := listAll(ctx, s.Store, storage.KSource, "*", nil, &srcs); err != nil {
