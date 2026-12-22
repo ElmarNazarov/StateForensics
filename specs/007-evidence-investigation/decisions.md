@@ -61,3 +61,13 @@ earlier stored investigations stay valid. A conformance test validates real engi
 Cycle detection covers all unambiguous ordering edges (causal and partition sequence) and
 self-loops. A causation that runs against the partition order is therefore flagged too. Before,
 it gave a timeline cycle no flag reported.
+
+## D-9 A hand-authored holdout of unseen failure types
+
+The generated holdout shares templates with the public split, so it cannot show how cause
+support and abstention behave on failure types nobody tuned for. `benchmarks/unseen/cases` holds
+static, hand-authored cases in families the generator does not produce, with `NON_DEFINITIVE`
+labels, cause abstentions and a `knowable` flag. The corpus is locked
+(`benchmarks/unseen-holdout.lock`) before any engine run and is never edited to fit results; a
+corrected corpus gets a new version and lock. Method and results:
+`docs/bench/unseen-holdout.md`.
