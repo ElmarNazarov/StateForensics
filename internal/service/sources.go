@@ -929,12 +929,16 @@ func (s *Service) ingestPage(ctx context.Context, project string, src domain.Sou
 				Field     *string         `json:"field"`
 				Detail    json.RawMessage `json:"detail"`
 				RawDigest string          `json:"raw_digest"`
+				Identity  json.RawMessage `json:"identity"`
 			}
 			_ = json.Unmarshal(q[0], &idx)
 			_ = json.Unmarshal(q[1], &qq)
 			rec := domain.QuarantineRecord{ID: domain.NewID("qr"), SourceID: src.ID, BatchID: batch.ID, Index: idx, Reason: qq.Reason, Detail: qq.Detail, RawDigest: qq.RawDigest, CreatedAt: now, ExpiresAt: now.Add(rawTTL)}
 			if qq.Field != nil {
 				rec.Field = *qq.Field
+			}
+			if len(qq.Identity) > 0 && string(qq.Identity) != "null" {
+				rec.Identity = qq.Identity
 			}
 			if idx >= 0 && idx < len(recs) {
 				s.describeQuarantined(ctx, project, pr, &rec, recs[idx], rawTTL)

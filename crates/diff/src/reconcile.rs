@@ -158,6 +158,11 @@ pub struct UnknownAtCutoff {
     #[serde(default)]
     pub parent: Option<String>,
     pub sources: BTreeSet<String>,
+    /// Sources (a subset of `sources`) where a record of the entity observed at or before the
+    /// cutoff was quarantined: the entity's state there is unknown even when other records of
+    /// it were accepted, so no comparison over that source is decisive.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub quarantined: BTreeSet<String>,
 }
 
 fn yes() -> bool {
@@ -273,7 +278,7 @@ fn infra_only(sources: &[String], input: &ReconcileInput) -> bool {
 
 /// [`evaluate`], with a SOURCE_GAP that rests only on failed reads (infrastructure errors)
 /// reported as INFRA_ERROR: an infrastructure failure is not a data gap (§7).
-fn evaluate_with_infra(p: &Prepared, view: &EntityView, children: &[ChildView], input: &ReconcileInput, cutoff: DateTime<Utc>, later: &BTreeSet<(String, String)>) -> Option<Outcome> {
+fn evaluate_with_infra(p: &Prepared, view: &EntityView, children: &[ChildView], input: &ReconcileInput, cutoff: DateTime<Utc>, later: &Later) -> Option<Outcome> {
     let mut o = evaluate(p, view, children, input, cutoff, later)?;
     if o.category == Category::SourceGap
         && let Coverage::Gap { sources } = coverage(p, input, cutoff)
@@ -402,9 +407,24 @@ fn side_values(inv: &Invariant, ctx: &Ctx) -> (Option<Value>, Option<Value>) {
     (None, None)
 }
 
+/// (entity type, source) pairs of one entity and its children whose state at the cutoff is
+/// unknown (see [`ReconcileInput::unknown_at_cutoff`]): all of them, and those where a record
+/// was quarantined.
+#[derive(Default)]
+struct Later {
+    all: BTreeSet<(String, String)>,
+    quarantined: BTreeSet<(String, String)>,
+}
+
+impl Later {
+    fn contains(&self, pair: &(String, String)) -> bool {
+        self.all.contains(pair)
+    }
+}
+
 /// `later`: (entity type, source) pairs of this entity and its children whose state at the
 /// cutoff is unknown (see [`ReconcileInput::unknown_at_cutoff`]).
-fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &ReconcileInput, cutoff: DateTime<Utc>, later: &BTreeSet<(String, String)>) -> Option<Outcome> {
+fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &ReconcileInput, cutoff: DateTime<Utc>, later: &Later) -> Option<Outcome> {
     let inv = p.inv;
     let base = |category, reason: &str| Outcome { category, reason: reason.into(), expected: None, actual: None, unknowns: vec![], authority: None, comparable: None, not_applicable: false };
     if view.identity != "resolved" {
@@ -412,6 +432,13 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
     }
     if inv.status != "approved" {
         return Some(base(Category::UnknownRule, &format!("invariant status '{}' is not approved", inv.status)));
+    }
+    // Completeness before comparison (§8.3): a record of this entity (or of a child the rule
+    // aggregates) was quarantined in a source the rule reads, so the entity's state there is
+    // unknown. An older accepted value is not decisive, whether it agrees or not.
+    let reads = |(et, s): &(String, String)| (et == &view.entity_type && p.sources.contains(s)) || p.children.contains(&(et.clone(), s.clone()));
+    if let Some((et, s)) = later.quarantined.iter().find(|pair| reads(pair)) {
+        return Some(base(Category::SourceGap, &format!("a {et} record of this entity in {s} observed by the cutoff was quarantined; its state in {s} at the cutoff is unknown")));
     }
     let tol = match inv.tolerance.abs.as_deref().map(Decimal::from_str) {
         None => None,
@@ -459,7 +486,7 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
         if let Coverage::Gap { sources } = &cov {
             return Some((Category::SourceGap, format!("result relies on absent records but sources incomplete: {}", sources.join(","))));
         }
-        if let Some((et, s)) = absences.iter().find(|a| later.contains(*a)) {
+        if let Some((et, s)) = absences.iter().find(|a| later.contains(a)) {
             return Some((Category::SourceGap, format!("result relies on absent {et} records in {s}, but they are observed only after the cutoff (state at the cutoff unknown)")));
         }
         if let Some((et, s)) = absences.iter().find(|(et, s)| unresolved(et, s)) {
@@ -619,16 +646,21 @@ pub fn reconcile_with(input: &ReconcileInput, opts: &ReconcileOptions) -> Result
         }
     }
     // (entity type, source) pairs unknown at the cutoff, per entity: its own, and its children's.
-    let mut later: BTreeMap<&str, BTreeSet<(String, String)>> = BTreeMap::new();
+    let mut later: BTreeMap<&str, Later> = BTreeMap::new();
     for (lid, u) in &input.unknown_at_cutoff {
-        for s in &u.sources {
-            later.entry(lid.as_str()).or_default().insert((u.entity_type.clone(), s.clone()));
-            if let Some(p) = &u.parent {
-                later.entry(p.as_str()).or_default().insert((u.entity_type.clone(), s.clone()));
+        for s in u.sources.iter().chain(&u.quarantined) {
+            let pair = (u.entity_type.clone(), s.clone());
+            let q = u.quarantined.contains(s);
+            for id in std::iter::once(lid.as_str()).chain(u.parent.as_deref()) {
+                let l = later.entry(id).or_default();
+                l.all.insert(pair.clone());
+                if q {
+                    l.quarantined.insert(pair.clone());
+                }
             }
         }
     }
-    let no_later = BTreeSet::new();
+    let no_later = Later::default();
     // The latest revision per chain key (a caller may pass several revisions of one chain).
     let mut prev: BTreeMap<String, &Finding> = BTreeMap::new();
     for f in &input.previous {
