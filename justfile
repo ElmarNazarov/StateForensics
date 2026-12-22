@@ -268,18 +268,16 @@ helm-kind cluster="sf-ci":
     docker build -f deploy/docker/Dockerfile -t stateforensics:ci .
     KIND_CLUSTER={{cluster}} SF_IMAGE=stateforensics:ci bash scripts/dev/helm-kind.sh
 
-<<<<<<< HEAD
 # Cross-cutting suites (tests/contract, tests/e2e, tests/security, tests/recovery): every
 # contract suite against every implementation, the CLI end to end, cross-project and at-rest
 # security, worker loss, graceful drain. Their PostgreSQL parts run in go-test-pg.
 test-suites: engine
     {{go_run}} go vet ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
     {{go_run}} go test -count=1 ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
-=======
+
 # Unit tests of the spec gates: feature readiness (SD-03) and the test-first rule (SD-05).
 spec-test:
     {{py_run}} sh -c "apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git >/dev/null && pip install -q pyyaml pytest && python -m pytest -q -p no:cacheprovider scripts/spec"
->>>>>>> test/cross-cutting-suites
 
 # Hand-authored unseen-failure holdout (benchmarks/unseen/cases, pinned by
 # benchmarks/unseen-holdout.lock): failure families the generator does not produce.
