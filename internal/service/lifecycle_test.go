@@ -229,6 +229,13 @@ func TestScheduledBackupRotatesAndRestores(t *testing.T) {
 // pgStore opens a migrated PostgreSQL store on a fresh database next to SF_TEST_PG_DSN.
 func pgStore(t *testing.T) storage.Store {
 	t.Helper()
+	st, _ := pgStoreDSN(t)
+	return st
+}
+
+// pgStoreDSN is pgStore that also returns the database URL (direct SQL in tests).
+func pgStoreDSN(t *testing.T) (storage.Store, string) {
+	t.Helper()
 	dsn := os.Getenv("SF_TEST_PG_DSN")
 	if dsn == "" {
 		t.Skip("SF_TEST_PG_DSN not set (run `just go-test-pg`)")
@@ -262,7 +269,31 @@ func pgStore(t *testing.T) storage.Store {
 		_, _ = adm.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
 		_ = adm.Close(context.Background())
 	})
-	return st
+	return st, u.String()
+}
+
+// TestPGAuditRewriteDetectedBySignedAnchor: on PostgreSQL, audit rows edited with SQL and
+// re-hashed end to end (database write access, no key) are reported as tampered because the
+// chain no longer matches the signed anchor (§11, SF-NFR-15).
+func TestPGAuditRewriteDetectedBySignedAnchor(t *testing.T) {
+	st, dsn := pgStoreDSN(t)
+	seed, _ := testKeyPair(t)
+	svc := svcWithKey(t, st, t.TempDir(), seed)
+	checkAnchoredRewriteDetected(t, svc, func(forged []domain.AuditEvent) *service.Service {
+		ctx := context.Background()
+		conn, err := pgx.Connect(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		for _, e := range forged {
+			b, _ := json.Marshal(e)
+			if _, err := conn.Exec(ctx, `UPDATE audit_events SET doc = $1, hash = $2 WHERE seq = $3`, b, e.Hash, e.Seq); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return svc
+	})
 }
 
 // TestPGRetentionPurgeAndAuditChain runs ledger retention and audit retention on
