@@ -6,6 +6,7 @@
 
 - Feature folder:
 - Tasks closed:
+- RFC: <!-- docs/rfcs/NNNN-*.md, required when this changes a requirement, adds or breaks an external surface (API, CLI, MCP, SDK, schema, bundle or plugin contract) or changes the security model; see docs/rfcs/README.md. Otherwise "not needed". -->
 
 ## Tests
 
