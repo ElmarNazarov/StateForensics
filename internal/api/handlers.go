@@ -793,6 +793,19 @@ func (s *Server) backup(w http.ResponseWriter, r *http.Request) {
 		s.Log.Error("backup failed", "err", err)
 	}
 }
+
+// auditVerify reports the integrity of the audit trail: hash chain, retention checkpoint and
+// signed head anchors (status verified, unanchored, tampered or key_unavailable).
+func (s *Server) auditVerify(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Svc.VerifyAuditNow(r.Context())
+	s.respond(w, r, 200, v, err)
+}
+
+// auditAnchor signs the current audit chain head with the deployment key now.
+func (s *Server) auditAnchor(w http.ResponseWriter, r *http.Request) {
+	a, err := s.Svc.AnchorAuditNow(r.Context())
+	s.respond(w, r, 200, a, err)
+}
 func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	err := s.Svc.Restore(r.Context(), http.MaxBytesReader(w, r.Body, 4<<30))
 	s.respond(w, r, 200, map[string]bool{"restored": err == nil}, err)

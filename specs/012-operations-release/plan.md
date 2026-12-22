@@ -30,7 +30,19 @@
 - Audit retention (`internal/service/auditretention.go`): expired head of the audit chain
   pruned behind an Ed25519-signed checkpoint; expired events behind a kept event redacted to
   their detail digest; restore verifies the checkpoint signature. Tests:
-  `internal/service/lifecycle_test.go` (file store and PostgreSQL).
+  `internal/service/lifecycle_test.go` (file store and PostgreSQL). Default 90 days without
+  configuration, applied by the worker at start and hourly:
+  `internal/service/auditanchor_test.go::TestAuditRetentionDefaultsToNinetyDays`,
+  `internal/daemon/auditanchor_test.go::TestWorkerAppliesAuditRetentionAndAnchorsHead`.
+- Keyed audit chain (`internal/service/auditanchor.go`, `internal/storage/auditanchor.go`,
+  ADR-0005): the chain head is signed with the deployment Ed25519 key into anchors stored
+  apart from the chain (interval, shutdown, backup, restore, on demand); verification
+  (`GET /v1/ops/audit/verify`, `stateforensics audit verify`) reports verified, unanchored,
+  tampered or key_unavailable; restore checks a backup's anchors; previous keys stay trusted
+  through `SF_AUDIT_TRUSTED_KEYS`. Tests: `internal/storage/auditanchor_test.go` (store
+  contract on the file store and PostgreSQL), `internal/service/auditanchor_test.go`
+  (rewrite with recomputed hashes detected, key rotation, missing key, backup and restore),
+  `internal/service/lifecycle_test.go::TestPGAuditRewriteDetectedBySignedAnchor`.
 - Scheduled backups (`internal/service/backupschedule.go`, worker loop in
   `internal/daemon`): metadata snapshot plus content-addressed CAS copy, rotation with
   object garbage collection, restore of objects and metadata.
@@ -45,6 +57,7 @@
 
 - Toolchains and container builds: `docs/adr/0001-toolchain-and-build-environment.md`.
 - Stack deviations, including the telemetry stack: `docs/adr/0002-scope-and-deviations.md`.
+- Keyed audit chain: `docs/adr/0005-keyed-audit-chain.md`.
 
 ## Measurements (sfperf)
 

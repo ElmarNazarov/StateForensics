@@ -63,49 +63,33 @@ func checkpointKeyID(pub string) (string, error) {
 	return "ed25519:" + hex.EncodeToString(h[:8]), nil
 }
 
-// VerifyAuditCheckpoint checks that cp was signed by this deployment's key. The zero
-// checkpoint (nothing pruned) needs no signature.
+// VerifyAuditCheckpoint checks that cp was signed by this deployment's key or by a previous
+// key listed as trusted (SF_AUDIT_TRUSTED_KEYS). The zero checkpoint (nothing pruned) needs
+// no signature.
 func (s *Service) VerifyAuditCheckpoint(ctx context.Context, cp storage.AuditCheckpoint) error {
 	if cp.Seq == 0 {
 		return nil
 	}
-	_, pk, err := s.keys(ctx)
+	keys, _, err := s.trustedAuditKeys(ctx)
 	if err != nil {
 		return err
 	}
-	id, err := checkpointKeyID(pk)
-	if err != nil {
-		return err
-	}
-	if cp.KeyID != id {
-		return fmt.Errorf("checkpoint signed by key %q, this deployment's key is %q", cp.KeyID, id)
+	return verifyCheckpoint(keys, cp)
+}
+
+func verifyCheckpoint(keys map[string]ed25519.PublicKey, cp storage.AuditCheckpoint) error {
+	pub, ok := keys[cp.KeyID]
+	if !ok {
+		return fmt.Errorf("checkpoint signed by key %q, which this deployment does not trust (list previous public keys in SF_AUDIT_TRUSTED_KEYS)", cp.KeyID)
 	}
 	sig, err := base64.StdEncoding.DecodeString(cp.Signature)
 	if err != nil {
 		return errors.New("checkpoint signature is not base64")
 	}
-	pub, _ := base64.StdEncoding.DecodeString(pk)
-	if !ed25519.Verify(ed25519.PublicKey(pub), cp.SigningPayload(), sig) {
+	if !ed25519.Verify(pub, cp.SigningPayload(), sig) {
 		return errors.New("checkpoint signature does not verify")
 	}
 	return nil
-}
-
-// VerifyAuditTrail verifies the whole stored audit trail: the checkpoint's signature and the
-// hash chain from the checkpoint (or the genesis event) to the head.
-func (s *Service) VerifyAuditTrail(ctx context.Context) error {
-	cp, err := s.Store.AuditCheckpoint(ctx)
-	if err != nil {
-		return err
-	}
-	if err := s.VerifyAuditCheckpoint(ctx, cp); err != nil {
-		return err
-	}
-	all, err := s.allAudit(ctx)
-	if err != nil {
-		return err
-	}
-	return storage.VerifyAuditChainFrom(cp, all)
 }
 
 func (s *Service) allAudit(ctx context.Context) ([]domain.AuditEvent, error) {
