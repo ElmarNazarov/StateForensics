@@ -236,7 +236,9 @@ class RepoTest(unittest.TestCase):
         head = self.commit("fix(calc): test only")
         _, files, _ = tf.load_pr(self.repo, self.base, head)
         r = tf.red_green(self.repo, self.base, head, files, "go", runner=fake_go)
-        self.assertIn("does not pass on the head commit", r.errors[0])
+        # Head is proven green by the ci jobs; here a head failure is only inconclusive.
+        self.assertFalse(any("head" in e for e in r.errors))
+        self.assertTrue(any("inconclusive" in n and "the ci jobs verify head" in n for n in r.notes))
 
     def test_main_end_to_end(self) -> None:
         self.write("calc/calc.go", "package calc\n\nfunc Add(a, b int) int { return a + b }\n")
