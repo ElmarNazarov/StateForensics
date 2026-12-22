@@ -87,3 +87,8 @@ Still deviating, pending an owner decision (accept the deviation or build it):
   recovery 31 s against a 300 s target), and checkpoints commit after the ledger.
 - **DuckDB and Apache Arrow**: the Rust engine remains the only analytic path, over JSON
   lines with decimals as exact strings.
+
+## Update: lease queue proposed for owner decision
+
+The lease-based queue that replaces Temporal is proposed as the specified design in
+[RFC 0001](../rfcs/0001-lease-queue-instead-of-temporal.md), which awaits the owner's decision.

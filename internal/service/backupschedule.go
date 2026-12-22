@@ -84,6 +84,7 @@ func (s *Service) ScheduledBackup(ctx context.Context) (ScheduledBackupInfo, err
 	if err := writeFileAtomic(base+".cas", manifest.Bytes()); err != nil {
 		return info, err
 	}
+	s.anchorBestEffort(ctx, "backup")
 	var meta bytes.Buffer
 	if err := s.Store.Backup(ctx, &meta); err != nil {
 		_ = os.Remove(base + ".cas")
