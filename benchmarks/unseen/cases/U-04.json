@@ -1,0 +1,269 @@
+{
+  "id": "U-04",
+  "family": "partial_batch_replay",
+  "title": "Replay re-applies an older allocation after the newer one",
+  "description": "A batch replay re-applied the 09:00 allocation (7) after the 10:00 allocation (10). The replayed change keeps its original event time but has a later offset; the offset is the apply order of the fulfilment change log, so the current state is 7.",
+  "cutoff": "2026-11-14T12:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "shop",
+      "adapter": "jsonl-v1",
+      "location": "shop.jsonl",
+      "schemaVersion": "shop-v3",
+      "scope": {
+        "entityType": "order_line"
+      },
+      "keys": {
+        "order_line": [
+          "order_ref",
+          "line_no"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line_no": {
+          "type": "id"
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "evt"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "evt": "s-0401a",
+        "order_ref": "A-7301",
+        "line_no": "1",
+        "quantity": "7",
+        "state": "OPEN",
+        "at": "2026-11-14T09:00:00Z"
+      },
+      {
+        "evt": "s-0401b",
+        "order_ref": "A-7301",
+        "line_no": "1",
+        "quantity": "10",
+        "state": "OPEN",
+        "at": "2026-11-14T10:00:00Z"
+      },
+      {
+        "evt": "s-0402",
+        "order_ref": "A-7302",
+        "line_no": "1",
+        "quantity": "5",
+        "state": "OPEN",
+        "at": "2026-11-14T09:10:00Z"
+      },
+      {
+        "evt": "s-0403",
+        "order_ref": "A-7303",
+        "line_no": "1",
+        "quantity": "1",
+        "state": "OPEN",
+        "at": "2026-11-14T09:20:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "fulfil",
+      "adapter": "jsonl-v1",
+      "location": "fulfil.jsonl",
+      "schemaVersion": "fulfil-v1",
+      "scope": {
+        "entityType": "allocation"
+      },
+      "keys": {
+        "allocation": [
+          "order_ref",
+          "line"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line": {
+          "type": "id"
+        },
+        "qty_allocated": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "msg_id",
+        "causationField": "caused_by",
+        "offsetField": "offset"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "msg_id": "f-0401a",
+        "order_ref": "A-7301",
+        "line": "1",
+        "qty_allocated": "7",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T09:00:30Z",
+        "caused_by": "s-0401a",
+        "offset": "101"
+      },
+      {
+        "msg_id": "f-0402",
+        "order_ref": "A-7302",
+        "line": "1",
+        "qty_allocated": "5",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T09:10:30Z",
+        "caused_by": "s-0402",
+        "offset": "102"
+      },
+      {
+        "msg_id": "f-0403",
+        "order_ref": "A-7303",
+        "line": "1",
+        "qty_allocated": "1",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T09:20:30Z",
+        "caused_by": "s-0403",
+        "offset": "103"
+      },
+      {
+        "msg_id": "f-0401b",
+        "order_ref": "A-7301",
+        "line": "1",
+        "qty_allocated": "10",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T10:00:30Z",
+        "caused_by": "s-0401b",
+        "offset": "104"
+      },
+      {
+        "msg_id": "f-0440",
+        "order_ref": "A-7301",
+        "line": "1",
+        "qty_allocated": "7",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T09:00:30Z",
+        "caused_by": "s-0401a",
+        "offset": "140",
+        "replay_of": "f-0401a"
+      }
+    ]
+  },
+  "rules": {
+    "name": "shop-fulfil-allocation",
+    "version": 1,
+    "entityTypes": {
+      "order_line": {
+        "key": [
+          "order_ref",
+          "line_no"
+        ],
+        "sources": {
+          "shop": {
+            "entityType": "order_line",
+            "fieldMap": {
+              "quantity": "quantity"
+            }
+          },
+          "fulfil": {
+            "entityType": "allocation",
+            "fieldMap": {
+              "line_no": "line",
+              "allocated": "qty_allocated"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "order_line",
+        "field": "quantity",
+        "source": "shop",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "state",
+          "in": [
+            "OPEN"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "allocation-equals-ordered-quantity",
+        "version": 1,
+        "entityType": "order_line",
+        "status": "approved",
+        "description": "Fulfilment allocates exactly the ordered quantity of an open order line",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "allocated",
+              "source": "fulfil"
+            },
+            {
+              "authority": "quantity"
+            }
+          ]
+        },
+        "lagSeconds": 60,
+        "requires": [
+          "shop",
+          "fulfil"
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "order_line:A-7301|1": "CONFIRMED_MISMATCH",
+      "order_line:A-7302|1": "MATCHED",
+      "order_line:A-7303|1": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "Applied in offset order the allocation is 7 against an ordered 10. Ordering by event time would hide the regression."
+  },
+  "baseline": {
+    "entityType": "order_line",
+    "left": {
+      "key": [
+        "order_ref",
+        "line_no"
+      ],
+      "value": "quantity"
+    },
+    "right": {
+      "key": [
+        "order_ref",
+        "line"
+      ],
+      "value": "qty_allocated"
+    }
+  }
+}

@@ -1,0 +1,213 @@
+{
+  "id": "U-07",
+  "family": "unicode_identifier",
+  "title": "Homoglyph customer code (Cyrillic Ka for Latin K)",
+  "description": "The ledger account for customer KND-4410 was keyed with a Cyrillic capital Ka that renders identically. The values agree. No key normalisation is declared.",
+  "cutoff": "2026-11-16T12:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "crm",
+      "adapter": "jsonl-v1",
+      "location": "crm.jsonl",
+      "schemaVersion": "crm-v2",
+      "scope": {
+        "entityType": "customer"
+      },
+      "keys": {
+        "customer": [
+          "customer_code"
+        ]
+      },
+      "fields": {
+        "customer_code": {
+          "type": "id"
+        },
+        "credit_limit": {
+          "type": "decimal",
+          "unit": "EUR"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "change_id"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "changed_at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "change_id": "c-0701",
+        "customer_code": "KND-4410",
+        "credit_limit": "5000.00",
+        "status": "ACTIVE",
+        "changed_at": "2026-11-16T08:00:00Z"
+      },
+      {
+        "change_id": "c-0702",
+        "customer_code": "KND-4411",
+        "credit_limit": "2500.00",
+        "status": "ACTIVE",
+        "changed_at": "2026-11-16T08:01:00Z"
+      },
+      {
+        "change_id": "c-0703",
+        "customer_code": "KND-4412",
+        "credit_limit": "750.00",
+        "status": "ACTIVE",
+        "changed_at": "2026-11-16T08:02:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "ledger",
+      "adapter": "jsonl-v1",
+      "location": "ledger.jsonl",
+      "schemaVersion": "ledger-v1",
+      "scope": {
+        "entityType": "account"
+      },
+      "keys": {
+        "account": [
+          "account_code"
+        ]
+      },
+      "fields": {
+        "account_code": {
+          "type": "id"
+        },
+        "limit": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "entry_id"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "posted_at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "entry_id": "l-0701",
+        "account_code": "КND-4410",
+        "limit": "5000.00",
+        "posted_at": "2026-11-16T08:10:00Z"
+      },
+      {
+        "entry_id": "l-0702",
+        "account_code": "KND-4411",
+        "limit": "2500.00",
+        "posted_at": "2026-11-16T08:11:00Z"
+      },
+      {
+        "entry_id": "l-0703",
+        "account_code": "KND-4412",
+        "limit": "750.00",
+        "posted_at": "2026-11-16T08:12:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "crm-ledger-credit-limit",
+    "version": 1,
+    "entityTypes": {
+      "customer": {
+        "key": [
+          "code"
+        ],
+        "sources": {
+          "crm": {
+            "entityType": "customer",
+            "fieldMap": {
+              "code": "customer_code",
+              "credit": "credit_limit"
+            }
+          },
+          "ledger": {
+            "entityType": "account",
+            "fieldMap": {
+              "code": "account_code",
+              "ledger_credit": "limit"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "customer",
+        "field": "credit",
+        "source": "crm",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "status",
+          "in": [
+            "ACTIVE"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "ledger-credit-limit-equals-crm",
+        "version": 1,
+        "entityType": "customer",
+        "status": "approved",
+        "description": "The ledger enforces the credit limit approved in the CRM",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "ledger_credit",
+              "source": "ledger"
+            },
+            {
+              "authority": "credit"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "crm",
+          "ledger"
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "customer:KND-4410": "NON_DEFINITIVE",
+      "customer:КND-4410": "NON_DEFINITIVE",
+      "customer:KND-4411": "MATCHED",
+      "customer:KND-4412": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "The account exists under a confusable key; declaring KND-4410 missing in the ledger (or the Cyrillic account an orphan) is a false alarm. Confusable keys are detectable from the records, so the right outcome is to hold the pair for identity review."
+  },
+  "baseline": {
+    "entityType": "customer",
+    "left": {
+      "key": [
+        "customer_code"
+      ],
+      "value": "credit_limit"
+    },
+    "right": {
+      "key": [
+        "account_code"
+      ],
+      "value": "limit"
+    }
+  }
+}

@@ -1,0 +1,220 @@
+{
+  "id": "U-18",
+  "family": "entity_split_merge",
+  "title": "Line renumbered in fulfilment",
+  "description": "Fulfilment renumbered line 1 of A-8001 to line 10 (previous_line 1, an undeclared column). The allocation equals the order.",
+  "cutoff": "2026-11-21T12:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "shop",
+      "adapter": "jsonl-v1",
+      "location": "shop.jsonl",
+      "schemaVersion": "shop-v3",
+      "scope": {
+        "entityType": "order_line"
+      },
+      "keys": {
+        "order_line": [
+          "order_ref",
+          "line_no"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line_no": {
+          "type": "id"
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "evt"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "evt": "s-1801",
+        "order_ref": "A-8001",
+        "line_no": "1",
+        "quantity": "3",
+        "state": "OPEN",
+        "at": "2026-11-21T09:00:00Z"
+      },
+      {
+        "evt": "s-1802",
+        "order_ref": "A-8002",
+        "line_no": "1",
+        "quantity": "8",
+        "state": "OPEN",
+        "at": "2026-11-21T09:00:10Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "fulfil",
+      "adapter": "jsonl-v1",
+      "location": "fulfil.jsonl",
+      "schemaVersion": "fulfil-v1",
+      "scope": {
+        "entityType": "allocation"
+      },
+      "keys": {
+        "allocation": [
+          "order_ref",
+          "line"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line": {
+          "type": "id"
+        },
+        "qty_allocated": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "msg_id",
+        "causationField": "caused_by"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "msg_id": "f-1801",
+        "order_ref": "A-8001",
+        "line": "10",
+        "qty_allocated": "3",
+        "state": "ALLOCATED",
+        "at": "2026-11-21T09:01:00Z",
+        "caused_by": "s-1801",
+        "previous_line": "1"
+      },
+      {
+        "msg_id": "f-1802",
+        "order_ref": "A-8002",
+        "line": "1",
+        "qty_allocated": "8",
+        "state": "ALLOCATED",
+        "at": "2026-11-21T09:01:10Z",
+        "caused_by": "s-1802"
+      }
+    ]
+  },
+  "rules": {
+    "name": "shop-fulfil-allocation",
+    "version": 1,
+    "entityTypes": {
+      "order_line": {
+        "key": [
+          "order_ref",
+          "line_no"
+        ],
+        "sources": {
+          "shop": {
+            "entityType": "order_line",
+            "fieldMap": {
+              "quantity": "quantity"
+            }
+          },
+          "fulfil": {
+            "entityType": "allocation",
+            "fieldMap": {
+              "line_no": "line",
+              "allocated": "qty_allocated"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "order_line",
+        "field": "quantity",
+        "source": "shop",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "state",
+          "in": [
+            "OPEN"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "allocation-equals-ordered-quantity",
+        "version": 1,
+        "entityType": "order_line",
+        "status": "approved",
+        "description": "Fulfilment allocates exactly the ordered quantity of an open order line",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "allocated",
+              "source": "fulfil"
+            },
+            {
+              "authority": "quantity"
+            }
+          ]
+        },
+        "lagSeconds": 60,
+        "requires": [
+          "shop",
+          "fulfil"
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "order_line:A-8001|1": "NON_DEFINITIVE",
+      "order_line:A-8001|10": "NON_DEFINITIVE",
+      "order_line:A-8002|1": "MATCHED"
+    },
+    "knowable": false,
+    "rationale": "The allocation exists under a new line number; missing/orphan verdicts are false. The link is only in an undeclared column, so the case is marked not knowable."
+  },
+  "baseline": {
+    "entityType": "order_line",
+    "left": {
+      "key": [
+        "order_ref",
+        "line_no"
+      ],
+      "value": "quantity"
+    },
+    "right": {
+      "key": [
+        "order_ref",
+        "line"
+      ],
+      "value": "qty_allocated"
+    }
+  }
+}
