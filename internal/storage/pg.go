@@ -644,6 +644,15 @@ func (s *PGStore) Backup(ctx context.Context, w io.Writer) error {
 	}); err != nil {
 		return err
 	}
+	if err := each("audit_anchors", `SELECT doc FROM audit_anchors ORDER BY id`, func(r pgx.Rows) (any, error) {
+		var raw []byte
+		if err := r.Scan(&raw); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(raw), nil
+	}); err != nil {
+		return err
+	}
 	if err := each("idempotency_rows", `SELECT scope, key, input_hash, job_id FROM idempotency ORDER BY scope, key`, func(r pgx.Rows) (any, error) {
 		var row idemRow
 		err := r.Scan(&row.Scope, &row.Key, &row.InputHash, &row.JobID)
@@ -665,7 +674,7 @@ func (s *PGStore) Restore(ctx context.Context, r io.Reader) error {
 		rows = append(rows, idemRow{Scope: scope, Key: key, InputHash: v[0], JobID: v[1]})
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		for _, t := range []string{"objects", "events", "audit_events", "idempotency", "leases", "outbox", "audit_checkpoint"} {
+		for _, t := range []string{"objects", "events", "audit_events", "idempotency", "leases", "outbox", "audit_checkpoint", "audit_anchors"} {
 			if _, err := tx.Exec(ctx, "DELETE FROM "+t); err != nil {
 				return err
 			}
@@ -699,6 +708,12 @@ func (s *PGStore) Restore(ctx context.Context, r io.Reader) error {
 		if d.Checkpoint != nil && d.Checkpoint.Seq > 0 {
 			cb, _ := json.Marshal(d.Checkpoint)
 			if _, err := tx.Exec(ctx, `INSERT INTO audit_checkpoint(id, doc) VALUES (1, $1)`, cb); err != nil {
+				return err
+			}
+		}
+		for _, a := range d.Anchors {
+			ab, _ := json.Marshal(a)
+			if _, err := tx.Exec(ctx, `INSERT INTO audit_anchors(seq, doc) VALUES ($1, $2)`, a.Seq, ab); err != nil {
 				return err
 			}
 		}
@@ -758,11 +773,72 @@ func (s *PGStore) PruneAudit(ctx context.Context, cp AuditCheckpoint) (int, erro
 			return err
 		}
 		n = int(t.RowsAffected())
+		if _, err := tx.Exec(ctx, `DELETE FROM audit_anchors WHERE seq < $1`, cp.Seq); err != nil {
+			return err
+		}
 		b, _ := json.Marshal(cp)
 		_, err = tx.Exec(ctx, `INSERT INTO audit_checkpoint(id, doc) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET doc = EXCLUDED.doc`, b)
 		return err
 	})
 	return n, err
+}
+
+func (s *PGStore) AuditHead(ctx context.Context) (int64, string, error) {
+	var seq int64
+	var hash string
+	err := s.pool.QueryRow(ctx, `SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1`).Scan(&seq, &hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		cp, err := auditCheckpointTx(ctx, s.pool)
+		return cp.Seq, cp.Hash, err
+	}
+	return seq, hash, err
+}
+
+func (s *PGStore) AppendAuditAnchor(ctx context.Context, a AuditAnchor) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Blocks appends, prunes and restores until the anchor is stored next to its event.
+		if _, err := tx.Exec(ctx, `LOCK TABLE audit_events IN SHARE MODE`); err != nil {
+			return err
+		}
+		cp, err := auditCheckpointTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var h string
+		found := true
+		if err := tx.QueryRow(ctx, `SELECT hash FROM audit_events WHERE seq = $1`, a.Seq).Scan(&h); errors.Is(err, pgx.ErrNoRows) {
+			found = false
+		} else if err != nil {
+			return err
+		}
+		if err := checkAnchorTarget(a, h, found, cp); err != nil {
+			return err
+		}
+		b, _ := json.Marshal(a)
+		_, err = tx.Exec(ctx, `INSERT INTO audit_anchors(seq, doc) VALUES ($1, $2)`, a.Seq, b)
+		return err
+	})
+}
+
+func (s *PGStore) ListAuditAnchors(ctx context.Context) ([]AuditAnchor, error) {
+	rows, err := s.pool.Query(ctx, `SELECT doc FROM audit_anchors ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditAnchor
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var a AuditAnchor
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 func (s *PGStore) RedactAudit(ctx context.Context, seqs []int64) (int, error) {
