@@ -276,3 +276,14 @@ jobs:
           if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
       - run: go vet ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
       - run: go test -race -count=1 ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
+
+  layout:
+    # Unit tests of the adapters/ and labs/ catalog drift check; the check itself runs in the
+    # spec job through scripts/spec/check.py. Same as just spec-layout-test.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - run: pip install pyyaml
+      - run: python scripts/spec/test_layout.py

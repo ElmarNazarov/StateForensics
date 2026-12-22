@@ -252,3 +252,7 @@ verify: lint go-vet test
 test-suites: engine
     {{go_run}} go vet ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
     {{go_run}} go test -count=1 ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
+
+# Unit tests of the adapters/ and labs/ catalog drift check (scripts/spec/layout.py, run by spec-check).
+spec-layout-test:
+    {{spec_run}} test_layout.py
