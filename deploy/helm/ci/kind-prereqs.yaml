@@ -1,0 +1,77 @@
+# Prerequisites for installing the chart on a throwaway single-node kind cluster in CI
+# (scripts/dev/helm-kind.sh). Everything here is synthetic and test-only: a throwaway
+# PostgreSQL without persistence, a hostPath ReadWriteMany volume (valid on one node only)
+# and the Secret the chart expects. Never use this file for a real installation.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: stateforensics
+type: Opaque
+stringData:
+  SF_DATABASE_URL: postgres://stateforensics:ci-only-not-secret@postgres:5432/stateforensics?sslmode=disable
+  SF_LAB_SECRET: ci-only-lab-secret-not-real
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  labels: { app: postgres }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: postgres }
+  template:
+    metadata:
+      labels: { app: postgres }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - { name: POSTGRES_USER, value: stateforensics }
+            - { name: POSTGRES_PASSWORD, value: ci-only-not-secret }
+            - { name: POSTGRES_DB, value: stateforensics }
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec: { command: [pg_isready, -U, stateforensics] }
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector: { app: postgres }
+  ports:
+    - { port: 5432, targetPort: 5432 }
+---
+# kind's default storage class is ReadWriteOnce only; the chart needs a shared /data. On a
+# single node a hostPath volume is shared by every pod. The directory is created and handed
+# to uid 10001 on the node before the install.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: sf-ci-data
+spec:
+  capacity: { storage: 2Gi }
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Delete
+  storageClassName: ""
+  hostPath:
+    path: /var/local/sf-ci-data
+    type: Directory
+  claimRef:
+    namespace: sf-ci
+    name: sf-ci-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sf-ci-data
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: sf-ci-data
+  resources:
+    requests: { storage: 2Gi }

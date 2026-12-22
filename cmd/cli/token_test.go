@@ -35,6 +35,7 @@ func TestCLITokenListAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st.Close() }) // an open store keeps its directory on Windows
 	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir})
 	srv := httptest.NewServer(api.New(svc).Handler())
 	defer srv.Close()

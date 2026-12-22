@@ -5,20 +5,22 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"os"
+	"os/exec"
+	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stateforensics/stateforensics/internal/service"
+	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
 func TestCommandAIForwardsOnlyAllowlistedEnvAndParsesTypedOutput(t *testing.T) {
 	t.Setenv("SF_AI_PROVIDER", "local")
 	t.Setenv("SF_DATABASE_URL", "postgres://secret")
 	ai := &CommandAI{Command: []string{"sh", "-c", `cat >/dev/null; if [ -n "$SF_DATABASE_URL" ]; then echo leak >&2; exit 9; fi; echo "{\"hypotheses\":[{\"id\":\"h1\",\"p\":\"$SF_AI_PROVIDER\"}]}"`}, Timeout: 5 * time.Second}
-	if _, err := os.Stat("/bin/sh"); err != nil {
-		t.Skip("no sh")
-	}
+	needSh(t)
 	out, err := ai.Propose(context.Background(), service.AIRequest{Finding: []byte(`{}`), Graph: []byte(`{}`), Redacted: true, Provider: "local"})
 	if err != nil {
 		t.Fatal(err)
@@ -35,9 +37,7 @@ func TestCommandAIForwardsOnlyAllowlistedEnvAndParsesTypedOutput(t *testing.T) {
 // The project's provider is used, never the process-wide one, and a
 // local project never receives external provider credentials.
 func TestCommandAIUsesTheProjectProviderOnly(t *testing.T) {
-	if _, err := os.Stat("/bin/sh"); err != nil {
-		t.Skip("no sh")
-	}
+	needSh(t)
 	t.Setenv("SF_AI_PROVIDER", "openai")
 	t.Setenv("OPENAI_API_KEY", "synthetic-test-key")
 	t.Setenv("ANTHROPIC_API_KEY", "synthetic-test-key-2")
@@ -60,6 +60,17 @@ func TestCommandAIUsesTheProjectProviderOnly(t *testing.T) {
 	}
 	if !ai.Supports("local") || !ai.Supports("openai") || ai.Supports("anthropic") || ai.Supports("off") {
 		t.Fatal("Supports must reflect the operator configuration")
+	}
+}
+
+// needSh skips tests whose helper command is a POSIX shell script.
+func needSh(t *testing.T) {
+	t.Helper()
+	if goruntime.GOOS == "windows" {
+		t.Skip("helper command is a POSIX shell script")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
 	}
 }
 
@@ -118,6 +129,37 @@ func TestWorkerPoolsAndQuotaFromEnvironment(t *testing.T) {
 		rt.Close()
 		t.Fatal("malformed quota must be refused")
 	}
+}
+
+// A start-up that fails after the metadata store is open must release it: the data-directory
+// lock and its file handle (on Windows an open handle also keeps the directory from being
+// deleted), so a retry in the same process, or another process, can open the store.
+func TestFailedOpenReleasesTheStore(t *testing.T) {
+	t.Setenv("SF_DATABASE_URL", "")
+	t.Setenv("SF_S3_ENDPOINT", "")
+	t.Setenv("SF_LAB_PROFILES", "")
+	t.Setenv("SF_WORKER_POOLS", "gpu")
+	dir := t.TempDir()
+	if rt, err := Open(context.Background(), Options{DataDir: dir}); err == nil {
+		rt.Close()
+		t.Fatal("unknown pool must be refused")
+	}
+	st, err := storage.NewFileStore(filepath.Join(dir, "meta"))
+	if err != nil {
+		t.Fatalf("the store of a failed Open is still held: %v", err)
+	}
+	_ = st.Close()
+	t.Setenv("SF_WORKER_POOLS", "")
+	t.Setenv("SF_S3_ENDPOINT", "https://s3.example.test/with/path")
+	if rt, err := Open(context.Background(), Options{DataDir: dir}); err == nil {
+		rt.Close()
+		t.Fatal("an S3 endpoint with a path must be refused")
+	}
+	st, err = storage.NewFileStore(filepath.Join(dir, "meta"))
+	if err != nil {
+		t.Fatalf("the store of a failed Open is still held: %v", err)
+	}
+	_ = st.Close()
 }
 
 // TestBundleSigningKeyFromEnvironment: replicas must sign with one key from a Secret instead

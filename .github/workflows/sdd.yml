@@ -1,0 +1,37 @@
+# Spec-driven development gates for pull requests (SD-03, SD-05, SD-10). A separate workflow
+# so that it re-runs when the PR body or labels change, not only on new commits.
+name: sdd
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+permissions:
+  contents: read
+concurrency:
+  group: sdd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sdd:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - run: pip install pyyaml==6.0.5 pytest==9.2.0
+      - name: spec gate unit tests
+        run: python -m pytest -q -p no:cacheprovider scripts/spec
+      - name: feature readiness (SD-03)
+        run: python scripts/spec/check.py
+      - name: test first (SD-05)
+        # fix/feat changes to source code need tests and a requirement ID; Go tests added or
+        # changed by a fix must fail on the base commit and pass on the head commit. The
+        # no-test-needed label waives the test rule (a maintainer adds it with a reason).
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels) }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SF_GO_CMD: docker run --rm -v {dir}:/src -v sf-gomod:/go/pkg/mod -w /src -e GOFLAGS=-buildvcs=false golang:1.27 go
+        run: python scripts/spec/test_first.py --base "$BASE_SHA" --head "$HEAD_SHA" --red-green

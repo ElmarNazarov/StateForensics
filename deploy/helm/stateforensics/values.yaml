@@ -137,6 +137,11 @@ service:
   type: ClusterIP
   port: 8080
 
+# helm test: a pod that calls /healthz and /readyz of the API service (plaintext installs).
+tests:
+  enabled: true
+  image: busybox:1.37
+
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 10001

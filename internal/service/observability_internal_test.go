@@ -242,6 +242,9 @@ func TestTelemetryEnumsCoverServiceEnums(t *testing.T) {
 			t.Errorf("job kind %s missing", k)
 		}
 	}
+	if !slices.Equal(telemetry.Pools, KnownPools) {
+		t.Errorf("metric pools %v differ from worker pools %v", telemetry.Pools, KnownPools)
+	}
 }
 
 func must(t *testing.T, err error) {

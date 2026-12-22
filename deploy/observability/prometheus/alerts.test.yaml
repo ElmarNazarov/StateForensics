@@ -1,0 +1,174 @@
+# promtool unit tests for alerts.yaml (promtool test rules; run by just alerts-test and CI).
+# Each alert is checked to fire on a bad series and to stay silent on a healthy one. Series
+# use generated platform ids only, like the real metrics.
+rule_files:
+  - alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Queue lag: the oldest queued job waits more than 15 minutes for 10 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'sf_job_queue_oldest_age_seconds{instance="api-0"}'
+        values: '1000+60x30'
+      - series: 'sf_job_queue_oldest_age_seconds{instance="api-1"}'
+        values: '10x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StateForensicsJobBacklog
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: StateForensicsJobBacklog
+        exp_alerts:
+          - exp_labels: { severity: warning, topic: backlog }
+            exp_annotations:
+              summary: "Oldest queued job has waited more than 15 minutes"
+              description: "Queue lag is 31m 40s; check that workers run (sf_job_queue_depth{state=\"RUNNING\"}) and scale workers."
+
+  - interval: 1m
+    input_series:
+      - series: 'sf_job_queue_oldest_age_seconds{instance="api-0"}'
+        values: '30x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: StateForensicsJobBacklog
+        exp_alerts: []
+
+  # Leases: an expired lease and lost renewals alert; quiet counters do not.
+  - interval: 1m
+    input_series:
+      - series: 'sf_job_lease_expired_total{instance="worker-0",kind="reconcile"}'
+        values: '0x5 1x10'
+      - series: 'sf_job_lease_expired_total{instance="worker-0",kind="ingest"}'
+        values: '0x15'
+      - series: 'sf_job_lease_renew_failures_total{instance="worker-0",kind="rehearse",reason="lost"}'
+        values: '0x5 2x10'
+      - series: 'sf_job_lease_renew_failures_total{instance="worker-0",kind="ingest",reason="error"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: StateForensicsJobLeaseExpired
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: StateForensicsJobLeaseExpired
+        exp_alerts:
+          - exp_labels: { kind: reconcile, severity: warning, topic: lease-expiry }
+            exp_annotations:
+              summary: "reconcile job leases expired"
+              description: "A worker stopped renewing its lease (crash, OOM kill or network partition); the reaper re-queued the job. Check worker restarts."
+      - eval_time: 8m
+        alertname: StateForensicsJobLeaseRenewFailures
+        exp_alerts:
+          - exp_labels: { kind: rehearse, reason: lost, severity: warning, topic: lease-expiry }
+            exp_annotations:
+              summary: "rehearse job lease renewals failing (lost)"
+              description: "reason=lost: another worker took the lease, so this worker stopped the job (long store pauses or clock skew); reason=error: the metadata store refused the renewal. Leases that keep failing expire and the reaper re-queues the job."
+
+  # Quotas: refused submissions, saturation of a running quota, usage near the limit.
+  - interval: 1m
+    input_series:
+      - series: 'sf_quota_refused_total{instance="api-0",quota="project_queued"}'
+        values: '0x5 3x20'
+      - series: 'sf_quota_deferred_total{instance="worker-0",quota="pool_running"}'
+        values: '0+4x40'
+      - series: 'sf_quota_deferred_total{instance="worker-0",quota="project_running"}'
+        values: '0x40'
+      - series: 'sf_quota_pool_usage_ratio{instance="api-0",pool="lab"}'
+        values: '1x40'
+      - series: 'sf_quota_pool_usage_ratio{instance="api-0",pool="core"}'
+        values: '0.5x40'
+      - series: 'sf_quota_project_usage_ratio{instance="api-0",project="prj_01jabcdefghjkmnpqrstvwxyz0",quota="queued"}'
+        values: '0.95x40'
+      - series: 'sf_quota_project_usage_ratio{instance="api-0",project="prj_01jabcdefghjkmnpqrstvwxyz0",quota="running"}'
+        values: '0.25x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: StateForensicsQuotaRefusingSubmits
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: StateForensicsQuotaRefusingSubmits
+        exp_alerts:
+          - exp_labels: { quota: project_queued, severity: warning, topic: resource-limits }
+            exp_annotations:
+              summary: "Job submissions refused by the project_queued quota"
+              description: "3 submissions got HTTP 429 RESOURCE_LIMIT in 15 minutes because a project's queue is full (SF_QUOTA_PROJECT_QUEUED). Raise the quota or add workers."
+      - eval_time: 30m
+        alertname: StateForensicsQuotaRefusingSubmits
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: StateForensicsQuotaSaturated
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: StateForensicsQuotaSaturated
+        exp_alerts:
+          - exp_labels: { quota: pool_running, severity: warning, topic: resource-limits }
+            exp_annotations:
+              summary: "Queued jobs held back by a full pool_running quota for 15 minutes"
+              description: "Workers keep finding the running quota full (SF_QUOTA_POOL_RUNNING or SF_QUOTA_PROJECT_RUNNING), so jobs wait in the queue; see sf_job_queue_oldest_age_seconds."
+      - eval_time: 20m
+        alertname: StateForensicsPoolQuotaNearLimit
+        exp_alerts:
+          - exp_labels: { pool: lab, severity: info, topic: resource-limits }
+            exp_annotations:
+              summary: "Pool lab runs at 100% of its running quota"
+              description: "New jobs of this pool will wait in the queue once the quota is full; raise SF_QUOTA_POOL_RUNNING or add workers."
+      - eval_time: 20m
+        alertname: StateForensicsProjectQuotaNearLimit
+        exp_alerts:
+          - exp_labels: { project: prj_01jabcdefghjkmnpqrstvwxyz0, quota: queued, severity: info, topic: resource-limits }
+            exp_annotations:
+              summary: "Project prj_01jabcdefghjkmnpqrstvwxyz0 uses 95% of its queued quota"
+              description: "At the queued quota new submissions are refused with HTTP 429; at the running quota jobs wait in the queue."
+
+  # Sources: stale watermark and open gaps; a fresh source without gaps stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'sf_source_freshness_lag_seconds{instance="api-0",project="prj_01jabcdefghjkmnpqrstvwxyz0",source="src_01jabcdefghjkmnpqrstvwxyz0"}'
+        values: '3700+60x30'
+      - series: 'sf_source_freshness_lag_seconds{instance="api-0",project="prj_01jabcdefghjkmnpqrstvwxyz0",source="src_01jabcdefghjkmnpqrstvwxyz1"}'
+        values: '30x30'
+      - series: 'sf_source_open_gaps{instance="api-0",project="prj_01jabcdefghjkmnpqrstvwxyz0",source="src_01jabcdefghjkmnpqrstvwxyz0"}'
+        values: '0x5 2x20'
+      - series: 'sf_source_open_gaps{instance="api-0",project="prj_01jabcdefghjkmnpqrstvwxyz0",source="src_01jabcdefghjkmnpqrstvwxyz1"}'
+        values: '0x25'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: StateForensicsSourceStale
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: StateForensicsSourceStale
+        exp_alerts:
+          - exp_labels: { project: prj_01jabcdefghjkmnpqrstvwxyz0, source: src_01jabcdefghjkmnpqrstvwxyz0, severity: warning, topic: data-gap }
+            exp_annotations:
+              summary: "Source src_01jabcdefghjkmnpqrstvwxyz0 has not advanced its watermark for over an hour"
+              description: "Freshness lag 1h 21m 40s; findings for this source stay PENDING until it catches up."
+      - eval_time: 8m
+        alertname: StateForensicsSourceGap
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: StateForensicsSourceGap
+        exp_alerts:
+          - exp_labels: { project: prj_01jabcdefghjkmnpqrstvwxyz0, source: src_01jabcdefghjkmnpqrstvwxyz0, severity: warning, topic: data-gap }
+            exp_annotations:
+              summary: "Source src_01jabcdefghjkmnpqrstvwxyz0 has 2 unresolved gap(s)"
+              description: "No CONFIRMED_MISMATCH can rest on the gap's range; resolve or re-snapshot the source."
+
+  # Clock skew in either direction beyond 2 s for 5 minutes; 1 s stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'sf_clock_skew_seconds{instance="api-0"}'
+        values: '-3x15'
+      - series: 'sf_clock_skew_seconds{instance="worker-0"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: StateForensicsClockSkew
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: StateForensicsClockSkew
+        exp_alerts:
+          - exp_labels: { instance: api-0, severity: critical, topic: clock }
+            exp_annotations:
+              summary: "Clock of api-0 differs from the database by more than 2 s"
+              description: "Leases, cutoffs and retention depend on agreeing clocks; fix NTP on the host."
