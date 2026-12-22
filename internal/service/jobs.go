@@ -155,6 +155,9 @@ func (j *Jobs) Event(ctx context.Context, job *domain.Job, typ, msg string) {
 // share a worker id (goroutines of one process, co-located workers) are told apart.
 func (j *Jobs) execute(parent context.Context, id, worker string) bool {
 	owner := worker + "#" + domain.NewID("exe")
+	if worker != "inline" && parent.Err() != nil {
+		return false // the worker is draining: a queued job is left for the next worker
+	}
 	ok, err := j.s.Store.AcquireLease(parent, "job:"+id, owner, j.LeaseTTL)
 	if err != nil || !ok {
 		return false
@@ -317,10 +320,19 @@ func (j *Jobs) Run(ctx context.Context, owner string, concurrency int) {
 		case <-j.wake:
 		}
 		for _, q := range j.queued(ctx) {
+			// A shutdown signal stops dispatch at once, also between reading the queue and
+			// claiming what it returned: the remaining jobs stay queued (graceful drain).
+			if ctx.Err() != nil {
+				break
+			}
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
 				continue
+			}
+			if ctx.Err() != nil {
+				<-sem
+				break
 			}
 			go func(id string) {
 				defer func() { <-sem }()

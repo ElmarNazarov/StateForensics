@@ -26,6 +26,13 @@ performance targets, release.
 - **SF-T-33** — worker loss/checkpoint retry not duplicated accepted record, backup/reaper, cross-project lab attacks denied (FR38/39)
 - **SF-T-34** — clean install Compose/Helm and all certified profiles, signed release and docs (FR40)
 
+## Behaviour notes
+
+- Graceful drain (§17.4): on the shutdown signal a worker claims no further queued job, also
+  when the signal arrives between reading the queue and dispatching what it read; jobs in
+  flight run to completion and their results are written before the worker exits. Tested in
+  `tests/recovery/drain_test.go`.
+
 ## Out of scope
 
 - Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
