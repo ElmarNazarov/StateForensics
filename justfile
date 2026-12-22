@@ -246,6 +246,16 @@ go-test-service: engine
 # Formatting, lints, vet and the full test suite: what every change must pass.
 verify: lint go-vet test
 
+# Hand-authored unseen-failure holdout (benchmarks/unseen/cases, pinned by
+# benchmarks/unseen-holdout.lock): failure families the generator does not produce.
+# Writes benchmarks/results/sfbench-unseen-*.json|md.
+bench-unseen: engine
+    {{go_run}} go run ./benchmarks/sfbench -suite unseen -out benchmarks/results
+
+# Validate the unseen fixtures (sources, ingest, rule sets) without reconciling.
+bench-unseen-check: engine
+    {{go_run}} go run ./benchmarks/sfbench -suite unseen -check
+
 # Unit tests of the adapters/ and labs/ catalog drift check (scripts/spec/layout.py, run by spec-check).
 spec-layout-test:
     {{spec_run}} test_layout.py

@@ -1,0 +1,228 @@
+{
+  "id": "U-17",
+  "family": "entity_split_merge",
+  "title": "Line split into two live allocations under the same key",
+  "description": "Fulfilment split the allocation of A-7901/1 into two live records (6 and 4, allocation ids AL-1 and AL-2) stamped at the same instant under the same declared key, with no offset or version.",
+  "cutoff": "2026-11-21T12:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "shop",
+      "adapter": "jsonl-v1",
+      "location": "shop.jsonl",
+      "schemaVersion": "shop-v3",
+      "scope": {
+        "entityType": "order_line"
+      },
+      "keys": {
+        "order_line": [
+          "order_ref",
+          "line_no"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line_no": {
+          "type": "id"
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "evt"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "evt": "s-1701",
+        "order_ref": "A-7901",
+        "line_no": "1",
+        "quantity": "10",
+        "state": "OPEN",
+        "at": "2026-11-21T09:00:00Z"
+      },
+      {
+        "evt": "s-1702",
+        "order_ref": "A-7902",
+        "line_no": "1",
+        "quantity": "3",
+        "state": "OPEN",
+        "at": "2026-11-21T09:00:10Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "fulfil",
+      "adapter": "jsonl-v1",
+      "location": "fulfil.jsonl",
+      "schemaVersion": "fulfil-v1",
+      "scope": {
+        "entityType": "allocation"
+      },
+      "keys": {
+        "allocation": [
+          "order_ref",
+          "line"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line": {
+          "type": "id"
+        },
+        "qty_allocated": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "msg_id",
+        "causationField": "caused_by"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "msg_id": "f-1701a",
+        "order_ref": "A-7901",
+        "line": "1",
+        "qty_allocated": "6",
+        "state": "ALLOCATED",
+        "at": "2026-11-21T10:00:00Z",
+        "allocation_id": "AL-1"
+      },
+      {
+        "msg_id": "f-1701b",
+        "order_ref": "A-7901",
+        "line": "1",
+        "qty_allocated": "4",
+        "state": "ALLOCATED",
+        "at": "2026-11-21T10:00:00Z",
+        "allocation_id": "AL-2"
+      },
+      {
+        "msg_id": "f-1702",
+        "order_ref": "A-7902",
+        "line": "1",
+        "qty_allocated": "3",
+        "state": "ALLOCATED",
+        "at": "2026-11-21T09:01:10Z",
+        "caused_by": "s-1702",
+        "allocation_id": "AL-3"
+      }
+    ]
+  },
+  "rules": {
+    "name": "shop-fulfil-allocation",
+    "version": 1,
+    "entityTypes": {
+      "order_line": {
+        "key": [
+          "order_ref",
+          "line_no"
+        ],
+        "sources": {
+          "shop": {
+            "entityType": "order_line",
+            "fieldMap": {
+              "quantity": "quantity"
+            }
+          },
+          "fulfil": {
+            "entityType": "allocation",
+            "fieldMap": {
+              "line_no": "line",
+              "allocated": "qty_allocated"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "order_line",
+        "field": "quantity",
+        "source": "shop",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "state",
+          "in": [
+            "OPEN"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "allocation-equals-ordered-quantity",
+        "version": 1,
+        "entityType": "order_line",
+        "status": "approved",
+        "description": "Fulfilment allocates exactly the ordered quantity of an open order line",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "allocated",
+              "source": "fulfil"
+            },
+            {
+              "authority": "quantity"
+            }
+          ]
+        },
+        "lagSeconds": 60,
+        "requires": [
+          "shop",
+          "fulfil"
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "order_line:A-7901|1": "NON_DEFINITIVE",
+      "order_line:A-7902|1": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "Two concurrent live records share one key and nothing orders them; picking either as the state (6 or 4) is arbitrary. The identity of the fulfilment state is ambiguous."
+  },
+  "baseline": {
+    "entityType": "order_line",
+    "left": {
+      "key": [
+        "order_ref",
+        "line_no"
+      ],
+      "value": "quantity"
+    },
+    "right": {
+      "key": [
+        "order_ref",
+        "line"
+      ],
+      "value": "qty_allocated"
+    }
+  }
+}

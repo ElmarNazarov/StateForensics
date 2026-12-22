@@ -1,0 +1,212 @@
+{
+  "id": "U-09",
+  "family": "unicode_identifier",
+  "title": "Non-Latin codes identical on both sides",
+  "description": "Cyrillic customer codes written identically in both systems: one limit agrees, one differs.",
+  "cutoff": "2026-11-16T12:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "crm",
+      "adapter": "jsonl-v1",
+      "location": "crm.jsonl",
+      "schemaVersion": "crm-v2",
+      "scope": {
+        "entityType": "customer"
+      },
+      "keys": {
+        "customer": [
+          "customer_code"
+        ]
+      },
+      "fields": {
+        "customer_code": {
+          "type": "id"
+        },
+        "credit_limit": {
+          "type": "decimal",
+          "unit": "EUR"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "change_id"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "changed_at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "change_id": "c-0901",
+        "customer_code": "ЗАК-001",
+        "credit_limit": "1200.00",
+        "status": "ACTIVE",
+        "changed_at": "2026-11-16T09:00:00Z"
+      },
+      {
+        "change_id": "c-0902",
+        "customer_code": "ЗАК-002",
+        "credit_limit": "800.00",
+        "status": "ACTIVE",
+        "changed_at": "2026-11-16T09:01:00Z"
+      },
+      {
+        "change_id": "c-0903",
+        "customer_code": "KND-5001",
+        "credit_limit": "90.00",
+        "status": "ACTIVE",
+        "changed_at": "2026-11-16T09:02:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "ledger",
+      "adapter": "jsonl-v1",
+      "location": "ledger.jsonl",
+      "schemaVersion": "ledger-v1",
+      "scope": {
+        "entityType": "account"
+      },
+      "keys": {
+        "account": [
+          "account_code"
+        ]
+      },
+      "fields": {
+        "account_code": {
+          "type": "id"
+        },
+        "limit": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "entry_id"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "posted_at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "entry_id": "l-0901",
+        "account_code": "ЗАК-001",
+        "limit": "1200.00",
+        "posted_at": "2026-11-16T09:10:00Z"
+      },
+      {
+        "entry_id": "l-0902",
+        "account_code": "ЗАК-002",
+        "limit": "750.00",
+        "posted_at": "2026-11-16T09:11:00Z"
+      },
+      {
+        "entry_id": "l-0903",
+        "account_code": "KND-5001",
+        "limit": "90.00",
+        "posted_at": "2026-11-16T09:12:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "crm-ledger-credit-limit",
+    "version": 1,
+    "entityTypes": {
+      "customer": {
+        "key": [
+          "code"
+        ],
+        "sources": {
+          "crm": {
+            "entityType": "customer",
+            "fieldMap": {
+              "code": "customer_code",
+              "credit": "credit_limit"
+            }
+          },
+          "ledger": {
+            "entityType": "account",
+            "fieldMap": {
+              "code": "account_code",
+              "ledger_credit": "limit"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "customer",
+        "field": "credit",
+        "source": "crm",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "status",
+          "in": [
+            "ACTIVE"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "ledger-credit-limit-equals-crm",
+        "version": 1,
+        "entityType": "customer",
+        "status": "approved",
+        "description": "The ledger enforces the credit limit approved in the CRM",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "ledger_credit",
+              "source": "ledger"
+            },
+            {
+              "authority": "credit"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "crm",
+          "ledger"
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "customer:ЗАК-001": "MATCHED",
+      "customer:ЗАК-002": "CONFIRMED_MISMATCH",
+      "customer:KND-5001": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "Identical non-ASCII keys join normally; 750.00 against an approved 800.00 is a real divergence."
+  },
+  "baseline": {
+    "entityType": "customer",
+    "left": {
+      "key": [
+        "customer_code"
+      ],
+      "value": "credit_limit"
+    },
+    "right": {
+      "key": [
+        "account_code"
+      ],
+      "value": "limit"
+    }
+  }
+}

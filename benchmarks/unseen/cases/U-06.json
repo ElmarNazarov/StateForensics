@@ -1,0 +1,313 @@
+{
+  "id": "U-06",
+  "family": "partial_batch_replay",
+  "title": "Partial replay restores two of four updates",
+  "description": "Four order lines were updated in one batch at 10:00. The fulfilment consumer lost the batch; a replay restored lines A-7501 and A-7502 only. A-7503 and A-7504 still hold the pre-update allocation in a declared-complete change log.",
+  "cutoff": "2026-11-14T12:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "shop",
+      "adapter": "jsonl-v1",
+      "location": "shop.jsonl",
+      "schemaVersion": "shop-v3",
+      "scope": {
+        "entityType": "order_line"
+      },
+      "keys": {
+        "order_line": [
+          "order_ref",
+          "line_no"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line_no": {
+          "type": "id"
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "evt"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "evt": "s-0601a",
+        "order_ref": "A-7501",
+        "line_no": "1",
+        "quantity": "2",
+        "state": "OPEN",
+        "at": "2026-11-14T08:00:00Z"
+      },
+      {
+        "evt": "s-0602a",
+        "order_ref": "A-7502",
+        "line_no": "1",
+        "quantity": "2",
+        "state": "OPEN",
+        "at": "2026-11-14T08:00:00Z"
+      },
+      {
+        "evt": "s-0603a",
+        "order_ref": "A-7503",
+        "line_no": "1",
+        "quantity": "2",
+        "state": "OPEN",
+        "at": "2026-11-14T08:00:00Z"
+      },
+      {
+        "evt": "s-0604a",
+        "order_ref": "A-7504",
+        "line_no": "1",
+        "quantity": "2",
+        "state": "OPEN",
+        "at": "2026-11-14T08:00:00Z"
+      },
+      {
+        "evt": "s-0601b",
+        "order_ref": "A-7501",
+        "line_no": "1",
+        "quantity": "5",
+        "state": "OPEN",
+        "at": "2026-11-14T10:00:00Z"
+      },
+      {
+        "evt": "s-0602b",
+        "order_ref": "A-7502",
+        "line_no": "1",
+        "quantity": "6",
+        "state": "OPEN",
+        "at": "2026-11-14T10:00:00Z"
+      },
+      {
+        "evt": "s-0603b",
+        "order_ref": "A-7503",
+        "line_no": "1",
+        "quantity": "7",
+        "state": "OPEN",
+        "at": "2026-11-14T10:00:00Z"
+      },
+      {
+        "evt": "s-0604b",
+        "order_ref": "A-7504",
+        "line_no": "1",
+        "quantity": "8",
+        "state": "OPEN",
+        "at": "2026-11-14T10:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "fulfil",
+      "adapter": "jsonl-v1",
+      "location": "fulfil.jsonl",
+      "schemaVersion": "fulfil-v1",
+      "scope": {
+        "entityType": "allocation"
+      },
+      "keys": {
+        "allocation": [
+          "order_ref",
+          "line"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line": {
+          "type": "id"
+        },
+        "qty_allocated": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "msg_id",
+        "causationField": "caused_by",
+        "offsetField": "offset"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "msg_id": "f-0601a",
+        "order_ref": "A-7501",
+        "line": "1",
+        "qty_allocated": "2",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T08:00:40Z",
+        "caused_by": "s-0601a",
+        "offset": "301"
+      },
+      {
+        "msg_id": "f-0602a",
+        "order_ref": "A-7502",
+        "line": "1",
+        "qty_allocated": "2",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T08:00:41Z",
+        "caused_by": "s-0602a",
+        "offset": "302"
+      },
+      {
+        "msg_id": "f-0603a",
+        "order_ref": "A-7503",
+        "line": "1",
+        "qty_allocated": "2",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T08:00:42Z",
+        "caused_by": "s-0603a",
+        "offset": "303"
+      },
+      {
+        "msg_id": "f-0604a",
+        "order_ref": "A-7504",
+        "line": "1",
+        "qty_allocated": "2",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T08:00:43Z",
+        "caused_by": "s-0604a",
+        "offset": "304"
+      },
+      {
+        "msg_id": "f-0602r",
+        "order_ref": "A-7502",
+        "line": "1",
+        "qty_allocated": "6",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T10:45:00Z",
+        "caused_by": "s-0602b",
+        "offset": "340",
+        "replay": "true"
+      },
+      {
+        "msg_id": "f-0601r",
+        "order_ref": "A-7501",
+        "line": "1",
+        "qty_allocated": "5",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T10:45:01Z",
+        "caused_by": "s-0601b",
+        "offset": "341",
+        "replay": "true"
+      }
+    ]
+  },
+  "rules": {
+    "name": "shop-fulfil-allocation",
+    "version": 1,
+    "entityTypes": {
+      "order_line": {
+        "key": [
+          "order_ref",
+          "line_no"
+        ],
+        "sources": {
+          "shop": {
+            "entityType": "order_line",
+            "fieldMap": {
+              "quantity": "quantity"
+            }
+          },
+          "fulfil": {
+            "entityType": "allocation",
+            "fieldMap": {
+              "line_no": "line",
+              "allocated": "qty_allocated"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "order_line",
+        "field": "quantity",
+        "source": "shop",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "state",
+          "in": [
+            "OPEN"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "allocation-equals-ordered-quantity",
+        "version": 1,
+        "entityType": "order_line",
+        "status": "approved",
+        "description": "Fulfilment allocates exactly the ordered quantity of an open order line",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "allocated",
+              "source": "fulfil"
+            },
+            {
+              "authority": "quantity"
+            }
+          ]
+        },
+        "lagSeconds": 60,
+        "requires": [
+          "shop",
+          "fulfil"
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "order_line:A-7501|1": "MATCHED",
+      "order_line:A-7502|1": "MATCHED",
+      "order_line:A-7503|1": "CONFIRMED_MISMATCH",
+      "order_line:A-7504|1": "CONFIRMED_MISMATCH"
+    },
+    "knowable": true,
+    "rationale": "The change log is declared complete and shows A-7503/A-7504 still at 2 against 7/8, well past the lag; the replayed lines agree."
+  },
+  "baseline": {
+    "entityType": "order_line",
+    "left": {
+      "key": [
+        "order_ref",
+        "line_no"
+      ],
+      "value": "quantity"
+    },
+    "right": {
+      "key": [
+        "order_ref",
+        "line"
+      ],
+      "value": "qty_allocated"
+    }
+  }
+}

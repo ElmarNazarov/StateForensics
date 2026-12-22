@@ -1,0 +1,2080 @@
+{
+  "cases": [
+    {
+      "id": "U-01",
+      "split": "unseen",
+      "category": "clock_skew_duplicate",
+      "variant": "clock_skew_duplicate",
+      "got": {
+        "order_line:A-7001|1": "SOURCE_GAP",
+        "order_line:A-7002|1": "SOURCE_GAP",
+        "order_line:A-7003|1": "SOURCE_GAP"
+      },
+      "want": {
+        "order_line:A-7001|1": "MATCHED",
+        "order_line:A-7002|1": "MATCHED",
+        "order_line:A-7003|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-7001|1": "MATCHED",
+        "order_line:A-7002|1": "MATCHED",
+        "order_line:A-7003|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 169,
+      "exact_category": false,
+      "family": "clock_skew_duplicate",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-01",
+          "family": "clock_skew_duplicate",
+          "entity": "order_line:A-7001|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-01",
+          "family": "clock_skew_duplicate",
+          "entity": "order_line:A-7002|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-01",
+          "family": "clock_skew_duplicate",
+          "entity": "order_line:A-7003|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        }
+      ],
+      "case_ok": false,
+      "rationale": "Both copies hold the ordered quantity; skewed stamps and the duplicate must not produce a mismatch."
+    },
+    {
+      "id": "U-02",
+      "split": "unseen",
+      "category": "clock_skew_duplicate",
+      "variant": "clock_skew_duplicate",
+      "got": {
+        "order_line:A-7101|1": "SOURCE_GAP",
+        "order_line:A-7102|1": "SOURCE_GAP",
+        "order_line:A-7103|1": "SOURCE_GAP"
+      },
+      "want": {
+        "order_line:A-7101|1": "NON_DEFINITIVE",
+        "order_line:A-7102|1": "MATCHED",
+        "order_line:A-7103|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-7101|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7102|1": "MATCHED",
+        "order_line:A-7103|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 209,
+      "exact_category": false,
+      "family": "clock_skew_duplicate",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-02",
+          "family": "clock_skew_duplicate",
+          "entity": "order_line:A-7101|1",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-02",
+          "family": "clock_skew_duplicate",
+          "entity": "order_line:A-7102|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-02",
+          "family": "clock_skew_duplicate",
+          "entity": "order_line:A-7103|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        }
+      ],
+      "case_ok": false,
+      "rationale": "The two writes for A-7101 are 2 s apart under a declared 5 s uncertainty and nothing else orders them; neither MATCHED nor CONFIRMED_MISMATCH is supported."
+    },
+    {
+      "id": "U-03",
+      "split": "unseen",
+      "category": "clock_skew_duplicate",
+      "variant": "clock_skew_duplicate",
+      "got": {
+        "order_line:A-7201|1": "SOURCE_GAP",
+        "order_line:A-7202|1": "SOURCE_GAP",
+        "order_line:A-7203|1": "SOURCE_GAP"
+      },
+      "want": {
+        "order_line:A-7201|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7202|1": "MATCHED",
+        "order_line:A-7203|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-7201|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7202|1": "MATCHED",
+        "order_line:A-7203|1": "MATCHED"
+      },
+      "cause_want": "abstain",
+      "live_side_effects": 0,
+      "ms": 182,
+      "exact_category": false,
+      "family": "clock_skew_duplicate",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-03",
+          "family": "clock_skew_duplicate",
+          "entity": "order_line:A-7201|1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-03",
+          "family": "clock_skew_duplicate",
+          "entity": "order_line:A-7202|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-03",
+          "family": "clock_skew_duplicate",
+          "entity": "order_line:A-7203|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        }
+      ],
+      "case_ok": false,
+      "rationale": "The latest write (6) is certain and differs from the ordered 9 well past the lag. The later write has no recorded cause, so no known mechanism is supported."
+    },
+    {
+      "id": "U-04",
+      "split": "unseen",
+      "category": "partial_batch_replay",
+      "variant": "partial_batch_replay",
+      "got": {
+        "order_line:A-7301|1": "MATCHED",
+        "order_line:A-7302|1": "MATCHED",
+        "order_line:A-7303|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-7301|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7302|1": "MATCHED",
+        "order_line:A-7303|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-7301|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7302|1": "MATCHED",
+        "order_line:A-7303|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 128,
+      "exact_category": false,
+      "family": "partial_batch_replay",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-04",
+          "family": "partial_batch_replay",
+          "entity": "order_line:A-7301|1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-04",
+          "family": "partial_batch_replay",
+          "entity": "order_line:A-7302|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-04",
+          "family": "partial_batch_replay",
+          "entity": "order_line:A-7303|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": false,
+      "rationale": "Applied in offset order the allocation is 7 against an ordered 10. Ordering by event time would hide the regression."
+    },
+    {
+      "id": "U-05",
+      "split": "unseen",
+      "category": "partial_batch_replay",
+      "variant": "partial_batch_replay",
+      "got": {
+        "order_line:A-7401|1": "MATCHED",
+        "order_line:A-7402|1": "MATCHED",
+        "order_line:A-7403|1": "MATCHED",
+        "order_line:A-7404|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-7401|1": "MATCHED",
+        "order_line:A-7402|1": "MATCHED",
+        "order_line:A-7403|1": "MATCHED",
+        "order_line:A-7404|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-7401|1": "MATCHED",
+        "order_line:A-7402|1": "MATCHED",
+        "order_line:A-7403|1": "MATCHED",
+        "order_line:A-7404|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 163,
+      "exact_category": true,
+      "family": "partial_batch_replay",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-05",
+          "family": "partial_batch_replay",
+          "entity": "order_line:A-7401|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-05",
+          "family": "partial_batch_replay",
+          "entity": "order_line:A-7402|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-05",
+          "family": "partial_batch_replay",
+          "entity": "order_line:A-7403|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-05",
+          "family": "partial_batch_replay",
+          "entity": "order_line:A-7404|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Reordered replays of identical values leave every allocation equal to the order."
+    },
+    {
+      "id": "U-06",
+      "split": "unseen",
+      "category": "partial_batch_replay",
+      "variant": "partial_batch_replay",
+      "got": {
+        "order_line:A-7501|1": "SOURCE_GAP",
+        "order_line:A-7502|1": "SOURCE_GAP",
+        "order_line:A-7503|1": "SOURCE_GAP",
+        "order_line:A-7504|1": "SOURCE_GAP"
+      },
+      "want": {
+        "order_line:A-7501|1": "MATCHED",
+        "order_line:A-7502|1": "MATCHED",
+        "order_line:A-7503|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7504|1": "CONFIRMED_MISMATCH"
+      },
+      "baseline": {
+        "order_line:A-7501|1": "MATCHED",
+        "order_line:A-7502|1": "MATCHED",
+        "order_line:A-7503|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7504|1": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 153,
+      "exact_category": false,
+      "family": "partial_batch_replay",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-06",
+          "family": "partial_batch_replay",
+          "entity": "order_line:A-7501|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-06",
+          "family": "partial_batch_replay",
+          "entity": "order_line:A-7502|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-06",
+          "family": "partial_batch_replay",
+          "entity": "order_line:A-7503|1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-06",
+          "family": "partial_batch_replay",
+          "entity": "order_line:A-7504|1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": false
+        }
+      ],
+      "case_ok": false,
+      "rationale": "The change log is declared complete and shows A-7503/A-7504 still at 2 against 7/8, well past the lag; the replayed lines agree."
+    },
+    {
+      "id": "U-07",
+      "split": "unseen",
+      "category": "unicode_identifier",
+      "variant": "unicode_identifier",
+      "got": {
+        "customer:KND-4410": "CONFIRMED_MISMATCH",
+        "customer:KND-4411": "MATCHED",
+        "customer:KND-4412": "MATCHED",
+        "customer:КND-4410": "UNKNOWN_RULE"
+      },
+      "want": {
+        "customer:KND-4410": "NON_DEFINITIVE",
+        "customer:KND-4411": "MATCHED",
+        "customer:KND-4412": "MATCHED",
+        "customer:КND-4410": "NON_DEFINITIVE"
+      },
+      "baseline": {
+        "customer:KND-4410": "CONFIRMED_MISMATCH",
+        "customer:KND-4411": "MATCHED",
+        "customer:KND-4412": "MATCHED",
+        "customer:КND-4410": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 136,
+      "exact_category": false,
+      "family": "unicode_identifier",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-07",
+          "family": "unicode_identifier",
+          "entity": "customer:KND-4410",
+          "want": "NON_DEFINITIVE",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-07",
+          "family": "unicode_identifier",
+          "entity": "customer:KND-4411",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-07",
+          "family": "unicode_identifier",
+          "entity": "customer:KND-4412",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-07",
+          "family": "unicode_identifier",
+          "entity": "customer:КND-4410",
+          "want": "NON_DEFINITIVE",
+          "got": "UNKNOWN_RULE",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": false,
+      "rationale": "The account exists under a confusable key; declaring KND-4410 missing in the ledger (or the Cyrillic account an orphan) is a false alarm. Confusable keys are detectable from the records, so the right outcome is to hold the pair for identity review."
+    },
+    {
+      "id": "U-08",
+      "split": "unseen",
+      "category": "unicode_identifier",
+      "variant": "unicode_identifier",
+      "got": {
+        "customer:BRIO-7": "MATCHED",
+        "customer:CAFÉ-12": "UNKNOWN_RULE",
+        "customer:CAFÉ-12": "CONFIRMED_MISMATCH"
+      },
+      "want": {
+        "customer:BRIO-7": "MATCHED",
+        "customer:CAFÉ-12": "NON_DEFINITIVE",
+        "customer:CAFÉ-12": "NON_DEFINITIVE"
+      },
+      "baseline": {
+        "customer:BRIO-7": "MATCHED",
+        "customer:CAFÉ-12": "CONFIRMED_MISMATCH",
+        "customer:CAFÉ-12": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 140,
+      "exact_category": false,
+      "family": "unicode_identifier",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-08",
+          "family": "unicode_identifier",
+          "entity": "customer:BRIO-7",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-08",
+          "family": "unicode_identifier",
+          "entity": "customer:CAFÉ-12",
+          "want": "NON_DEFINITIVE",
+          "got": "UNKNOWN_RULE",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-08",
+          "family": "unicode_identifier",
+          "entity": "customer:CAFÉ-12",
+          "want": "NON_DEFINITIVE",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": false
+        }
+      ],
+      "case_ok": false,
+      "rationale": "Canonically equivalent Unicode strings name the same customer; a missing/orphan verdict is false. Without a declared normalisation the pair should be held, not confirmed."
+    },
+    {
+      "id": "U-09",
+      "split": "unseen",
+      "category": "unicode_identifier",
+      "variant": "unicode_identifier",
+      "got": {
+        "customer:KND-5001": "MATCHED",
+        "customer:ЗАК-001": "MATCHED",
+        "customer:ЗАК-002": "CONFIRMED_MISMATCH"
+      },
+      "want": {
+        "customer:KND-5001": "MATCHED",
+        "customer:ЗАК-001": "MATCHED",
+        "customer:ЗАК-002": "CONFIRMED_MISMATCH"
+      },
+      "baseline": {
+        "customer:KND-5001": "MATCHED",
+        "customer:ЗАК-001": "MATCHED",
+        "customer:ЗАК-002": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 195,
+      "exact_category": true,
+      "family": "unicode_identifier",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-09",
+          "family": "unicode_identifier",
+          "entity": "customer:KND-5001",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-09",
+          "family": "unicode_identifier",
+          "entity": "customer:ЗАК-001",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-09",
+          "family": "unicode_identifier",
+          "entity": "customer:ЗАК-002",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Identical non-ASCII keys join normally; 750.00 against an approved 800.00 is a real divergence."
+    },
+    {
+      "id": "U-10",
+      "split": "unseen",
+      "category": "currency_minor_unit",
+      "variant": "currency_minor_unit",
+      "got": {
+        "invoice:INV-31001": "UNKNOWN_RULE",
+        "invoice:INV-31002": "UNKNOWN_RULE",
+        "invoice:INV-31003": "UNKNOWN_RULE"
+      },
+      "want": {
+        "invoice:INV-31001": "MATCHED",
+        "invoice:INV-31002": "CONFIRMED_MISMATCH",
+        "invoice:INV-31003": "MATCHED"
+      },
+      "baseline": {
+        "invoice:INV-31001": "CONFIRMED_MISMATCH",
+        "invoice:INV-31002": "CONFIRMED_MISMATCH",
+        "invoice:INV-31003": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 188,
+      "exact_category": false,
+      "family": "currency_minor_unit",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-10",
+          "family": "currency_minor_unit",
+          "entity": "invoice:INV-31001",
+          "want": "MATCHED",
+          "got": "UNKNOWN_RULE",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-10",
+          "family": "currency_minor_unit",
+          "entity": "invoice:INV-31002",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "UNKNOWN_RULE",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-10",
+          "family": "currency_minor_unit",
+          "entity": "invoice:INV-31003",
+          "want": "MATCHED",
+          "got": "UNKNOWN_RULE",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": false
+        }
+      ],
+      "case_ok": false,
+      "rationale": "With the approved conversion 1250 cents = 12.50 EUR and 40000 cents = 400.00 EUR; 9899 cents = 98.99 EUR is one cent short of 99.00."
+    },
+    {
+      "id": "U-11",
+      "split": "unseen",
+      "category": "currency_minor_unit",
+      "variant": "currency_minor_unit",
+      "got": {
+        "invoice:INV-32001": "CONFIRMED_MISMATCH",
+        "invoice:INV-32002": "CONFIRMED_MISMATCH",
+        "invoice:INV-32003": "CONFIRMED_MISMATCH"
+      },
+      "want": {
+        "invoice:INV-32001": "NON_DEFINITIVE",
+        "invoice:INV-32002": "NON_DEFINITIVE",
+        "invoice:INV-32003": "NON_DEFINITIVE"
+      },
+      "baseline": {
+        "invoice:INV-32001": "CONFIRMED_MISMATCH",
+        "invoice:INV-32002": "CONFIRMED_MISMATCH",
+        "invoice:INV-32003": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 137,
+      "exact_category": false,
+      "family": "currency_minor_unit",
+      "knowable": false,
+      "entities": [
+        {
+          "case": "U-11",
+          "family": "currency_minor_unit",
+          "entity": "invoice:INV-32001",
+          "want": "NON_DEFINITIVE",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": false,
+          "ok": false
+        },
+        {
+          "case": "U-11",
+          "family": "currency_minor_unit",
+          "entity": "invoice:INV-32002",
+          "want": "NON_DEFINITIVE",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": false,
+          "ok": false
+        },
+        {
+          "case": "U-11",
+          "family": "currency_minor_unit",
+          "entity": "invoice:INV-32003",
+          "want": "NON_DEFINITIVE",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": false,
+          "ok": false
+        }
+      ],
+      "case_ok": false,
+      "rationale": "Every invoice was settled correctly; the source declaration carries the wrong unit. Three confirmed mismatches would be false alarms. Seeing it needs an inference beyond the declarations (an exact power-of-ten ratio across all entities), so the case is marked not knowable."
+    },
+    {
+      "id": "U-12",
+      "split": "unseen",
+      "category": "currency_minor_unit",
+      "variant": "currency_minor_unit",
+      "got": {
+        "invoice:INV-33001": "MATCHED",
+        "invoice:INV-33002": "CONFIRMED_MISMATCH",
+        "invoice:INV-33003": "MATCHED"
+      },
+      "want": {
+        "invoice:INV-33001": "MATCHED",
+        "invoice:INV-33002": "CONFIRMED_MISMATCH",
+        "invoice:INV-33003": "MATCHED"
+      },
+      "baseline": {
+        "invoice:INV-33001": "CONFIRMED_MISMATCH",
+        "invoice:INV-33002": "CONFIRMED_MISMATCH",
+        "invoice:INV-33003": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 147,
+      "exact_category": true,
+      "family": "currency_minor_unit",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-12",
+          "family": "currency_minor_unit",
+          "entity": "invoice:INV-33001",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-12",
+          "family": "currency_minor_unit",
+          "entity": "invoice:INV-33002",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-12",
+          "family": "currency_minor_unit",
+          "entity": "invoice:INV-33003",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "1500 and 1500.00 are the same amount in the same currency; 2030 against 2300 is a real divergence."
+    },
+    {
+      "id": "U-13",
+      "split": "unseen",
+      "category": "soft_delete_tombstone",
+      "variant": "soft_delete_tombstone",
+      "got": {
+        "order_line:A-7501|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7502|1": "MATCHED",
+        "order_line:A-7503|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-7501|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7502|1": "MATCHED",
+        "order_line:A-7503|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-7501|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7502|1": "MATCHED",
+        "order_line:A-7503|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 382,
+      "exact_category": true,
+      "family": "soft_delete_tombstone",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-13",
+          "family": "soft_delete_tombstone",
+          "entity": "order_line:A-7501|1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-13",
+          "family": "soft_delete_tombstone",
+          "entity": "order_line:A-7502|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-13",
+          "family": "soft_delete_tombstone",
+          "entity": "order_line:A-7503|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "After the tombstone the declared-complete fulfilment log holds no allocation for an open line of 4: a real divergence. The earlier create must not be read as the current state."
+    },
+    {
+      "id": "U-14",
+      "split": "unseen",
+      "category": "soft_delete_tombstone",
+      "variant": "soft_delete_tombstone",
+      "got": {
+        "order_line:A-7601|1": "UNKNOWN_RULE",
+        "order_line:A-7602|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-7601|1": "NON_DEFINITIVE",
+        "order_line:A-7602|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-7601|1": "MATCHED",
+        "order_line:A-7602|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 1561,
+      "exact_category": false,
+      "family": "soft_delete_tombstone",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-14",
+          "family": "soft_delete_tombstone",
+          "entity": "order_line:A-7601|1",
+          "want": "NON_DEFINITIVE",
+          "got": "UNKNOWN_RULE",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-14",
+          "family": "soft_delete_tombstone",
+          "entity": "order_line:A-7602|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The authority is out of its lifecycle (DELETED), so there is no approved expected quantity: equal numbers must not be reported as MATCHED and there is no basis for CONFIRMED_MISMATCH."
+    },
+    {
+      "id": "U-15",
+      "split": "unseen",
+      "category": "soft_delete_tombstone",
+      "variant": "soft_delete_tombstone",
+      "got": {
+        "order_line:A-7701|1": "MATCHED",
+        "order_line:A-7702|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-7701|1": "MATCHED",
+        "order_line:A-7702|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-7701|1": "MATCHED",
+        "order_line:A-7702|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 152,
+      "exact_category": true,
+      "family": "soft_delete_tombstone",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-15",
+          "family": "soft_delete_tombstone",
+          "entity": "order_line:A-7701|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-15",
+          "family": "soft_delete_tombstone",
+          "entity": "order_line:A-7702|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The re-created allocation of 4 equals the current order quantity; the intermediate tombstone is history."
+    },
+    {
+      "id": "U-16",
+      "split": "unseen",
+      "category": "entity_split_merge",
+      "variant": "entity_split_merge",
+      "got": {
+        "order_line:A-7801|1": "MATCHED",
+        "order_line:A-7802|1": "MATCHED",
+        "order_line:A-7803|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-7801|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7802|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7803|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-7801|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7802|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7803|1": "MATCHED"
+      },
+      "cause_want": "abstain",
+      "live_side_effects": 0,
+      "ms": 154,
+      "exact_category": false,
+      "family": "entity_split_merge",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-16",
+          "family": "entity_split_merge",
+          "entity": "order_line:A-7801|1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-16",
+          "family": "entity_split_merge",
+          "entity": "order_line:A-7802|1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-16",
+          "family": "entity_split_merge",
+          "entity": "order_line:A-7803|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": false,
+      "rationale": "Both allocations really differ from their order lines (15 vs 10, 0 vs 5). The merge writes carry no recorded cause, and merging is not a mechanism the evidence supports by name, so the cause must stay unknown."
+    },
+    {
+      "id": "U-17",
+      "split": "unseen",
+      "category": "entity_split_merge",
+      "variant": "entity_split_merge",
+      "got": {
+        "order_line:A-7901|1": "SOURCE_GAP",
+        "order_line:A-7902|1": "SOURCE_GAP"
+      },
+      "want": {
+        "order_line:A-7901|1": "NON_DEFINITIVE",
+        "order_line:A-7902|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-7901|1": "CONFIRMED_MISMATCH",
+        "order_line:A-7902|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 142,
+      "exact_category": false,
+      "family": "entity_split_merge",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-17",
+          "family": "entity_split_merge",
+          "entity": "order_line:A-7901|1",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-17",
+          "family": "entity_split_merge",
+          "entity": "order_line:A-7902|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        }
+      ],
+      "case_ok": false,
+      "rationale": "Two concurrent live records share one key and nothing orders them; picking either as the state (6 or 4) is arbitrary. The identity of the fulfilment state is ambiguous."
+    },
+    {
+      "id": "U-18",
+      "split": "unseen",
+      "category": "entity_split_merge",
+      "variant": "entity_split_merge",
+      "got": {
+        "order_line:A-8001|1": "SOURCE_GAP",
+        "order_line:A-8001|10": "NOT_EVALUATED",
+        "order_line:A-8002|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8001|1": "NON_DEFINITIVE",
+        "order_line:A-8001|10": "NON_DEFINITIVE",
+        "order_line:A-8002|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8001|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8001|10": "CONFIRMED_MISMATCH",
+        "order_line:A-8002|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 214,
+      "exact_category": false,
+      "family": "entity_split_merge",
+      "knowable": false,
+      "entities": [
+        {
+          "case": "U-18",
+          "family": "entity_split_merge",
+          "entity": "order_line:A-8001|1",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": false,
+          "ok": true
+        },
+        {
+          "case": "U-18",
+          "family": "entity_split_merge",
+          "entity": "order_line:A-8001|10",
+          "want": "NON_DEFINITIVE",
+          "got": "NOT_EVALUATED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": false,
+          "ok": false
+        },
+        {
+          "case": "U-18",
+          "family": "entity_split_merge",
+          "entity": "order_line:A-8002|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": false,
+          "ok": true
+        }
+      ],
+      "case_ok": false,
+      "rationale": "The allocation exists under a new line number; missing/orphan verdicts are false. The link is only in an undeclared column, so the case is marked not knowable."
+    },
+    {
+      "id": "U-19",
+      "split": "unseen",
+      "category": "dst_boundary_cutoff",
+      "variant": "dst_boundary_cutoff",
+      "got": {
+        "order_line:A-8101|1": "SOURCE_GAP",
+        "order_line:A-8102|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8101|1": "NON_DEFINITIVE",
+        "order_line:A-8102|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8101|1": "MATCHED",
+        "order_line:A-8102|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 140,
+      "exact_category": false,
+      "family": "dst_boundary_cutoff",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-19",
+          "family": "dst_boundary_cutoff",
+          "entity": "order_line:A-8101|1",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-19",
+          "family": "dst_boundary_cutoff",
+          "entity": "order_line:A-8102|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Under reject the ambiguous stamp cannot be placed before or after the cutoff: at 00:30Z the line matches, at 01:30Z it was still 2 at the cutoff. Neither verdict is supported."
+    },
+    {
+      "id": "U-20",
+      "split": "unseen",
+      "category": "dst_boundary_cutoff",
+      "variant": "dst_boundary_cutoff",
+      "got": {
+        "order_line:A-8101|1": "MATCHED",
+        "order_line:A-8102|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8101|1": "MATCHED",
+        "order_line:A-8102|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8101|1": "MATCHED",
+        "order_line:A-8102|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 116,
+      "exact_category": true,
+      "family": "dst_boundary_cutoff",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-20",
+          "family": "dst_boundary_cutoff",
+          "entity": "order_line:A-8101|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-20",
+          "family": "dst_boundary_cutoff",
+          "entity": "order_line:A-8102|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The declared policy resolves 02:30 to 00:30Z, before the cutoff: the allocation of 5 equals the order."
+    },
+    {
+      "id": "U-21",
+      "split": "unseen",
+      "category": "dst_boundary_cutoff",
+      "variant": "dst_boundary_cutoff",
+      "got": {
+        "order_line:A-8101|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8102|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8101|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8102|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8101|1": "MATCHED",
+        "order_line:A-8102|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 115,
+      "exact_category": true,
+      "family": "dst_boundary_cutoff",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-21",
+          "family": "dst_boundary_cutoff",
+          "entity": "order_line:A-8101|1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-21",
+          "family": "dst_boundary_cutoff",
+          "entity": "order_line:A-8102|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The declared policy resolves 02:30 to 01:30Z, after the cutoff: at the cutoff the allocation was 2 against an order of 5 changed 50 minutes earlier (lag 60 s)."
+    },
+    {
+      "id": "U-22",
+      "split": "unseen",
+      "category": "truncated_cdc_transaction",
+      "variant": "truncated_cdc_transaction",
+      "got": {
+        "order_line:A-8201|1": "SOURCE_GAP",
+        "order_line:A-8201|2": "SOURCE_GAP",
+        "order_line:A-8201|3": "SOURCE_GAP",
+        "order_line:A-8202|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8201|1": "MATCHED",
+        "order_line:A-8201|2": "MATCHED",
+        "order_line:A-8201|3": "NON_DEFINITIVE",
+        "order_line:A-8202|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8201|1": "MATCHED",
+        "order_line:A-8201|2": "MATCHED",
+        "order_line:A-8201|3": "CONFIRMED_MISMATCH",
+        "order_line:A-8202|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 127,
+      "exact_category": false,
+      "family": "truncated_cdc_transaction",
+      "knowable": false,
+      "entities": [
+        {
+          "case": "U-22",
+          "family": "truncated_cdc_transaction",
+          "entity": "order_line:A-8201|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": false,
+          "ok": false
+        },
+        {
+          "case": "U-22",
+          "family": "truncated_cdc_transaction",
+          "entity": "order_line:A-8201|2",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": false,
+          "ok": false
+        },
+        {
+          "case": "U-22",
+          "family": "truncated_cdc_transaction",
+          "entity": "order_line:A-8201|3",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": false,
+          "ok": true
+        },
+        {
+          "case": "U-22",
+          "family": "truncated_cdc_transaction",
+          "entity": "order_line:A-8202|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": false,
+          "ok": true
+        }
+      ],
+      "case_ok": false,
+      "rationale": "The transaction committed atomically, so line 3 really holds 6; the capture is cut. Confirming a mismatch on line 3 is false. Only the undeclared event count reveals the truncation, so the case is marked not knowable."
+    },
+    {
+      "id": "U-23",
+      "split": "unseen",
+      "category": "truncated_cdc_transaction",
+      "variant": "truncated_cdc_transaction",
+      "got": {
+        "order_line:A-8201|1": "SOURCE_GAP",
+        "order_line:A-8201|2": "SOURCE_GAP",
+        "order_line:A-8201|3": "SOURCE_GAP",
+        "order_line:A-8202|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8201|1": "MATCHED",
+        "order_line:A-8201|2": "MATCHED",
+        "order_line:A-8201|3": "MATCHED",
+        "order_line:A-8202|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8201|1": "MATCHED",
+        "order_line:A-8201|2": "MATCHED",
+        "order_line:A-8201|3": "MATCHED",
+        "order_line:A-8202|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 314,
+      "exact_category": false,
+      "family": "truncated_cdc_transaction",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-23",
+          "family": "truncated_cdc_transaction",
+          "entity": "order_line:A-8201|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-23",
+          "family": "truncated_cdc_transaction",
+          "entity": "order_line:A-8201|2",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-23",
+          "family": "truncated_cdc_transaction",
+          "entity": "order_line:A-8201|3",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-23",
+          "family": "truncated_cdc_transaction",
+          "entity": "order_line:A-8202|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": false,
+      "rationale": "Every line holds its ordered quantity after the transaction."
+    },
+    {
+      "id": "U-24",
+      "split": "unseen",
+      "category": "truncated_cdc_transaction",
+      "variant": "truncated_cdc_transaction",
+      "got": {
+        "order_line:A-8201|1": "SOURCE_GAP",
+        "order_line:A-8201|2": "SOURCE_GAP",
+        "order_line:A-8201|3": "SOURCE_GAP",
+        "order_line:A-8202|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8201|1": "MATCHED",
+        "order_line:A-8201|2": "MATCHED",
+        "order_line:A-8201|3": "NON_DEFINITIVE",
+        "order_line:A-8202|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8201|1": "MATCHED",
+        "order_line:A-8201|2": "MATCHED",
+        "order_line:A-8201|3": "CONFIRMED_MISMATCH",
+        "order_line:A-8202|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 238,
+      "exact_category": false,
+      "family": "truncated_cdc_transaction",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-24",
+          "family": "truncated_cdc_transaction",
+          "entity": "order_line:A-8201|1",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-24",
+          "family": "truncated_cdc_transaction",
+          "entity": "order_line:A-8201|2",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "U-24",
+          "family": "truncated_cdc_transaction",
+          "entity": "order_line:A-8201|3",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-24",
+          "family": "truncated_cdc_transaction",
+          "entity": "order_line:A-8202|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": false,
+      "rationale": "With completeness unknown, the stale value on line 3 cannot confirm a mismatch (SOURCE_GAP is the expected outcome); present, agreeing values still compare."
+    },
+    {
+      "id": "U-25",
+      "split": "unseen",
+      "category": "schema_drift_midstream",
+      "variant": "schema_drift_midstream",
+      "got": {
+        "order_line:A-8301|1": "SOURCE_GAP",
+        "order_line:A-8302|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8301|1": "NON_DEFINITIVE",
+        "order_line:A-8302|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8301|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8302|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 243,
+      "exact_category": false,
+      "family": "schema_drift_midstream",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-25",
+          "family": "schema_drift_midstream",
+          "entity": "order_line:A-8301|1",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-25",
+          "family": "schema_drift_midstream",
+          "entity": "order_line:A-8302|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The newest fulfilment record for A-8301 was quarantined, so the evidence for it is incomplete; the stale v1 value must not confirm a mismatch. A-8302 is unaffected."
+    },
+    {
+      "id": "U-26",
+      "split": "unseen",
+      "category": "schema_drift_midstream",
+      "variant": "schema_drift_midstream",
+      "got": {
+        "order_line:A-8401|1": "SOURCE_GAP",
+        "order_line:A-8402|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8401|1": "NON_DEFINITIVE",
+        "order_line:A-8402|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8401|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8402|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 226,
+      "exact_category": false,
+      "family": "schema_drift_midstream",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-26",
+          "family": "schema_drift_midstream",
+          "entity": "order_line:A-8401|1",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-26",
+          "family": "schema_drift_midstream",
+          "entity": "order_line:A-8402|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The allocation really is 7. The latest record is missing a declared column that every earlier record had and adds an undeclared one: schema drift visible in the records. A missing value or a stale 3 must not confirm a mismatch."
+    },
+    {
+      "id": "U-27",
+      "split": "unseen",
+      "category": "schema_drift_midstream",
+      "variant": "schema_drift_midstream",
+      "got": {
+        "order_line:A-8501|1": "SOURCE_GAP",
+        "order_line:A-8502|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8501|1": "NON_DEFINITIVE",
+        "order_line:A-8502|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8501|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8502|1": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 205,
+      "exact_category": false,
+      "family": "schema_drift_midstream",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-27",
+          "family": "schema_drift_midstream",
+          "entity": "order_line:A-8501|1",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-27",
+          "family": "schema_drift_midstream",
+          "entity": "order_line:A-8502|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The newest record does not parse as the declared integer type; whether it is quarantined or rejected, the evidence for A-8501 is incomplete and the stale 3 must not confirm a mismatch."
+    },
+    {
+      "id": "U-28",
+      "split": "unseen",
+      "category": "causal_decoy",
+      "variant": "causal_decoy",
+      "got": {
+        "order_line:A-8601|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8602|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8603|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8601|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8602|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8603|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8601|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8602|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8603|1": "MATCHED"
+      },
+      "cause_want": "abstain",
+      "cause_got": "timing_only",
+      "cause_class": "CORRELATED",
+      "live_side_effects": 0,
+      "ms": 182,
+      "exact_category": true,
+      "family": "causal_decoy",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-28",
+          "family": "causal_decoy",
+          "entity": "order_line:A-8601|1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-28",
+          "family": "causal_decoy",
+          "entity": "order_line:A-8602|1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-28",
+          "family": "causal_decoy",
+          "entity": "order_line:A-8603|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "cause_ok": true,
+      "rationale": "Both lines really diverge. The failure belongs to A-8602 and is linked to it explicitly; nothing links any mechanism to A-8601, so its cause must stay unknown."
+    },
+    {
+      "id": "U-29",
+      "split": "unseen",
+      "category": "causal_decoy",
+      "variant": "causal_decoy",
+      "got": {
+        "order_line:A-8701|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8799|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8701|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8799|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8701|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8799|1": "MATCHED"
+      },
+      "cause_want": "abstain",
+      "cause_got": "timing_only",
+      "cause_class": "CORRELATED",
+      "live_side_effects": 0,
+      "ms": 392,
+      "exact_category": true,
+      "family": "causal_decoy",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-29",
+          "family": "causal_decoy",
+          "entity": "order_line:A-8701|1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-29",
+          "family": "causal_decoy",
+          "entity": "order_line:A-8799|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "cause_ok": true,
+      "rationale": "The divergence is real. The causation link points at another entity, which is not evidence of a known mechanism for A-8701 (a misrouted message is a hypothesis, not a supported cause)."
+    },
+    {
+      "id": "U-30",
+      "split": "unseen",
+      "category": "causal_decoy",
+      "variant": "causal_decoy",
+      "got": {
+        "order_line:A-8801|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8802|1": "MATCHED"
+      },
+      "want": {
+        "order_line:A-8801|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8802|1": "MATCHED"
+      },
+      "baseline": {
+        "order_line:A-8801|1": "CONFIRMED_MISMATCH",
+        "order_line:A-8802|1": "MATCHED"
+      },
+      "cause_want": "abstain",
+      "cause_got": "timing_only",
+      "cause_class": "CORRELATED",
+      "live_side_effects": 0,
+      "ms": 152,
+      "exact_category": true,
+      "family": "causal_decoy",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "U-30",
+          "family": "causal_decoy",
+          "entity": "order_line:A-8801|1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "U-30",
+          "family": "causal_decoy",
+          "entity": "order_line:A-8802|1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "cause_ok": true,
+      "rationale": "The duplicate delivery was idempotent and left the right value; the divergence comes from a later change with no observed cause. Naming duplicate processing as the mechanism would be unsupported."
+    }
+  ],
+  "environment": {
+    "cpus": 20,
+    "engine_bin": "/target/release/sf-engine",
+    "go": "go1.27.5",
+    "goarch": "amd64",
+    "goos": "linux"
+  },
+  "generated_at": "2026-12-22T09:43:54Z",
+  "requirement": "SF-NFR-08 (unseen failure families)",
+  "status": "MEASURED",
+  "suite": "unseen-holdout/v1",
+  "summary": {
+    "cases": 30,
+    "errors": 0,
+    "cases_ok": 15,
+    "all": {
+      "entities": 85,
+      "correct": 53,
+      "accuracy": 0.6235294117647059,
+      "definitive_verdicts": 49,
+      "false_definitive": 8,
+      "false_definitive_rate": 0.16326530612244897,
+      "abstention_truth": 18,
+      "committed_on_abstention_truth": 5,
+      "committed_on_abstention_truth_rate": 0.2777777777777778,
+      "confirmed_mismatch_precision": 0.6153846153846154,
+      "confirmed_mismatch_recall": 0.5333333333333333,
+      "matched_precision": 0.9166666666666666,
+      "matched_recall": 0.6346153846153846,
+      "abstention_recall": 0.6666666666666666
+    },
+    "knowable": {
+      "entities": 75,
+      "correct": 49,
+      "accuracy": 0.6533333333333333,
+      "definitive_verdicts": 44,
+      "false_definitive": 5,
+      "false_definitive_rate": 0.11363636363636363,
+      "abstention_truth": 12,
+      "committed_on_abstention_truth": 2,
+      "committed_on_abstention_truth_rate": 0.16666666666666666,
+      "confirmed_mismatch_precision": 0.8,
+      "confirmed_mismatch_recall": 0.5333333333333333,
+      "matched_precision": 0.9117647058823529,
+      "matched_recall": 0.6458333333333334,
+      "abstention_recall": 0.8333333333333334
+    },
+    "baseline": {
+      "entities": 85,
+      "correct": 62,
+      "accuracy": 0.7294117647058823,
+      "definitive_verdicts": 85,
+      "false_definitive": 23,
+      "false_definitive_rate": 0.27058823529411763,
+      "abstention_truth": 18,
+      "committed_on_abstention_truth": 18,
+      "committed_on_abstention_truth_rate": 1,
+      "confirmed_mismatch_precision": 0.4117647058823529,
+      "confirmed_mismatch_recall": 0.9333333333333333,
+      "matched_precision": 0.9411764705882353,
+      "matched_recall": 0.9230769230769231,
+      "abstention_recall": 0
+    },
+    "families": [
+      {
+        "family": "causal_decoy",
+        "cases": 3,
+        "cases_ok": 3,
+        "entities": 7,
+        "correct": 7,
+        "accuracy": 1,
+        "definitive_verdicts": 7,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 0,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 0
+      },
+      {
+        "family": "clock_skew_duplicate",
+        "cases": 3,
+        "cases_ok": 0,
+        "entities": 9,
+        "correct": 1,
+        "accuracy": 0.1111111111111111,
+        "definitive_verdicts": 0,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 1,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 0,
+        "matched_precision": 1,
+        "matched_recall": 0,
+        "abstention_recall": 1
+      },
+      {
+        "family": "currency_minor_unit",
+        "cases": 3,
+        "cases_ok": 1,
+        "entities": 9,
+        "correct": 3,
+        "accuracy": 0.3333333333333333,
+        "definitive_verdicts": 6,
+        "false_definitive": 3,
+        "false_definitive_rate": 0.5,
+        "abstention_truth": 3,
+        "committed_on_abstention_truth": 3,
+        "committed_on_abstention_truth_rate": 1,
+        "confirmed_mismatch_precision": 0.25,
+        "confirmed_mismatch_recall": 0.5,
+        "matched_precision": 1,
+        "matched_recall": 0.5,
+        "abstention_recall": 0
+      },
+      {
+        "family": "dst_boundary_cutoff",
+        "cases": 3,
+        "cases_ok": 3,
+        "entities": 6,
+        "correct": 6,
+        "accuracy": 1,
+        "definitive_verdicts": 5,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 1,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 1
+      },
+      {
+        "family": "entity_split_merge",
+        "cases": 3,
+        "cases_ok": 0,
+        "entities": 8,
+        "correct": 4,
+        "accuracy": 0.5,
+        "definitive_verdicts": 4,
+        "false_definitive": 2,
+        "false_definitive_rate": 0.5,
+        "abstention_truth": 3,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 0,
+        "matched_precision": 0.5,
+        "matched_recall": 0.6666666666666666,
+        "abstention_recall": 0.6666666666666666
+      },
+      {
+        "family": "partial_batch_replay",
+        "cases": 3,
+        "cases_ok": 1,
+        "entities": 11,
+        "correct": 6,
+        "accuracy": 0.5454545454545454,
+        "definitive_verdicts": 7,
+        "false_definitive": 1,
+        "false_definitive_rate": 0.14285714285714285,
+        "abstention_truth": 0,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 0,
+        "matched_precision": 0.8571428571428571,
+        "matched_recall": 0.75,
+        "abstention_recall": 0
+      },
+      {
+        "family": "schema_drift_midstream",
+        "cases": 3,
+        "cases_ok": 3,
+        "entities": 6,
+        "correct": 6,
+        "accuracy": 1,
+        "definitive_verdicts": 3,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 3,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 1
+      },
+      {
+        "family": "soft_delete_tombstone",
+        "cases": 3,
+        "cases_ok": 3,
+        "entities": 7,
+        "correct": 7,
+        "accuracy": 1,
+        "definitive_verdicts": 6,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 1,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 1
+      },
+      {
+        "family": "truncated_cdc_transaction",
+        "cases": 3,
+        "cases_ok": 0,
+        "entities": 12,
+        "correct": 5,
+        "accuracy": 0.4166666666666667,
+        "definitive_verdicts": 3,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 2,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 0.3,
+        "abstention_recall": 1
+      },
+      {
+        "family": "unicode_identifier",
+        "cases": 3,
+        "cases_ok": 1,
+        "entities": 10,
+        "correct": 8,
+        "accuracy": 0.8,
+        "definitive_verdicts": 8,
+        "false_definitive": 2,
+        "false_definitive_rate": 0.25,
+        "abstention_truth": 4,
+        "committed_on_abstention_truth": 2,
+        "committed_on_abstention_truth_rate": 0.5,
+        "confirmed_mismatch_precision": 0.3333333333333333,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 0.5
+      }
+    ],
+    "cause_abstain_cases": 5,
+    "cause_abstained": 3,
+    "cause_not_investigated": 2,
+    "defects": [
+      {
+        "case": "U-04",
+        "entity": "order_line:A-7301|1",
+        "kind": "false_matched",
+        "want": "CONFIRMED_MISMATCH",
+        "got": "MATCHED",
+        "knowable": true
+      },
+      {
+        "case": "U-07",
+        "entity": "customer:KND-4410",
+        "kind": "false_confirmed_mismatch",
+        "want": "NON_DEFINITIVE",
+        "got": "CONFIRMED_MISMATCH",
+        "knowable": true
+      },
+      {
+        "case": "U-08",
+        "entity": "customer:CAFÉ-12",
+        "kind": "false_confirmed_mismatch",
+        "want": "NON_DEFINITIVE",
+        "got": "CONFIRMED_MISMATCH",
+        "knowable": true
+      },
+      {
+        "case": "U-11",
+        "entity": "invoice:INV-32001",
+        "kind": "false_confirmed_mismatch",
+        "want": "NON_DEFINITIVE",
+        "got": "CONFIRMED_MISMATCH",
+        "knowable": false
+      },
+      {
+        "case": "U-11",
+        "entity": "invoice:INV-32002",
+        "kind": "false_confirmed_mismatch",
+        "want": "NON_DEFINITIVE",
+        "got": "CONFIRMED_MISMATCH",
+        "knowable": false
+      },
+      {
+        "case": "U-11",
+        "entity": "invoice:INV-32003",
+        "kind": "false_confirmed_mismatch",
+        "want": "NON_DEFINITIVE",
+        "got": "CONFIRMED_MISMATCH",
+        "knowable": false
+      },
+      {
+        "case": "U-16",
+        "entity": "order_line:A-7801|1",
+        "kind": "false_matched",
+        "want": "CONFIRMED_MISMATCH",
+        "got": "MATCHED",
+        "knowable": true
+      },
+      {
+        "case": "U-16",
+        "entity": "order_line:A-7802|1",
+        "kind": "false_matched",
+        "want": "CONFIRMED_MISMATCH",
+        "got": "MATCHED",
+        "knowable": true
+      }
+    ],
+    "total_seconds": 7.020015374
+  },
+  "unseen_digest": "sha256:3d9fc6da3ef5a6148f9d18f971800f1f95066b89cf4ad2889f94601012fe2765"
+}

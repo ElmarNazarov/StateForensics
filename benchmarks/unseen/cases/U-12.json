@@ -1,0 +1,220 @@
+{
+  "id": "U-12",
+  "family": "currency_minor_unit",
+  "title": "Zero-decimal currency compared with a two-decimal rendering",
+  "description": "Billing issues JPY without decimals, payments renders JPY with two (declared scale 2). One settlement differs by 270 yen.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "billing",
+      "adapter": "jsonl-v1",
+      "location": "billing.jsonl",
+      "schemaVersion": "billing-v4",
+      "scope": {
+        "entityType": "invoice"
+      },
+      "keys": {
+        "invoice": [
+          "invoice_no"
+        ]
+      },
+      "fields": {
+        "invoice_no": {
+          "type": "id"
+        },
+        "amount": {
+          "type": "decimal",
+          "unit": "JPY",
+          "scale": 0
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "fieldClassifications": {
+        "amount": "money"
+      },
+      "eventId": {
+        "field": "event_id"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "issued_at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "event_id": "b-1201",
+        "invoice_no": "INV-33001",
+        "amount": "1500",
+        "status": "ISSUED",
+        "issued_at": "2026-11-18T09:00:00Z"
+      },
+      {
+        "event_id": "b-1202",
+        "invoice_no": "INV-33002",
+        "amount": "2300",
+        "status": "ISSUED",
+        "issued_at": "2026-11-18T09:05:00Z"
+      },
+      {
+        "event_id": "b-1203",
+        "invoice_no": "INV-33003",
+        "amount": "980",
+        "status": "ISSUED",
+        "issued_at": "2026-11-18T09:10:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "payments",
+      "adapter": "jsonl-v1",
+      "location": "payments.jsonl",
+      "schemaVersion": "payments-v2",
+      "scope": {
+        "entityType": "settlement"
+      },
+      "keys": {
+        "settlement": [
+          "invoice_ref"
+        ]
+      },
+      "fields": {
+        "invoice_ref": {
+          "type": "id"
+        },
+        "settled": {
+          "type": "decimal",
+          "unit": "JPY",
+          "scale": 2
+        }
+      },
+      "fieldClassifications": {
+        "settled": "money"
+      },
+      "eventId": {
+        "field": "settlement_id"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "settled_at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "settlement_id": "p-1201",
+        "invoice_ref": "INV-33001",
+        "settled": "1500.00",
+        "settled_at": "2026-11-18T11:00:00Z"
+      },
+      {
+        "settlement_id": "p-1202",
+        "invoice_ref": "INV-33002",
+        "settled": "2030.00",
+        "settled_at": "2026-11-18T11:05:00Z"
+      },
+      {
+        "settlement_id": "p-1203",
+        "invoice_ref": "INV-33003",
+        "settled": "980.00",
+        "settled_at": "2026-11-18T11:10:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "billing-settlement-amount",
+    "version": 1,
+    "entityTypes": {
+      "invoice": {
+        "key": [
+          "invoice_no"
+        ],
+        "regulated": true,
+        "sources": {
+          "billing": {
+            "entityType": "invoice",
+            "fieldMap": {
+              "amount": "amount"
+            }
+          },
+          "payments": {
+            "entityType": "settlement",
+            "fieldMap": {
+              "invoice_no": "invoice_ref",
+              "settled": "settled"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "invoice",
+        "field": "amount",
+        "source": "billing",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "status",
+          "in": [
+            "ISSUED"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "settled-equals-invoiced",
+        "version": 1,
+        "entityType": "invoice",
+        "status": "approved",
+        "description": "A settled invoice is settled for exactly the invoiced amount",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "settled",
+              "source": "payments"
+            },
+            {
+              "authority": "amount"
+            }
+          ]
+        },
+        "lagSeconds": 600,
+        "requires": [
+          "billing",
+          "payments"
+        ],
+        "severity": "critical"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "invoice:INV-33001": "MATCHED",
+      "invoice:INV-33002": "CONFIRMED_MISMATCH",
+      "invoice:INV-33003": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "1500 and 1500.00 are the same amount in the same currency; 2030 against 2300 is a real divergence."
+  },
+  "baseline": {
+    "entityType": "invoice",
+    "left": {
+      "key": [
+        "invoice_no"
+      ],
+      "value": "amount"
+    },
+    "right": {
+      "key": [
+        "invoice_ref"
+      ],
+      "value": "settled"
+    }
+  }
+}
