@@ -1,3 +1,6 @@
+---
+status: verified
+---
 # 014 Controlled cause-injection lab experiments
 
 Status: see `docs/specifications/traceability.yaml` (SF-FR-22 and SF-T-21 are mapped to this
@@ -69,3 +72,16 @@ only; it is never a historical claim.
 - Counterfactual claims about what happened in production.
 - New MCP tools: the §9 tool list is fixed. Experiments are returned by the read-only
   `get_evidence_timeline`; approving or starting one stays a human/REST/CLI/SDK action.
+
+## Readiness
+
+Feature readiness before coding (SD-03); `just spec-check` verifies every ticked item.
+
+- [x] Specify — this file lists the requirement IDs, scope and non-goals
+- [x] Clarify — blocking questions are resolved in `decisions.md` (or none were raised)
+- [x] Plan — `plan.md`
+- [x] Checklist — review checklist (`checklists.md` where present, otherwise this list)
+- [x] Tasks — `tasks.md`
+- [x] Test plan — `test-plan.md` names the acceptance tests
+- [x] Acceptance — `acceptance.md`
+- [x] Analyze — `just spec-check` passes (no orphan IDs, references resolve)

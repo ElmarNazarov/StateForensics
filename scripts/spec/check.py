@@ -1,9 +1,11 @@
-"""SD-02 / SD-07: every requirement ID is mapped once to an existing feature folder with the
-required artifacts; every test and evidence reference resolves; statuses are valid; the
-master specification has not changed under the registry (stale evidence)."""
+"""SD-02 / SD-03 / SD-07: every requirement ID is mapped once to an existing feature folder with
+the required artifacts; every test and evidence reference resolves; statuses are valid; the
+master specification has not changed under the registry (stale evidence); a requirement is
+implemented only in a feature folder that passed its readiness checklist (readiness.py)."""
 from __future__ import annotations
 
-from _common import FEATURE_FILES, ROOT, STATUSES, fail, load, master_sha
+from _common import ROOT, STATUSES, fail, load, master_sha
+from readiness import check_features
 
 
 def ref_ok(ref: str) -> str | None:
@@ -50,10 +52,7 @@ def main() -> None:
     for i in ids:
         if seen.get(i, 0) != 1:
             errors.append(f"{i}: mapped {seen.get(i, 0)} times (want exactly 1)")
-    for d in sorted((ROOT / "specs").glob("[0-9][0-9][0-9]-*")):
-        for f in FEATURE_FILES:
-            if not (d / f).is_file():
-                errors.append(f"specs/{d.name}: missing {f}")
+    errors += check_features(ROOT, trace["requirements"])
     fail(errors, f"spec-check OK: {len(ids)} requirements mapped, all references resolve")
 
 
