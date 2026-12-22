@@ -5,6 +5,7 @@
 //	go run ./benchmarks/sfbench [-split public|holdout|all] [-out benchmarks/results] [-write-scenarios dir]
 //	go run ./benchmarks/sfbench -lock      # (re)write benchmarks/holdout.lock
 //	go run ./benchmarks/sfbench -suite fuzzy [-split ...] [-lock]   # fuzzy candidate suite (SF-NFR-07)
+//	go run ./benchmarks/sfbench -suite unseen [-check|-lock]        # hand-authored unseen-failure holdout (SF-NFR-08)
 package main
 
 import (
@@ -56,10 +57,15 @@ func main() {
 	writeDir := flag.String("write-scenarios", "", "also write scenario files here for inspection")
 	lock := flag.Bool("lock", false, "write the suite's holdout lock and exit")
 	replay := flag.Bool("replay", false, "also export every exportable finding and replay it fresh (SF-NFR-11); writes a replay-<split>-<time> artifact")
-	suiteName := flag.String("suite", "labelled", "labelled | fuzzy")
+	suiteName := flag.String("suite", "labelled", "labelled | fuzzy | unseen")
+	check := flag.Bool("check", false, "unseen suite: validate the fixtures (sources, ingest, rules) without reconciling")
 	fuzzyThreshold := flag.Float64("fuzzy-threshold", 0, "fuzzy suite: override the policy threshold (sensitivity run)")
 	flag.Parse()
 
+	if *suiteName == "unseen" {
+		runUnseenSuite(*outDir, *lock, *check)
+		return
+	}
 	if *suiteName == "fuzzy" {
 		runFuzzySuite(*split, *outDir, *lock, *fuzzyThreshold)
 		return

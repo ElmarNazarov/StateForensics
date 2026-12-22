@@ -1,0 +1,248 @@
+{
+  "id": "U-13",
+  "family": "soft_delete_tombstone",
+  "title": "Allocation tombstoned while the order line is open",
+  "description": "Fulfilment created the allocation and later emitted a tombstone (op d) for it; the order line is still open with the same quantity.",
+  "cutoff": "2026-11-20T12:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "shop",
+      "adapter": "jsonl-v1",
+      "location": "shop.jsonl",
+      "schemaVersion": "shop-v3",
+      "scope": {
+        "entityType": "order_line"
+      },
+      "keys": {
+        "order_line": [
+          "order_ref",
+          "line_no"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line_no": {
+          "type": "id"
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "evt"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "evt": "s-1301",
+        "order_ref": "A-7501",
+        "line_no": "1",
+        "quantity": "4",
+        "state": "OPEN",
+        "at": "2026-11-20T09:00:00Z"
+      },
+      {
+        "evt": "s-1302",
+        "order_ref": "A-7502",
+        "line_no": "1",
+        "quantity": "2",
+        "state": "OPEN",
+        "at": "2026-11-20T09:01:00Z"
+      },
+      {
+        "evt": "s-1303",
+        "order_ref": "A-7503",
+        "line_no": "1",
+        "quantity": "7",
+        "state": "OPEN",
+        "at": "2026-11-20T09:02:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "fulfil",
+      "adapter": "jsonl-v1",
+      "location": "fulfil.jsonl",
+      "schemaVersion": "fulfil-v1",
+      "scope": {
+        "entityType": "allocation"
+      },
+      "keys": {
+        "allocation": [
+          "order_ref",
+          "line"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line": {
+          "type": "id"
+        },
+        "qty_allocated": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "msg_id",
+        "causationField": "caused_by",
+        "opField": "op"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "msg_id": "f-1301c",
+        "order_ref": "A-7501",
+        "line": "1",
+        "qty_allocated": "4",
+        "state": "ALLOCATED",
+        "at": "2026-11-20T09:00:40Z",
+        "caused_by": "s-1301",
+        "op": "c"
+      },
+      {
+        "msg_id": "f-1302",
+        "order_ref": "A-7502",
+        "line": "1",
+        "qty_allocated": "2",
+        "state": "ALLOCATED",
+        "at": "2026-11-20T09:01:40Z",
+        "caused_by": "s-1302",
+        "op": "c"
+      },
+      {
+        "msg_id": "f-1303",
+        "order_ref": "A-7503",
+        "line": "1",
+        "qty_allocated": "7",
+        "state": "ALLOCATED",
+        "at": "2026-11-20T09:02:40Z",
+        "caused_by": "s-1303",
+        "op": "c"
+      },
+      {
+        "msg_id": "f-1301d",
+        "order_ref": "A-7501",
+        "line": "1",
+        "state": "DELETED",
+        "at": "2026-11-20T10:30:00Z",
+        "op": "d"
+      }
+    ]
+  },
+  "rules": {
+    "name": "shop-fulfil-allocation",
+    "version": 1,
+    "entityTypes": {
+      "order_line": {
+        "key": [
+          "order_ref",
+          "line_no"
+        ],
+        "sources": {
+          "shop": {
+            "entityType": "order_line",
+            "fieldMap": {
+              "quantity": "quantity"
+            }
+          },
+          "fulfil": {
+            "entityType": "allocation",
+            "fieldMap": {
+              "line_no": "line",
+              "allocated": "qty_allocated"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "order_line",
+        "field": "quantity",
+        "source": "shop",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "state",
+          "in": [
+            "OPEN"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "allocation-equals-ordered-quantity",
+        "version": 1,
+        "entityType": "order_line",
+        "status": "approved",
+        "description": "Fulfilment allocates exactly the ordered quantity of an open order line",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "allocated",
+              "source": "fulfil"
+            },
+            {
+              "authority": "quantity"
+            }
+          ]
+        },
+        "lagSeconds": 60,
+        "requires": [
+          "shop",
+          "fulfil"
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "order_line:A-7501|1": "CONFIRMED_MISMATCH",
+      "order_line:A-7502|1": "MATCHED",
+      "order_line:A-7503|1": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "After the tombstone the declared-complete fulfilment log holds no allocation for an open line of 4: a real divergence. The earlier create must not be read as the current state."
+  },
+  "baseline": {
+    "entityType": "order_line",
+    "left": {
+      "key": [
+        "order_ref",
+        "line_no"
+      ],
+      "value": "quantity"
+    },
+    "right": {
+      "key": [
+        "order_ref",
+        "line"
+      ],
+      "value": "qty_allocated"
+    }
+  }
+}
