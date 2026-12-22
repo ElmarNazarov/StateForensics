@@ -40,6 +40,8 @@ Measured results are listed only with the artifact that backs them.
 - OData and REST delta links, provider-derived stream watermarks and complete OData reads;
   checkpoint reset and four-eyes gap attestation.
 - `vault://` secret references resolved through HashiCorp Vault KV v2.
+- Approved `nfc` key normalisation for contracts that want canonically equivalent keys
+  merged.
 - Kafka reads resume from checkpoints by partition without a consumer group.
 
 #### Control plane, API and surfaces
@@ -60,6 +62,9 @@ Measured results are listed only with the artifact that backs them.
   project policy, break-glass access and a TLS listener.
 - OAuth protected-resource metadata for the MCP server over HTTP.
 - Automated canary test that source credentials never leave the connector boundary.
+- Keyed audit chain: the chain head is signed with the deployment key (signed anchors,
+  `audit verify` and `audit anchor` in the API and CLI, trusted keys for rotation;
+  ADR-0005).
 
 #### Recovery lab
 
@@ -86,7 +91,9 @@ Measured results are listed only with the artifact that backs them.
 - Content-addressed store that never overwrites an object, with an S3 contract test.
 - Audit checkpoint and redaction, deletion cascade, outbox and a typed metadata schema.
 - OpenTelemetry tracing, a metric catalogue, correlation ids, `doctor`, Prometheus alert rules
-  and a Grafana dashboard.
+  and a Grafana dashboard; quota refusal, deferral and usage metrics and lease-renewal
+  failure counters with alerts, and unit tests for every alert rule.
+- A `helm test` pod that checks `/healthz` and `/readyz`.
 - Team profile: worker pools with separate lab workers, cluster-wide quotas, an optional
   ClickHouse index, and Compose and Helm configuration.
 - Single multi-stage container image, local Compose stack with an egress-less lab network and
@@ -97,12 +104,23 @@ Measured results are listed only with the artifact that backs them.
 - Labelled benchmark suite with a locked holdout, fuzzy candidate suite, fresh bundle replay,
   persistence and recovery (`sfops`), performance (`sfperf`) and stream throughput benchmarks;
   results per requirement in `docs/bench/README.md`.
+- Hand-authored unseen-failure holdout (30 cases, 10 failure families), locked before its
+  first run; measured blind: 8/49 false definitive verdicts (5/44 on the knowable subset).
+  The run after the fixes below (not blind) has 0/38 on the knowable subset.
 
 #### Project and process
 
 - Feature folders for every requirement ID, a traceability registry with honest statuses and
   the spec gates (`just spec-check`, `spec-contract-check`, `spec-trace`,
   `spec-release-check`); a drift check between the `adapters/` and `labs/` catalogs and the code.
+- Feature readiness gate (SD-03) in `just spec-check` and a test-first gate for pull
+  requests (SD-05, workflow `sdd`).
+- Cross-cutting test suites under `tests/`: storage, plugin and adapter contracts, a
+  four-eyes CLI end-to-end run, cross-project attacks on every API route and on the lab,
+  secrets at rest, audit tampering, worker loss, graceful drain and a PostgreSQL upgrade
+  rehearsal.
+- CI jobs for a native Windows CLI smoke test, a full-history secret scan, alert rule tests,
+  a Helm install on a kind cluster, a clean Compose install and the cross-cutting suites.
 - CI on GitHub-hosted runners: spec gates, Rust, Go, live SQL, PostgreSQL, Python, web,
   parity, lint, supply chain (SBOM, licence policy, cargo audit, govulncheck, npm audit),
   coverage, lab isolation, team profile and image jobs; a tag-triggered signed release workflow
@@ -111,6 +129,9 @@ Measured results are listed only with the artifact that backs them.
   (`docs/rfcs/`), code of conduct and issue templates.
 
 ### Changed
+
+- `main` is protected: required CI checks, no force-push or deletion, resolved
+  conversations.
 
 - The file store journals object and job writes instead of rewriting its snapshot; the
   engine keeps less input in memory (lower reconciliation peak memory).
@@ -128,6 +149,13 @@ Measured results are listed only with the artifact that backs them.
 - Finding export approvals follow the project's self-approval policy and go stale when it
   changes.
 - `just go-build` works and names binaries like the image.
+- A newer quarantined record of an entity makes it `SOURCE_GAP` instead of leaving an older,
+  agreeing record `MATCHED`.
+- Canonically equivalent or confusable keys are `AMBIGUOUS_IDENTITY` instead of being
+  confirmed missing.
+- An approved conversion also applies when only the left operand can be converted.
+- A worker takes no queued job after the shutdown signal.
+- A failed start releases the store and its lock.
 
 ### Security
 
