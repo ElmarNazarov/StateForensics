@@ -29,6 +29,8 @@ Every environment variable the Go binaries read:
 | `SF_ENGINE_BIN` | all | `sf-engine` next to the binary, else on `PATH` | the Rust engine |
 | `SF_BUNDLE_SIGNING_KEY` | all | (generated in `$SF_DATA_DIR/keys`) | base64 32-byte Ed25519 seed shared by every pod; generate with `stateforensics keygen`. It also signs audit checkpoints |
 | `SF_AUDIT_DAYS` | all | `90` | audit retention (30–3650 days) for deployment-wide events and events of deleted projects; projects use their own `audit_days` |
+| `SF_AUDIT_ANCHOR_INTERVAL` | worker | `15m` | how often a worker signs the audit chain head (at least `1m`); see [audit integrity](#audit-integrity) |
+| `SF_AUDIT_TRUSTED_KEYS` | all | (none) | comma-separated base64 Ed25519 public keys of previous signing keys; their audit anchors and checkpoints still verify after a key rotation |
 | `SF_BACKUP_DIR` | worker | (off) | directory for scheduled backups (metadata snapshot plus a copy of every CAS object) |
 | `SF_BACKUP_INTERVAL` | worker | `10m` | scheduled backup period (at least `1m`); it bounds the recovery point |
 | `SF_BACKUP_KEEP` | worker | `7` | number of scheduled backups kept |
@@ -240,8 +242,43 @@ Before replacing anything, restore archives the current audit chain in the CAS (
 `restricted`) and then writes an `ops.restore` audit event with the backup digest, the
 replaced head and the archive digest.
 
-Limits: the chain is unkeyed, so someone who can write the backup can recompute it end to
-end, and a cut tail is visible only through the `ops.restore` event.
+A backup first signs the current audit head (an anchor, see below), so it carries a signed
+anchor over its whole chain. Restore checks every anchor in the backup against the trusted
+keys and the backup's chain, and refuses a backup whose history was rewritten (with
+recomputed hashes) or cut below an anchor. After the `ops.restore` event the head is
+anchored again.
+
+### Audit integrity
+
+The hash chain makes edits visible only to someone who cannot write the store: with write
+access to the database or the data directory, every event can be edited and every later hash
+recomputed. Workers therefore sign the chain head with the deployment's Ed25519 key (the
+bundle signing key, `SF_BUNDLE_SIGNING_KEY`, which the store never holds) every
+`SF_AUDIT_ANCHOR_INTERVAL`, before every backup, after a restore and when they stop. The
+anchors are stored apart from the chain (`audit_anchors`).
+
+```sh
+stateforensics audit verify      # admin; exit 0 only when the status is verified
+stateforensics audit anchor      # admin; sign the current head now
+```
+
+`GET /v1/ops/audit/verify` reports one status:
+
+| Status | Meaning |
+|---|---|
+| `verified` | the chain verifies from its checkpoint, every anchor and the checkpoint are signed by a trusted key, and the chain still carries the head each anchor signed; `unanchored_events` counts the events after the latest anchor |
+| `unanchored` | the hash chain verifies but no signed anchor covers it: a rewrite with recomputed hashes would not be detected |
+| `tampered` | the chain is broken, does not match an anchor or the checkpoint (history rewritten, or events removed below an anchor), or a signature does not verify |
+| `key_unavailable` | the signing key cannot be loaded, so nothing can be verified or anchored |
+
+Limits: events written after the latest anchor are protected by their hash links only, so
+`SF_AUDIT_ANCHOR_INTERVAL` bounds what someone with write access could rewrite undetected.
+Someone who can also delete anchors can roll the evidence back to an older anchor; the
+anchors themselves can be copied off the host (`audit anchor --output json` prints the
+signed anchor) for an external record. After rotating `SF_BUNDLE_SIGNING_KEY`, list the
+previous public key in `SF_AUDIT_TRUSTED_KEYS`; anchors signed by a key that is not trusted
+are counted as `untrusted_anchors` and never count as proof, and a retention checkpoint
+signed by such a key makes the trail `tampered` until its key is trusted again.
 
 ### Scheduled backups
 
@@ -312,8 +349,9 @@ entity may not be contiguous.
 Audit retention: all projects share one hash chain, so only its head can be deleted. The
 longest prefix of expired events is pruned behind a checkpoint (sequence, hash of the last
 pruned event, running count) signed with the deployment's Ed25519 key; verification starts
-at the checkpoint, and a restore refuses a backup whose checkpoint this deployment's key did
-not sign. An expired event that sits behind a kept one (for example a later event of a
+at the checkpoint, and a restore refuses a backup whose checkpoint was not signed by this
+deployment's key or a key in `SF_AUDIT_TRUSTED_KEYS`. Anchors behind the new checkpoint are
+dropped with the events they covered. An expired event that sits behind a kept one (for example a later event of a
 project with longer retention or under legal hold) cannot be deleted yet: its free-form
 `detail` is redacted instead. Events written since audit retention commit to a digest of
 their detail, so a redacted event still verifies; actor, action, object, time and request id
