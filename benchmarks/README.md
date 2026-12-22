@@ -96,6 +96,29 @@ false negatives are fee-deducted payments outside the amount tolerance. The prec
 on that mix, which is a choice of the generator, and labels are synthetic ground truth, not a
 human review of real data. Fuzzy candidates are never decisive.
 
+## Unseen-failure holdout (SF-NFR-08)
+
+`just bench-unseen` (`go run ./benchmarks/sfbench -suite unseen`) runs 30 hand-authored cases
+(`benchmarks/unseen/cases`) in ten failure families the generator does not produce: clock-skewed
+duplicates, partial batch replay, Unicode identifiers, currency minor units, soft delete vs
+tombstone, entity split/merge, DST cut-offs, truncated CDC transactions, mid-stream schema drift
+and causal decoys. Labels include `NON_DEFINITIVE`, where the correct outcome is not to decide,
+cause abstentions and a `knowable` flag. The corpus is pinned by `benchmarks/unseen-holdout.lock`,
+which was committed before the first engine run. `just bench-unseen-check` validates the
+fixtures without reconciling. Method, labels and the full analysis are in
+[docs/bench/unseen-holdout.md](../docs/bench/unseen-holdout.md).
+
+Measured 2026-12-22 (`results/sfbench-unseen-20261222T094354Z`): 15/30 cases fully correct,
+53/85 entities correct, CONFIRMED_MISMATCH precision 0.615 and recall 0.533, **false definitive
+8/49 verdicts (16.3%)**, 5/44 (11.4%) on the knowable subset. The naive
+baseline gave 23/85 false verdicts. Cause: 3/5 abstained, 2 not investigated, 0 unsupported. Found
+defects: U-04 and U-16 (MATCHED from a stale record while a newer record of the entity was
+quarantined), and U-07 and U-08 (homoglyph and NFC/NFD keys confirmed as missing). U-11 (cents
+declared as euros) follows the declared contract and is not knowable. Corpus v1 also carries
+undeclared columns on some fixtures; their records were quarantined, so the clock-skew,
+partial-replay and truncated-transaction families measured SOURCE_GAP, not their intended
+mechanics. This is a lower score than on the generated holdout, as expected.
+
 ## Performance (sfperf: SF-NFR-01, SF-NFR-04, SF-NFR-16)
 
 `benchmarks/sfperf` runs the real service, the `sf-engine` binary and the REST handler on
@@ -141,9 +164,10 @@ interval of a deployment adds to it and is not included.
   defects (an undeclared file import was treated as complete; the generic "timing only"
   hypothesis outranked a specific mechanism of the same class), fixed before the holdout
   was locked and run once.
-* Holdout cases come from the same templates with different seeds, so they test
-  generalisation over data, not over unseen failure *types*. Independent, externally
-  authored cases are still needed before claiming SF-NFR-08 in general.
+* Holdout cases of the generated suite come from the same templates with different seeds, so
+  they test generalisation over data, not over unseen failure *types*. The hand-authored
+  unseen-failure holdout above covers new types. It was written by the project, not externally,
+  so externally authored cases are still needed before claiming SF-NFR-08 in general.
 * AI hints are not part of these numbers; throughput/scale benchmarks are separate (sfperf).
 * sfperf runs share the Docker host with other work; the load average at the start of each run
   is in its artifact. SF-NFR-03 (team stream throughput on 3 nodes), SF-NFR-17 and SF-NFR-18 are
