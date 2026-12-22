@@ -145,7 +145,8 @@ func TestLogsCarryCorrelationIdsAndRedactSecrets(t *testing.T) {
 // version are bounded by their patterns.
 var allowedLabels = map[string]bool{"project": true, "source": true, "route": true, "method": true, "class": true, "status": true, "outcome": true,
 	"completeness": true, "state": true, "category": true, "kind": true, "code": true, "profile": true, "environment": true, "verdict": true,
-	"provider": true, "direction": true, "object": true, "operation": true, "version": true, "component": true}
+	"provider": true, "direction": true, "object": true, "operation": true, "version": true, "component": true,
+	"reason": true, "quota": true, "pool": true}
 
 var patternLabels = map[string]bool{"project": true, "source": true, "route": true, "profile": true, "version": true}
 

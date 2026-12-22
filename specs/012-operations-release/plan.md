@@ -21,6 +21,22 @@
   `internal/engine/trace_test.go`, `internal/client/client_test.go`,
   `cmd/cli/correlation_test.go`; `scripts/dev/deploy-check.sh` (promtool, Helm wiring).
 
+## Distribution checks
+
+- `scripts/dev/cli-windows-smoke.sh` (CI `cli-windows` on windows-latest): native Go CLI and
+  Rust engine, S1 with Windows paths; also `go test` for `cmd/cli`, `internal/runtime` and
+  `internal/storage` on Windows. `runtime.Open` releases the store when start-up fails, so
+  a failed start never keeps the data-directory lock (`TestFailedOpenReleasesTheStore`).
+- `scripts/dev/helm-kind.sh` with `deploy/helm/ci/` (throwaway PostgreSQL, hostPath RWX
+  volume, synthetic Secret) and the chart's `helm test` pod (`templates/tests/`).
+- `scripts/dev/compose-clean-install.sh`: README team mode, first API steps, CLI, `down -v`.
+- `scripts/dev/secret-scan.sh` (gitleaks, pinned digest) and `.gitleaks.toml`.
+- Quota and lease metrics (`sf_quota_refused_total`, `sf_quota_deferred_total`,
+  `sf_quota_pool_usage_ratio`, `sf_quota_project_usage_ratio`,
+  `sf_job_lease_renew_failures_total`) with tests in
+  `internal/service/quota_metrics_test.go`; alert unit tests in
+  `deploy/observability/prometheus/alerts.test.yaml` (`scripts/dev/alerts-test.sh`).
+
 ## Contracts
 
 - JSON Schemas in `schemas/`, REST contract in `api/openapi.yaml`, engine JSON protocol in `crates/engine`.

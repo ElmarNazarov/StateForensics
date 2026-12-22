@@ -1,0 +1,12 @@
+# Secret scan configuration (gitleaks). The default rules apply; the allowlist below covers
+# only synthetic test values that look like secrets to a pattern match. Every fixture,
+# credential and token in this repository is synthetic: see AGENTS.md.
+title = "StateForensics secret scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Names of per-project secret variables (SF_SECRET_<PROJECT>__<NAME>=) quoted in tests and docs; the name is not a value"
+regexTarget = "match"
+regexes = ['''SF_SECRET_[A-Z0-9_]+__[A-Z0-9_]+=''']

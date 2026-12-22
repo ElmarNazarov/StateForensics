@@ -29,6 +29,23 @@ performance targets, release.
 - **SF-T-33** — worker loss/checkpoint retry not duplicated accepted record, backup/reaper, cross-project lab attacks denied (FR38/39)
 - **SF-T-34** — clean install Compose/Helm and all certified profiles, signed release and docs (FR40)
 
+## Distribution checks (§10, §13, §17.4)
+
+- The Windows CLI and the Rust helper are built natively on Windows in CI and run the
+  reference scenario S1 offline with Windows paths containing backslashes and spaces; the
+  engine is found next to `stateforensics.exe` (CI job `cli-windows`).
+- The Helm chart is installed on a throwaway kind cluster with the image built from the
+  checkout: rollout, `/healthz`, `/readyz`, an authenticated API call and `helm test`
+  (CI job `helm-kind`).
+- The Compose demo is installed from a fresh checkout exactly as the README documents it and
+  removed with `down -v` (CI job `compose-clean-install`).
+- The whole git history is scanned for secrets with gitleaks; the allowlist covers only
+  synthetic test values (CI job `secret-scan`, `.gitleaks.toml`).
+- Alert topics include queue lag, quota (refused submissions, saturated running quotas,
+  usage near a limit), lease (expiry and renewal failures), source stale and gap, and clock
+  skew. Every alert has a promtool unit test that fires on a bad series and stays quiet on a
+  healthy one (CI job `alerts`).
+
 ## Behaviour notes
 
 - Graceful drain (§17.4): on the shutdown signal a worker claims no further queued job, also
