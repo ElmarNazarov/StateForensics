@@ -15,7 +15,7 @@ use std::str::FromStr;
 /// Accepted key normalisations (`entityTypes.*.sources.*.normalize`). `none` and
 /// `strip-leading-zeros-forbidden` both keep the key text as is (the latter documents that
 /// leading zeros are significant).
-pub const KEY_NORMALIZATIONS: &[&str] = &["none", "trim", "upper", "lower", "strip-leading-zeros-forbidden"];
+pub const KEY_NORMALIZATIONS: &[&str] = &["none", "trim", "upper", "lower", "nfc", "strip-leading-zeros-forbidden"];
 const SEVERITIES: &[&str] = &["low", "medium", "high", "critical"];
 
 #[derive(Debug, Default)]

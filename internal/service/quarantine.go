@@ -267,3 +267,51 @@ func (s *Service) resolveReprocessedQuarantineGaps(ctx context.Context, project,
 	sort.Strings(resolved)
 	return resolved
 }
+
+// quarantinedIdentities returns the identity events of the quarantined records of the given
+// sources that are still open as known at knownAt for the cutoff: recorded by knownAt, not
+// reprocessed by then, and in a batch whose quarantine gap still affects the cutoff (no
+// closing full read covers it). The engine marks each such entity's state in that source as
+// unknown, so an older accepted record of it is never decisive. Records without an identity
+// (their key did not normalise) are covered by the source-level gap alone.
+func (s *Service) quarantinedIdentities(ctx context.Context, project string, srcs []string, cutoff string, knownAt time.Time) ([]json.RawMessage, error) {
+	out := []json.RawMessage{}
+	c, ok := parseRFC(cutoff)
+	if !ok {
+		return out, nil
+	}
+	for _, name := range srcs {
+		src, err := s.sourceByName(ctx, project, name)
+		if err != nil {
+			continue
+		}
+		var gaps []domain.Gap
+		if err := listAll(ctx, s.Store, storage.KGap, project, map[string]any{"source_id": src.ID}, &gaps); err != nil {
+			return nil, err
+		}
+		open := map[string]bool{}
+		for _, g := range gaps {
+			if g.Partition == "quarantine" && gapEffect(g, c, knownAt) != "" {
+				open[g.From] = true
+			}
+		}
+		if len(open) == 0 {
+			continue
+		}
+		var qs []domain.QuarantineRecord
+		if err := listAll(ctx, s.Store, storage.KQuarantine, project, map[string]any{"source_id": src.ID}, &qs); err != nil {
+			return nil, err
+		}
+		sort.Slice(qs, func(i, j int) bool { return qs[i].ID < qs[j].ID })
+		for _, q := range qs {
+			if len(q.Identity) == 0 || !open[q.BatchID] || q.CreatedAt.After(knownAt) {
+				continue
+			}
+			if q.Status == "reprocessed" && q.ReprocessedAt != nil && !q.ReprocessedAt.After(knownAt) {
+				continue
+			}
+			out = append(out, q.Identity)
+		}
+	}
+	return out, nil
+}

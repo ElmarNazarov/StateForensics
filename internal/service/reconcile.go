@@ -475,6 +475,15 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 		return fail(err)
 	}
 	nEvents := ledger.N
+	quarantined, err := s.quarantinedIdentities(ctx, project, srcNames, req.Cutoff, knownAt)
+	if err != nil {
+		return fail(err)
+	}
+	quarantinedJSON, _ := json.Marshal(quarantined)
+	quarantinedArt, err := s.putArtifact(ctx, project, "quarantined_identities.json", "sanitized", quarantinedJSON, s.retention(ctx, project))
+	if err != nil {
+		return fail(err)
+	}
 	absentJSON, _ := json.Marshal(absent)
 	absentArt, err := s.putArtifact(ctx, project, "snapshot_absent.json", "sanitized", absentJSON, s.retention(ctx, project))
 	if err != nil {
@@ -502,7 +511,7 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	outPath := filepath.Join(dir, "findings.jsonl")
 	var out pipelineOut
 	err = s.Engine.Call(ctx, "pipeline", map[string]any{"rules": doc.engineRules(), "matching": matching, "events_path": evPath, "crosswalk": crosswalkForEngine(xw),
-		"cutoff": req.Cutoff, "completeness": completeness, "previous": previous, "finding_scope": scope, "include_matched": true, "output_path": outPath, "snapshot_absent": absent}, &out)
+		"cutoff": req.Cutoff, "completeness": completeness, "previous": previous, "finding_scope": scope, "include_matched": true, "output_path": outPath, "snapshot_absent": absent, "quarantined": quarantined}, &out)
 	if err != nil {
 		return fail(err)
 	}
@@ -605,6 +614,7 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 		rec.Completeness = completeness
 		rec.CrosswalkRevision = xw.Revision
 		rec.FindingScope, rec.LedgerSeq, rec.EventsDigest, rec.SnapshotAbsentArtifact = scope, ledger.MaxSeq, ledger.Digest, absentArt.Digest
+		rec.QuarantinedArtifact = quarantinedArt.Digest
 		rec.ResultDigest, rec.LineageDigest, rec.PreviousDigest = out.Reconcile.Digest, out.Reconcile.LineageDigest, out.Reconcile.PreviousDigest
 		if rec.Parameters == nil {
 			rec.Parameters = map[string]string{}

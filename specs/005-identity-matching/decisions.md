@@ -63,3 +63,19 @@ similarity; every false proposal was a sister company whose name differed only i
 form, which plain Jaro-Winkler scores above 0.9. Measured after the change:
 `benchmarks/results/sfbench-fuzzy-all-20261221T235653Z.md` and
 `benchmarks/results/sfbench-fuzzy-holdout-20261221T235704Z.md`.
+
+## D-005-5 Look-alike keys are ambiguous, not missing; NFC only when approved
+
+Key text is compared exactly; §8.2 allows normalisation only when approved. Two logical ids
+assigned by key whose key parts are canonically equivalent (NFC) or confusable (UTS #39
+skeleton) are therefore not merged. They are reported as `canonically_equivalent_key` or
+`confusable_key` conflicts (with `stats.confusable`), and the pipeline treats both identities
+as ambiguous, so reconciliation yields `AMBIGUOUS_IDENTITY` instead of a confirmed missing
+record. A group is reported only when at least one key part is non-ASCII: ASCII look-alikes
+(`O`/`0`, `l`/`1`) are ordinary distinct identifiers. Crosswalk-assigned ids are not checked
+(the crosswalk is an approved mapping). The new approved key normalisation `nfc` composes
+key parts to NFC, so a contract that declares it treats canonically equivalent spellings as
+one key (a collision inside one source is still a `key_collision`).
+
+*Why:* the unseen-failure holdout (`docs/bench/unseen-holdout.md`, U-07, U-08) confirmed a
+homoglyph key (Cyrillic Ka) and an NFD key as missing records.

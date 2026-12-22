@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -508,7 +509,14 @@ func unseenMarkdown(s UnseenSummary, digest string) string {
 
 // runUnseenSuite runs the locked unseen holdout. check validates the fixtures (sources,
 // ingest, rule sets) without reconciling, so the corpus can be checked before it is locked.
-func runUnseenSuite(outDir string, lock, check bool) {
+// runUnseenSuite runs (or locks, or checks) the unseen holdout. label and note mark a run that
+// is not the first, blind one (for example a re-run after an engine fix, when the corpus and the
+// earlier results were already seen): label goes into the artifact name, both into the artifact.
+func runUnseenSuite(outDir string, lock, check bool, label, note string) {
+	if label != "" && !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`).MatchString(label) {
+		fmt.Fprintln(os.Stderr, "-label: lower-case letters, digits and '-' only (at most 32)")
+		os.Exit(2)
+	}
 	cases, err := LoadUnseen(unseenDir)
 	must(err)
 	digest, err := unseenDigest(unseenDir)
@@ -556,11 +564,20 @@ func runUnseenSuite(outDir string, lock, check bool) {
 	s := summarizeUnseen(results, time.Since(start))
 	must(os.MkdirAll(outDir, 0o755))
 	name := fmt.Sprintf("sfbench-unseen-%s", time.Now().UTC().Format("20060102T150405Z"))
-	out, _ := json.MarshalIndent(map[string]any{"status": "MEASURED", "requirement": "SF-NFR-08 (unseen failure families)", "suite": unseenSuiteVer,
+	doc := map[string]any{"status": "MEASURED", "requirement": "SF-NFR-08 (unseen failure families)", "suite": unseenSuiteVer,
 		"generated_at": time.Now().UTC().Format(time.RFC3339), "environment": benchEnvironment(), "unseen_digest": digest,
-		"summary": s, "cases": results}, "", "  ")
+		"summary": s, "cases": results}
+	if label != "" {
+		name = fmt.Sprintf("sfbench-unseen-%s-%s", label, time.Now().UTC().Format("20060102T150405Z"))
+		doc["run_label"], doc["run_note"] = label, note
+	}
+	out, _ := json.MarshalIndent(doc, "", "  ")
 	must(os.WriteFile(filepath.Join(outDir, name+".json"), out, 0o644))
 	md := unseenMarkdown(s, digest)
+	if label != "" {
+		head, rest, _ := strings.Cut(md, "\n\n")
+		md = head + "\n\n**Run label: " + label + ".** " + note + "\n\n" + rest
+	}
 	must(os.WriteFile(filepath.Join(outDir, name+".md"), []byte(md), 0o644))
 	fmt.Println("\n" + md)
 	fmt.Println("artifact:", filepath.Join(outDir, name+".json"))

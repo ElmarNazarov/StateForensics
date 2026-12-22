@@ -38,6 +38,8 @@ pub fn normalize(r: &NormalizeReq) -> NormalizeOut {
     let mut by_offset: BTreeMap<(String, String, String), String> = BTreeMap::new();
     let mut by_id: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut duplicates = 0;
+    // A quarantined record keeps the identity of its entity when its key normalises.
+    let identity = |raw: &RawRecord| CanonicalEvent::identity_of(raw, &r.schema, r.salt.as_bytes()).map(Box::new);
     for (i, raw) in r.records.iter().enumerate() {
         match CanonicalEvent::from_raw(raw, &r.schema, r.salt.as_bytes()) {
             Ok(e) => {
@@ -46,7 +48,7 @@ pub fn normalize(r: &NormalizeReq) -> NormalizeOut {
                     let k = (e.source.clone(), e.partition.clone(), off.clone());
                     match by_offset.get(&k) {
                         Some(prev) if prev != &cd => {
-                            quarantined.push((i, Quarantine { reason: "offset_conflict".into(), field: Some("offset".into()), detail: None, raw_digest: sha256_ref(raw) }));
+                            quarantined.push((i, Quarantine { reason: "offset_conflict".into(), field: Some("offset".into()), detail: None, raw_digest: sha256_ref(raw), identity: identity(raw) }));
                             continue;
                         }
                         Some(_) => {
@@ -61,7 +63,7 @@ pub fn normalize(r: &NormalizeReq) -> NormalizeOut {
                 let k = (e.source.clone(), e.event_id.clone());
                 match by_id.get(&k) {
                     Some(prev) if prev != &cd => {
-                        quarantined.push((i, Quarantine { reason: "event_id_conflict".into(), field: Some("event_id".into()), detail: None, raw_digest: sha256_ref(raw) }));
+                        quarantined.push((i, Quarantine { reason: "event_id_conflict".into(), field: Some("event_id".into()), detail: None, raw_digest: sha256_ref(raw), identity: identity(raw) }));
                         continue;
                     }
                     Some(_) => {
@@ -76,7 +78,7 @@ pub fn normalize(r: &NormalizeReq) -> NormalizeOut {
                 indexes.push(i);
                 events.push(e);
             }
-            Err(q) => quarantined.push((i, q)),
+            Err(q) => quarantined.push((i, Quarantine { identity: identity(raw), ..q })),
         }
     }
     NormalizeOut { input_digest: sha256_ref(&r.records), events, content_digests, indexes, quarantined, duplicates }
@@ -146,6 +148,11 @@ pub struct PipelineReq {
     /// their state is unknown (they may have been deleted after the cutoff).
     #[serde(default)]
     pub snapshot_absent: Vec<SnapshotAbsent>,
+    /// Identities of quarantined records (events with key fields only, see
+    /// `Quarantine::identity`) that are still open at the knowledge time. A matched entity
+    /// with such a record at or before the cutoff has an unknown state in that source.
+    #[serde(default)]
+    pub quarantined: Vec<CanonicalEvent>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -308,6 +315,9 @@ fn match_cfg(name: &str, spec: &EntityTypeSpec) -> EntityTypeCfg {
 
 pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
     let events = as_of_cutoff(load_events(r)?, r)?;
+    // Quarantined records' identities: placed against the cutoff like events, used for
+    // identity only (never projected, never the representative of a record with events).
+    let quarantined = as_of_cutoff(r.quarantined.clone(), r)?;
     let event_count = events.iter().filter(|(_, ph)| *ph == Phase::AtCutoff).count();
     let mut ets: BTreeMap<String, EntityTypeSpec> = BTreeMap::new();
     for (name, v) in &r.rules.entity_types {
@@ -361,6 +371,21 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
             }
             members.push((e, b, rref, *ph));
         }
+        // Records with a quarantined record at or before the cutoff.
+        let mut quarantined_refs: BTreeSet<String> = BTreeSet::new();
+        for (e, ph) in &quarantined {
+            let Some(b) = spec.sources.get(&e.source) else { continue };
+            if e.entity_type != b.entity_type {
+                continue;
+            }
+            let rref = format!("{}\u{1f}{}", e.source, e.source_key.clone().unwrap_or_else(|| e.source_key_ref.clone()));
+            if reps.get(&rref).is_none_or(|(cur, cph)| later(e, Phase::NotProjected, cur, *cph)) {
+                reps.insert(rref.clone(), (e, Phase::NotProjected));
+            }
+            if *ph == Phase::AtCutoff {
+                quarantined_refs.insert(rref);
+            }
+        }
         let records: Vec<MatchRecord> = reps
             .iter()
             .map(|(rref, (e, _))| MatchRecord {
@@ -373,7 +398,9 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
         let cfg = match_cfg(et_name, spec);
         let parent_entity_type = spec.parent.as_ref().and_then(|p| ets.get(&p.entity_type).map(|ps| match_cfg(&p.entity_type, ps)));
         let m = sf_match::run(&MatchInput { entity_type: cfg, records, crosswalk: crosswalk.clone(), fuzzy: fuzzy.clone(), as_of: Some(r.cutoff.clone()), parent_entity_type });
-        let mut ambiguous_lids: BTreeSet<String> = BTreeSet::new();
+        // Logical ids whose key looks like another's (canonically equivalent or confusable):
+        // possibly one entity spelled two ways, so neither identity is decisive.
+        let mut ambiguous_lids: BTreeSet<String> = m.conflicts.iter().filter(|c| matches!(c.kind.as_str(), "confusable_key" | "canonically_equivalent_key")).map(|c| c.logical_id.clone()).collect();
         let mut unresolved = Vec::new();
         for (rref, a) in &m.assignments {
             if let Assignment::Ambiguous { candidates, .. } = a {
@@ -396,8 +423,25 @@ pub fn run(r: &PipelineReq) -> Result<PipelineOut, String> {
                     entity_type: et_name.clone(),
                     parent: m.parents.get(logical_id).cloned(),
                     sources: BTreeSet::new(),
+                    quarantined: BTreeSet::new(),
                 });
                 u.sources.insert(source.to_string());
+            }
+        }
+        // A record with a quarantined record at or before the cutoff: the entity's state in
+        // that source is unknown even when other records of it were accepted (a newer change
+        // may be the quarantined one), so no comparison over that source is decisive.
+        for rref in &quarantined_refs {
+            if let Some(Assignment::Matched { logical_id, .. }) = m.assignments.get(rref) {
+                let source = rref.split_once('\u{1f}').map_or(rref.as_str(), |(s, _)| s);
+                let u = unknown_at_cutoff.entry(logical_id.clone()).or_insert_with(|| UnknownAtCutoff {
+                    entity_type: et_name.clone(),
+                    parent: m.parents.get(logical_id).cloned(),
+                    sources: BTreeSet::new(),
+                    quarantined: BTreeSet::new(),
+                });
+                u.sources.insert(source.to_string());
+                u.quarantined.insert(source.to_string());
             }
         }
         for (e, b, rref, ph) in members {

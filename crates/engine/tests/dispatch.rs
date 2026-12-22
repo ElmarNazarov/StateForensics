@@ -739,3 +739,173 @@ fn explain_returns_divergence_point_and_graph_linked_impact() {
     assert!(linked["sample"].as_array().unwrap().iter().all(|e| e["logical_id"] != "order_line:10499|1"), "{linked}");
     assert_eq!(ok["impact"]["scope"]["rule"], "eq@1");
 }
+
+fn wms_schema() -> Value {
+    schema("reservation", &["external_order_id", "line_no"], json!({"external_order_id": {"type": "id"}, "line_no": {"type": "id"}, "reserved_qty": {"type": "integer"}}))
+}
+
+fn erp_events(lines: &[(&str, &str)]) -> Vec<Value> {
+    let recs = lines
+        .iter()
+        .enumerate()
+        .map(|(i, (no, qty))| raw("erp", "order_line", &(i + 1).to_string(), &format!("E{i}"), json!({"order_no": no, "line": "1", "qty": qty, "status": "APPROVED"}), "2026-12-20T00:00:00Z"))
+        .collect();
+    norm_events("order_line", &["order_no", "line"], json!({"order_no": {"type": "id"}, "line": {"type": "id"}, "qty": {"type": "integer"}, "status": {"type": "string"}}), recs)
+}
+
+/// A quarantined record keeps the identity of its entity when its key fields normalise: an
+/// event with the key fields only, salted like the accepted events of the source.
+#[test]
+fn quarantined_record_with_a_valid_key_keeps_its_identity() {
+    let recs = json!([
+        raw("warehouse", "reservation", "1", "W1", json!({"external_order_id": "10482", "line_no": "1", "reserved_qty": "10"}), "2026-12-20T00:00:05Z"),
+        raw("warehouse", "reservation", "2", "W2", json!({"external_order_id": "10482", "line_no": "1", "reserved_qty": "8", "replay_of": "W1"}), "2026-12-20T00:00:30Z"),
+        raw("warehouse", "reservation", "3", "W3", json!({"line_no": "1", "reserved_qty": "8", "replay_of": "W1"}), "2026-12-20T00:00:40Z"),
+    ]);
+    let (out, c) = call(json!({"op": "normalize", "salt": "demo", "schema": wms_schema(), "records": recs}));
+    assert_eq!(c, 0, "{out}");
+    let q = out["ok"]["quarantined"].as_array().unwrap();
+    assert_eq!(q.len(), 2, "{out}");
+    let id = &q[0][1]["identity"];
+    assert_eq!(q[0][1]["reason"], "undeclared_field");
+    assert_eq!(id["source_key_ref"], out["ok"]["events"][0]["source_key_ref"], "{id}");
+    assert_eq!(id["fields"], json!({"external_order_id": {"t": "id", "v": "10482"}, "line_no": {"t": "id", "v": "1"}}), "{id}");
+    assert_eq!(id["event_time"], "2026-12-20T00:00:30.000Z");
+    // Without its key the record identifies no entity: no identity, the type-level gap stays.
+    assert!(q[1][1].get("identity").is_none_or(Value::is_null), "{}", q[1][1]);
+}
+
+fn quarantine_case(late_time: &str) -> (Vec<Value>, Vec<Value>) {
+    let mut events = erp_events(&[("10482", "10"), ("10483", "5")]);
+    let recs = json!([
+        raw("warehouse", "reservation", "1", "W1", json!({"external_order_id": "10482", "line_no": "1", "reserved_qty": "10"}), "2026-12-20T00:00:05Z"),
+        raw("warehouse", "reservation", "2", "W2", json!({"external_order_id": "10483", "line_no": "1", "reserved_qty": "5"}), "2026-12-20T00:00:05Z"),
+        raw("warehouse", "reservation", "3", "W3", json!({"external_order_id": "10482", "line_no": "1", "reserved_qty": "15", "merged_from": "10484"}), late_time),
+    ]);
+    let (out, c) = call(json!({"op": "normalize", "salt": "demo", "schema": wms_schema(), "records": recs}));
+    assert_eq!(c, 0, "{out}");
+    events.extend(out["ok"]["events"].as_array().unwrap().iter().cloned());
+    let stubs = out["ok"]["quarantined"].as_array().unwrap().iter().map(|q| q[1]["identity"].clone()).collect();
+    (events, stubs)
+}
+
+/// A newer record of an entity was quarantined: the entity's state in that source is
+/// unknown, so an agreeing older value is SOURCE_GAP, never MATCHED. Other entities of the
+/// source keep their result.
+#[test]
+fn quarantined_newer_record_makes_an_agreeing_entity_a_source_gap() {
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete"}});
+    let (events, stubs) = quarantine_case("2026-12-20T00:00:30Z");
+    let (out, c) = call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": events, "quarantined": stubs, "cutoff": "2026-12-20T00:10:00Z", "completeness": complete, "include_views": true}));
+    assert_eq!(c, 0, "{out}");
+    let by: std::collections::BTreeMap<String, Value> = out["ok"]["reconcile"]["findings"].as_array().unwrap().iter().map(|f| (f["logical_id"].as_str().unwrap().to_string(), f.clone())).collect();
+    let f = &by["order_line:10482|1"];
+    assert_eq!(f["category"], "SOURCE_GAP", "{f}");
+    assert!(f["reason"].as_str().unwrap().contains("quarantined"), "{f}");
+    assert_eq!(by["order_line:10483|1"]["category"], "MATCHED");
+    // The case inputs carry the quarantine, so a later reconcile of the views agrees.
+    assert_eq!(out["ok"]["case_inputs"]["unknown_at_cutoff"]["order_line:10482|1"]["quarantined"], json!(["warehouse"]), "{}", out["ok"]["case_inputs"]);
+    // Without the quarantined identities the older agreeing value would read as MATCHED.
+    let (out, _) = call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": events, "cutoff": "2026-12-20T00:10:00Z", "completeness": complete}));
+    assert_eq!(out["ok"]["reconcile"]["findings"][0]["category"], "MATCHED");
+}
+
+/// A quarantined record whose event time lies after the cutoff (plus clock uncertainty) is
+/// not part of the state at the cutoff and changes nothing there.
+#[test]
+fn quarantined_record_after_the_cutoff_leaves_the_state_at_the_cutoff() {
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete"}});
+    let (events, stubs) = quarantine_case("2026-12-20T09:00:00Z");
+    let (out, c) = call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": events, "quarantined": stubs, "cutoff": "2026-12-20T00:10:00Z", "completeness": complete}));
+    assert_eq!(c, 0, "{out}");
+    for f in out["ok"]["reconcile"]["findings"].as_array().unwrap() {
+        assert_eq!(f["category"], "MATCHED", "{f}");
+    }
+}
+
+/// Within one partition with declared offsets, state follows the offset order, not event
+/// time: a replay at a later offset that re-applies an older value (older event time) is
+/// the current state.
+#[test]
+fn declared_offset_order_wins_over_event_time() {
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete"}});
+    let mut events = erp_events(&[("10482", "10")]);
+    let w = |off: &str, id: &str, qty: &str, t: &str| {
+        let mut r = raw("warehouse", "reservation", off, id, json!({"external_order_id": "10482", "line_no": "1", "reserved_qty": qty}), t);
+        r["observed_time"] = json!("2026-12-20T00:05:00Z");
+        r
+    };
+    let recs = json!([w("101", "W1", "7", "2026-12-20T00:00:30Z"), w("104", "W2", "10", "2026-12-20T00:01:30Z"), w("140", "W3", "7", "2026-12-20T00:00:30Z")]);
+    let (out, c) = call(json!({"op": "normalize", "salt": "demo", "schema": wms_schema(), "records": recs}));
+    assert_eq!(c, 0, "{out}");
+    events.extend(out["ok"]["events"].as_array().unwrap().iter().cloned());
+    let (out, c) = call(json!({"op": "pipeline", "rules": s1_eq_rules(), "events": events, "cutoff": "2026-12-20T00:10:00Z", "completeness": complete, "include_views": true}));
+    assert_eq!(c, 0, "{out}");
+    let f = &out["ok"]["reconcile"]["findings"][0];
+    assert_eq!(f["category"], "CONFIRMED_MISMATCH", "{f}");
+    assert_eq!(f["actual"], json!({"t": "dec", "v": "7"}), "{f}");
+    let wh = out["ok"]["views"].as_array().unwrap().iter().find(|v| v["logical_id"] == "order_line:10482|1").unwrap()["sources"]["warehouse"].clone();
+    assert_eq!(wh["order_basis"], "offset", "{wh}");
+}
+
+fn key_case(erp_key: &str, wms_key: &str, normalize: Option<&str>) -> Value {
+    let complete = json!({"erp": {"status": "complete"}, "warehouse": {"status": "complete"}});
+    let mut events = erp_events(&[(erp_key, "10"), ("10483", "5")]);
+    events.extend(norm_events(
+        "reservation",
+        &["external_order_id", "line_no"],
+        json!({"external_order_id": {"type": "id"}, "line_no": {"type": "id"}, "reserved_qty": {"type": "integer"}}),
+        vec![
+            raw("warehouse", "reservation", "1", "W1", json!({"external_order_id": wms_key, "line_no": "1", "reserved_qty": "10"}), "2026-12-20T00:00:05Z"),
+            raw("warehouse", "reservation", "2", "W2", json!({"external_order_id": "10483", "line_no": "1", "reserved_qty": "5"}), "2026-12-20T00:00:05Z"),
+        ],
+    ));
+    let mut rules = s1_eq_rules();
+    if let Some(n) = normalize {
+        rules["entityTypes"]["order_line"]["sources"]["erp"]["normalize"] = json!({"order_no": n});
+        rules["entityTypes"]["order_line"]["sources"]["warehouse"]["normalize"] = json!({"order_no": n});
+    }
+    let (out, c) = call(json!({"op": "pipeline", "rules": rules, "events": events, "cutoff": "2026-12-20T00:10:00Z", "completeness": complete}));
+    assert_eq!(c, 0, "{out}");
+    out
+}
+
+fn categories(out: &Value) -> std::collections::BTreeMap<String, String> {
+    out["ok"]["reconcile"]["findings"].as_array().unwrap().iter().map(|f| (f["logical_id"].as_str().unwrap().to_string(), f["category"].as_str().unwrap().to_string())).collect()
+}
+
+/// A key that differs from another only by a confusable character of another script
+/// (Cyrillic Ka for Latin K) is not proof that either record is missing: both entities are
+/// AMBIGUOUS_IDENTITY, never CONFIRMED_MISMATCH.
+#[test]
+fn confusable_keys_are_ambiguous_not_missing() {
+    let out = key_case("KND-4410", "\u{41a}ND-4410", None);
+    let got = categories(&out);
+    assert_eq!(got["order_line:KND-4410|1"], "AMBIGUOUS_IDENTITY", "{got:?}");
+    assert_eq!(got["order_line:\u{41a}ND-4410|1"], "AMBIGUOUS_IDENTITY", "{got:?}");
+    assert_eq!(got["order_line:10483|1"], "MATCHED", "{got:?}");
+    let conflicts = &out["ok"]["matching"][0]["conflicts"];
+    assert!(conflicts.as_array().unwrap().iter().any(|c| c["kind"] == "confusable_key"), "{conflicts}");
+}
+
+/// NFC and NFD spellings of one key are canonically equivalent: without an approved
+/// normalisation they are AMBIGUOUS_IDENTITY (not silently merged, not missing); with the
+/// approved `nfc` key normalisation they are one entity.
+#[test]
+fn canonically_equivalent_keys_are_ambiguous_unless_nfc_is_approved() {
+    let (nfc, nfd) = ("CAF\u{c9}-12", "CAFE\u{301}-12");
+    let got = categories(&key_case(nfc, nfd, None));
+    assert_eq!(got[&format!("order_line:{nfc}|1")], "AMBIGUOUS_IDENTITY", "{got:?}");
+    assert_eq!(got[&format!("order_line:{nfd}|1")], "AMBIGUOUS_IDENTITY", "{got:?}");
+    let got = categories(&key_case(nfc, nfd, Some("nfc")));
+    assert_eq!(got[&format!("order_line:{nfc}|1")], "MATCHED", "{got:?}");
+    assert_eq!(got.len(), 2, "{got:?}");
+}
+
+/// ASCII look-alikes (O and 0) are distinct identifiers in ASCII key schemes: they are not
+/// flagged, so the existing result (a confirmed missing record) stays.
+#[test]
+fn ascii_lookalike_keys_are_not_flagged() {
+    let got = categories(&key_case("A-10", "A-1O", None));
+    assert_eq!(got["order_line:A-10|1"], "CONFIRMED_MISMATCH", "{got:?}");
+}
