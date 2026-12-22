@@ -695,14 +695,22 @@ requirements:
   - internal/service/knowledge_time_test.go::TestGapHistoryAsOfKnowledgeTime
 - id: SF-NFR-07
   feature: 005-identity-matching
-  status: implemented
+  status: verified
+  tests:
+  - crates/match/src/lib.rs::legal_form_is_a_separate_canonical_attribute
+  - crates/match/src/lib.rs::fuzzy_legal_form_mismatch_is_not_a_candidate
+  - crates/match/src/lib.rs::fuzzy_missing_legal_form_is_unknown_not_mismatch
+  - crates/match/src/lib.rs::jaro_winkler_raw_param_and_validation
+  - crates/match/src/lib.rs::name_similarity_properties
   evidence:
   - benchmarks/results/
   - benchmarks/results/sfbench-all-20261219T112024Z.json
-  - benchmarks/results/sfbench-fuzzy-all-20261221T195657Z.json
-  - benchmarks/results/sfbench-fuzzy-all-20261221T195657Z.md
-  - benchmarks/results/sfbench-fuzzy-all-t0.95-20261221T195711Z.json
-  note: 'Exact-key coverage meets the target. Fuzzy top-1 precision is 0.947 (95% CI 0.928-0.962) at the default threshold 0.90: MEASURED_MISSED. A sensitivity run at threshold 0.95 gives 0.952 (CI lower bound 0.934), but the default is unchanged. Labels are synthetic, not reviewed candidates.'
+  - benchmarks/results/sfbench-fuzzy-holdout-20261221T235704Z.json
+  - benchmarks/results/sfbench-fuzzy-holdout-20261221T235704Z.md
+  - benchmarks/results/sfbench-fuzzy-all-20261221T235653Z.json
+  - benchmarks/results/sfbench-fuzzy-all-20261221T235653Z.md
+  - benchmarks/fuzzy-holdout.lock
+  note: Exact-key coverage meets the target. Fuzzy top-1 precision is 1.0000 on the locked holdout (95% CI 0.9854-1.0000) and on all 10 cases (CI 0.9943-1.0000) with legal-form-aware name matching (target >= 0.95). Labels are synthetic generator ground truth, not reviewed real candidates; fee-deducted payments (39 of 705 true pairs) are not proposed by design.
 - id: SF-NFR-08
   feature: 007-evidence-investigation
   status: verified

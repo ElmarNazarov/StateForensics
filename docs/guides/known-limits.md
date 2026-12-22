@@ -16,11 +16,12 @@ machine it ran on; the reference machines and clusters of the specification were
 | 1M rows per side in ≤ 10 min on 8 vCPU / 32 GiB | SF-NFR-01 | 100k and 500k rows per side (500k: 150.9 s parse + exact match + compare, exact coverage 1.0) on 8 CPUs / 15.6 GiB; the 1M run ran out of memory on that host | *open*: missed on this host, not run on the 32 GiB reference machine |
 | 5k events/s for 15 min on 3 nodes | SF-NFR-03 | 5002.8 accepted events/s for 905 s, bounded backlog, no loss (`nfr03-stream-20261221T204504Z.json`) | *mitigated*: single-Docker-host simulation (3 worker containers on one host), not a 3-node cluster |
 | p95 ≤ 10 s event-to-classification at reference load | SF-NFR-04 | p95 8.5 s, p99 11.0 s on one local node with 100k background lines per side | *mitigated*: not measured at the team reference load |
-| fuzzy-match precision ≥ 95 % | SF-NFR-07 | top-1 precision 0.947 (95 % CI 0.928–0.962) at the default threshold 0.90; 0.952 in a sensitivity run at threshold 0.95 | *open*: below target at the default policy; labels are synthetic, not reviewed candidates |
 | backup RPO ≤ 15 min / RTO ≤ 2 h | SF-NFR-18 | backup 3.9 s, restore 1.9 s, RPO bound 604 s on 3000 documents and 1000 CAS objects (file store) | *mitigated*: small dataset only; PostgreSQL, S3 and reference-size data not measured |
 | ≥ 85 % coverage on critical engine parts | SF-NFR-19 | critical set 90.5 %, Rust 91.3 %, web 99.3 %, Python 87.0 %, **Go overall 71.0 %** (`coverage-20261221.json`) | *open*: met only if the critical-set mapping in `scripts/coverage/summarize.py` is accepted as the scope |
 
-Met on the measured setup: SF-NFR-11 fresh replay 105/105 (target ≥ 95 %), SF-NFR-16 API
+Met on the measured setup: SF-NFR-07 fuzzy top-1 precision 1.0000 on the locked holdout
+(95 % CI 0.9854–1.0000; synthetic labels, and fee-deducted payments are deliberately not
+proposed, so top-1 recall is 0.949), SF-NFR-11 fresh replay 105/105 (target ≥ 95 %), SF-NFR-16 API
 p95 92 ms at 50 clients (target 500 ms; one local node, file store, load generator on the
 same machine) and SF-NFR-17 lease recovery 31.1 s (target 300 s).
 

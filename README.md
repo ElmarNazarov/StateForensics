@@ -124,7 +124,7 @@ machines or clusters of the specification):
 | SF-NFR-01: 1M rows per side ≤ 10 min (32 GiB reference) | 500k rows in 150.9 s; the 1M run ran out of memory on this host | missed here; reference not run |
 | SF-NFR-03: 5k events/s for 15 min on 3 nodes | 5002.8 events/s for 905 s | single-host simulation |
 | SF-NFR-04: event-to-classification p95 ≤ 10 s | p95 8.5 s (local node, 100k background lines) | not at team reference load |
-| SF-NFR-07: fuzzy precision ≥ 95 % | 0.947 at the default threshold | below target |
+| SF-NFR-07: fuzzy precision ≥ 95 % | 1.0000 on the locked holdout (CI 0.9854–1.0000) | met (synthetic labels) |
 | SF-NFR-11: fresh replay ≥ 95 % | 105/105 | met |
 | SF-NFR-16: API p95 ≤ 500 ms at 50 clients | 92 ms | met |
 | SF-NFR-17: lost-lease recovery ≤ 5 min | 31.1 s | met |

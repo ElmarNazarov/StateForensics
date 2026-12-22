@@ -1,0 +1,258 @@
+{
+  "environment": {
+    "cpus": 20,
+    "engine_bin": "/target/release/sf-engine",
+    "go": "go1.27.5",
+    "goarch": "amd64",
+    "goos": "linux"
+  },
+  "generated_at": "2026-12-21T23:57:04Z",
+  "holdout_digest": "sha256:cdda437e7c392a29aab07feed28e2beb4090eaab130d70a9a21fb285d5c03b3d",
+  "misses": [
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00002",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-6-00003",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00065",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-6-00075",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00092",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-6-00103",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00099",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-6-00111",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-02",
+      "doc_id": "LG-7-00029",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-7-00036",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-02",
+      "doc_id": "LG-7-00041",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-7-00054",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00010",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00012",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00019",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00024",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00022",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00027",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00032",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00031",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00100",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00113",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-04",
+      "doc_id": "LG-9-00010",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-9-00012",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-04",
+      "doc_id": "LG-9-00017",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-9-00021",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-04",
+      "doc_id": "LG-9-00102",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-9-00110",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    }
+  ],
+  "policy": {
+    "fuzzy": {
+      "blockingKeys": [
+        "day"
+      ],
+      "enabled": true,
+      "features": [
+        {
+          "field": "customer",
+          "kind": "jaro_winkler",
+          "weight": 2
+        },
+        {
+          "field": "amount",
+          "kind": "decimal_close",
+          "param": "0.01",
+          "weight": 1
+        }
+      ],
+      "margin": 0.05,
+      "maxBlockSize": 1000,
+      "maxCandidates": 5,
+      "threshold": 0.9
+    }
+  },
+  "requirement": "SF-NFR-07 (fuzzy precision on locked labelled candidates)",
+  "split": "holdout",
+  "status": "MEASURED",
+  "suite": "fuzzy",
+  "summary": {
+    "cases": 4,
+    "legacy_records": 439,
+    "positives": 274,
+    "negatives": 139,
+    "ambiguous": 26,
+    "outcomes": {
+      "ambiguous_held": 26,
+      "fn": 14,
+      "tn": 139,
+      "tp": 260
+    },
+    "top1_precision": 1,
+    "top1_precision_ci95": [
+      0.9854,
+      1
+    ],
+    "clear_winner_precision": 1,
+    "clear_winner_precision_ci95": [
+      0.9853,
+      1
+    ],
+    "top1_recall": 0.948905109489051,
+    "recall_at_k": 0.948905109489051,
+    "ambiguous_held_rate": 1,
+    "outcomes_by_kind": {
+      "case": {
+        "tp": 32
+      },
+      "deletion": {
+        "tp": 23
+      },
+      "distractor_other_business_case": {
+        "tp": 6
+      },
+      "distractor_other_business_deletion": {
+        "tp": 3
+      },
+      "distractor_other_business_exact": {
+        "tp": 4
+      },
+      "distractor_other_business_no_legal_form": {
+        "tp": 6
+      },
+      "distractor_other_business_punctuation": {
+        "tp": 6
+      },
+      "distractor_other_business_transposition": {
+        "tp": 2
+      },
+      "distractor_other_business_typo": {
+        "tp": 3
+      },
+      "distractor_sister_company_case": {
+        "tp": 1
+      },
+      "distractor_sister_company_exact": {
+        "tp": 2
+      },
+      "distractor_sister_company_no_legal_form": {
+        "tp": 3
+      },
+      "distractor_sister_company_punctuation": {
+        "tp": 4
+      },
+      "distractor_sister_company_transposition": {
+        "tp": 6
+      },
+      "distractor_sister_company_typo": {
+        "tp": 1
+      },
+      "duplicate_order": {
+        "ambiguous_held": 26
+      },
+      "exact": {
+        "tp": 37
+      },
+      "fee_deducted": {
+        "fn": 14
+      },
+      "hard_negative_amount": {
+        "tn": 34
+      },
+      "hard_negative_sister_company": {
+        "tn": 9
+      },
+      "negative_unrelated": {
+        "tn": 96
+      },
+      "no_legal_form": {
+        "tp": 35
+      },
+      "punctuation": {
+        "tp": 28
+      },
+      "transposition": {
+        "tp": 26
+      },
+      "typo": {
+        "tp": 32
+      }
+    },
+    "total_seconds": 2.639247048
+  }
+}
