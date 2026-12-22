@@ -1,3 +1,6 @@
+---
+status: verified
+---
 # 002 Projects, roles and isolation
 
 Status: see `docs/specifications/traceability.yaml`.
@@ -75,3 +78,16 @@ part; `012-operations-release`), **SF-NFR-13** (TLS listener, secret resolution;
 - Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
 - The full OIDC browser login flow (authorization code + PKCE) in the web console: the
   console signs in with a personal token; the API already accepts OIDC ID tokens for sessions.
+
+## Readiness
+
+Feature readiness before coding (SD-03); `just spec-check` verifies every ticked item.
+
+- [x] Specify — this file lists the requirement IDs, scope and non-goals
+- [x] Clarify — blocking questions are resolved in `decisions.md` (or none were raised)
+- [x] Plan — `plan.md`
+- [x] Checklist — review checklist (`checklists.md` where present, otherwise this list)
+- [x] Tasks — `tasks.md`
+- [x] Test plan — `test-plan.md` names the acceptance tests
+- [x] Acceptance — `acceptance.md`
+- [x] Analyze — `just spec-check` passes (no orphan IDs, references resolve)

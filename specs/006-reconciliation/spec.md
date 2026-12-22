@@ -1,3 +1,6 @@
+---
+status: verified
+---
 # 006 Invariants, completeness and findings
 
 Status: see `docs/specifications/traceability.yaml`.
@@ -57,3 +60,16 @@ Authority registry, invariant DSL, watermarks and windows, nine finding categori
 ## Out of scope
 
 - Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
+
+## Readiness
+
+Feature readiness before coding (SD-03); `just spec-check` verifies every ticked item.
+
+- [x] Specify — this file lists the requirement IDs, scope and non-goals
+- [x] Clarify — blocking questions are resolved in `decisions.md` (or none were raised)
+- [x] Plan — `plan.md`
+- [x] Checklist — review checklist (`checklists.md` where present, otherwise this list)
+- [x] Tasks — `tasks.md`
+- [x] Test plan — `test-plan.md` names the acceptance tests
+- [x] Acceptance — `acceptance.md`
+- [x] Analyze — `just spec-check` passes (no orphan IDs, references resolve)
