@@ -237,8 +237,8 @@ jobs:
           docker network create sf-test
           docker run -d --name sf-test-kafka --network sf-test redpandadata/redpanda:v25.2.10 redpanda start --mode dev-container --smp 1 --kafka-addr PLAINTEXT://0.0.0.0:9092 --advertise-kafka-addr PLAINTEXT://sf-test-kafka:9092
           docker run -d --name sf-test-ch --network sf-test -e CLICKHOUSE_USER=sf -e CLICKHOUSE_PASSWORD=test-only -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 clickhouse/clickhouse-server:25.8
-          for i in $(seq 1 60); do docker exec sf-test-kafka rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' && break; sleep 2; done
-          for i in $(seq 1 60); do docker exec sf-test-ch clickhouse-client --user sf --password test-only -q 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done
+          for _ in $(seq 1 60); do docker exec sf-test-kafka rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' && break; sleep 2; done
+          for _ in $(seq 1 60); do docker exec sf-test-ch clickhouse-client --user sf --password test-only -q 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done
       - name: live tests
         run: >
           docker run --rm --network sf-test -v "$PWD:/src" -w /src -e GOFLAGS=-buildvcs=false
