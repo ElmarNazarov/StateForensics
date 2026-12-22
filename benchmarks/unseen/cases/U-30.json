@@ -1,0 +1,237 @@
+{
+  "id": "U-30",
+  "family": "causal_decoy",
+  "title": "Idempotent duplicate followed by an uncaused change",
+  "description": "The order event of A-8801 (8) was delivered twice and both deliveries allocated 8 (idempotent, same value). Thirty minutes later an update with no recorded cause set the allocation to 5.",
+  "cutoff": "2026-11-24T12:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "shop",
+      "adapter": "jsonl-v1",
+      "location": "shop.jsonl",
+      "schemaVersion": "shop-v3",
+      "scope": {
+        "entityType": "order_line"
+      },
+      "keys": {
+        "order_line": [
+          "order_ref",
+          "line_no"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line_no": {
+          "type": "id"
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "evt"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "evt": "s-3001",
+        "order_ref": "A-8801",
+        "line_no": "1",
+        "quantity": "8",
+        "state": "OPEN",
+        "at": "2026-11-24T10:00:00Z"
+      },
+      {
+        "evt": "s-3002",
+        "order_ref": "A-8802",
+        "line_no": "1",
+        "quantity": "3",
+        "state": "OPEN",
+        "at": "2026-11-24T10:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "fulfil",
+      "adapter": "jsonl-v1",
+      "location": "fulfil.jsonl",
+      "schemaVersion": "fulfil-v1",
+      "scope": {
+        "entityType": "allocation"
+      },
+      "keys": {
+        "allocation": [
+          "order_ref",
+          "line"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line": {
+          "type": "id"
+        },
+        "qty_allocated": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "msg_id",
+        "causationField": "caused_by"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "msg_id": "f-3001a",
+        "order_ref": "A-8801",
+        "line": "1",
+        "qty_allocated": "8",
+        "state": "ALLOCATED",
+        "at": "2026-11-24T10:01:00Z",
+        "caused_by": "s-3001"
+      },
+      {
+        "msg_id": "f-3001b",
+        "order_ref": "A-8801",
+        "line": "1",
+        "qty_allocated": "8",
+        "state": "ALLOCATED",
+        "at": "2026-11-24T10:02:00Z",
+        "caused_by": "s-3001"
+      },
+      {
+        "msg_id": "f-3001c",
+        "order_ref": "A-8801",
+        "line": "1",
+        "qty_allocated": "5",
+        "state": "ALLOCATED",
+        "at": "2026-11-24T10:30:00Z"
+      },
+      {
+        "msg_id": "f-3002",
+        "order_ref": "A-8802",
+        "line": "1",
+        "qty_allocated": "3",
+        "state": "ALLOCATED",
+        "at": "2026-11-24T10:01:00Z",
+        "caused_by": "s-3002"
+      }
+    ]
+  },
+  "rules": {
+    "name": "shop-fulfil-allocation",
+    "version": 1,
+    "entityTypes": {
+      "order_line": {
+        "key": [
+          "order_ref",
+          "line_no"
+        ],
+        "sources": {
+          "shop": {
+            "entityType": "order_line",
+            "fieldMap": {
+              "quantity": "quantity"
+            }
+          },
+          "fulfil": {
+            "entityType": "allocation",
+            "fieldMap": {
+              "line_no": "line",
+              "allocated": "qty_allocated"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "order_line",
+        "field": "quantity",
+        "source": "shop",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "state",
+          "in": [
+            "OPEN"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "allocation-equals-ordered-quantity",
+        "version": 1,
+        "entityType": "order_line",
+        "status": "approved",
+        "description": "Fulfilment allocates exactly the ordered quantity of an open order line",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "allocated",
+              "source": "fulfil"
+            },
+            {
+              "authority": "quantity"
+            }
+          ]
+        },
+        "lagSeconds": 60,
+        "requires": [
+          "shop",
+          "fulfil"
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "order_line:A-8801|1": "CONFIRMED_MISMATCH",
+      "order_line:A-8802|1": "MATCHED"
+    },
+    "cause": "abstain",
+    "focus": "order_line:A-8801|1",
+    "knowable": true,
+    "rationale": "The duplicate delivery was idempotent and left the right value; the divergence comes from a later change with no observed cause. Naming duplicate processing as the mechanism would be unsupported."
+  },
+  "baseline": {
+    "entityType": "order_line",
+    "left": {
+      "key": [
+        "order_ref",
+        "line_no"
+      ],
+      "value": "quantity"
+    },
+    "right": {
+      "key": [
+        "order_ref",
+        "line"
+      ],
+      "value": "qty_allocated"
+    }
+  }
+}

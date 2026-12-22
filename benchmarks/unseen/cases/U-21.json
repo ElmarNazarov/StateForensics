@@ -1,0 +1,236 @@
+{
+  "id": "U-21",
+  "family": "dst_boundary_cutoff",
+  "title": "Ambiguous fall-back local time with dstPolicy latest",
+  "description": "Fulfilment stamps local Europe/Berlin time without an offset. The allocation of 5 is stamped 2026-10-25 02:30, which occurs twice (00:30Z and 01:30Z). The cutoff is 01:00Z; the order changed to 5 at 00:10Z. dstPolicy is latest.",
+  "cutoff": "2026-10-25T01:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "shop",
+      "adapter": "jsonl-v1",
+      "location": "shop.jsonl",
+      "schemaVersion": "shop-v3",
+      "scope": {
+        "entityType": "order_line"
+      },
+      "keys": {
+        "order_line": [
+          "order_ref",
+          "line_no"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line_no": {
+          "type": "id"
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "evt"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "evt": "s-U-21-a",
+        "order_ref": "A-8101",
+        "line_no": "1",
+        "quantity": "2",
+        "state": "OPEN",
+        "at": "2026-10-24T20:55:00Z"
+      },
+      {
+        "evt": "s-U-21-b",
+        "order_ref": "A-8101",
+        "line_no": "1",
+        "quantity": "5",
+        "state": "OPEN",
+        "at": "2026-10-25T00:10:00Z"
+      },
+      {
+        "evt": "s-U-21-c",
+        "order_ref": "A-8102",
+        "line_no": "1",
+        "quantity": "9",
+        "state": "OPEN",
+        "at": "2026-10-24T21:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "fulfil",
+      "adapter": "jsonl-v1",
+      "location": "fulfil.jsonl",
+      "schemaVersion": "fulfil-v1",
+      "scope": {
+        "entityType": "allocation"
+      },
+      "keys": {
+        "allocation": [
+          "order_ref",
+          "line"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line": {
+          "type": "id"
+        },
+        "qty_allocated": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "msg_id",
+        "causationField": "caused_by"
+      },
+      "time": {
+        "observedZone": "Europe/Berlin",
+        "eventTimeField": "at",
+        "dstPolicy": "latest"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "msg_id": "f-U-21-a",
+        "order_ref": "A-8101",
+        "line": "1",
+        "qty_allocated": "2",
+        "state": "ALLOCATED",
+        "at": "2026-10-24T23:00:00",
+        "caused_by": "s-U-21-a"
+      },
+      {
+        "msg_id": "f-U-21-b",
+        "order_ref": "A-8101",
+        "line": "1",
+        "qty_allocated": "5",
+        "state": "ALLOCATED",
+        "at": "2026-10-25T02:30:00",
+        "caused_by": "s-U-21-b"
+      },
+      {
+        "msg_id": "f-U-21-c",
+        "order_ref": "A-8102",
+        "line": "1",
+        "qty_allocated": "9",
+        "state": "ALLOCATED",
+        "at": "2026-10-24T23:05:00",
+        "caused_by": "s-U-21-c"
+      }
+    ]
+  },
+  "rules": {
+    "name": "shop-fulfil-allocation",
+    "version": 1,
+    "entityTypes": {
+      "order_line": {
+        "key": [
+          "order_ref",
+          "line_no"
+        ],
+        "sources": {
+          "shop": {
+            "entityType": "order_line",
+            "fieldMap": {
+              "quantity": "quantity"
+            }
+          },
+          "fulfil": {
+            "entityType": "allocation",
+            "fieldMap": {
+              "line_no": "line",
+              "allocated": "qty_allocated"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "order_line",
+        "field": "quantity",
+        "source": "shop",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "state",
+          "in": [
+            "OPEN"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "allocation-equals-ordered-quantity",
+        "version": 1,
+        "entityType": "order_line",
+        "status": "approved",
+        "description": "Fulfilment allocates exactly the ordered quantity of an open order line",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "allocated",
+              "source": "fulfil"
+            },
+            {
+              "authority": "quantity"
+            }
+          ]
+        },
+        "lagSeconds": 60,
+        "requires": [
+          "shop",
+          "fulfil"
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "order_line:A-8101|1": "CONFIRMED_MISMATCH",
+      "order_line:A-8102|1": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "The declared policy resolves 02:30 to 01:30Z, after the cutoff: at the cutoff the allocation was 2 against an order of 5 changed 50 minutes earlier (lag 60 s)."
+  },
+  "baseline": {
+    "entityType": "order_line",
+    "left": {
+      "key": [
+        "order_ref",
+        "line_no"
+      ],
+      "value": "quantity"
+    },
+    "right": {
+      "key": [
+        "order_ref",
+        "line"
+      ],
+      "value": "qty_allocated"
+    }
+  }
+}
