@@ -59,11 +59,13 @@ func main() {
 	replay := flag.Bool("replay", false, "also export every exportable finding and replay it fresh (SF-NFR-11); writes a replay-<split>-<time> artifact")
 	suiteName := flag.String("suite", "labelled", "labelled | fuzzy | unseen")
 	check := flag.Bool("check", false, "unseen suite: validate the fixtures (sources, ingest, rules) without reconciling")
+	label := flag.String("label", "", "unseen suite: label of a run that is not the first, blind one (goes into the artifact name)")
+	note := flag.String("note", "", "unseen suite: note stored with a labelled run")
 	fuzzyThreshold := flag.Float64("fuzzy-threshold", 0, "fuzzy suite: override the policy threshold (sensitivity run)")
 	flag.Parse()
 
 	if *suiteName == "unseen" {
-		runUnseenSuite(*outDir, *lock, *check)
+		runUnseenSuite(*outDir, *lock, *check, *label, *note)
 		return
 	}
 	if *suiteName == "fuzzy" {
