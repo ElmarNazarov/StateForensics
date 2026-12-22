@@ -1229,6 +1229,92 @@ paths:
             "application/problem+json":
               schema:
                 $ref: "#/components/schemas/Problem"
+  "/v1/ops/audit/verify":
+    get:
+      tags:
+        - "ops"
+      summary: "Verify the audit trail: hash chain, signed retention checkpoint and signed head anchors (status verified, unanchored, tampered or key_unavailable)"
+      operationId: "get_v1_ops_audit_verify"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/AuditVerification"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED) (global admin required)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/ops/audit/anchor":
+    post:
+      tags:
+        - "ops"
+      summary: "Sign the current audit chain head with the deployment key now (409 when the chain is empty)"
+      operationId: "post_v1_ops_audit_anchor"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/AuditAnchor"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED) (global admin required)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
   "/v1/projects":
     post:
       tags:
@@ -7058,6 +7144,85 @@ components:
           type: "array"
           items:
             type: "string"
+    AuditVerification:
+      type: "object"
+      required:
+        - "status"
+        - "ok"
+        - "events"
+        - "head_seq"
+        - "checkpoint_seq"
+        - "anchors"
+        - "untrusted_anchors"
+        - "anchored_seq"
+        - "unanchored_events"
+      properties:
+        status:
+          type: "string"
+          enum:
+            - "verified"
+            - "unanchored"
+            - "tampered"
+            - "key_unavailable"
+        ok:
+          type: "boolean"
+        reason:
+          type: "string"
+        events:
+          type: "integer"
+        head_seq:
+          type: "integer"
+        head_hash:
+          type: "string"
+        checkpoint_seq:
+          type: "integer"
+        anchors:
+          type: "integer"
+        untrusted_anchors:
+          type: "integer"
+        anchored_seq:
+          type: "integer"
+        anchored_at:
+          type: "string"
+          format: "date-time"
+        anchor_key_id:
+          type: "string"
+        unanchored_events:
+          type: "integer"
+        key_id:
+          type: "string"
+    AuditAnchor:
+      type: "object"
+      required:
+        - "seq"
+        - "hash"
+        - "time"
+        - "reason"
+        - "key_id"
+        - "public_key"
+        - "signature"
+      properties:
+        seq:
+          type: "integer"
+        hash:
+          type: "string"
+        time:
+          type: "string"
+          format: "date-time"
+        reason:
+          type: "string"
+          enum:
+            - "interval"
+            - "on_demand"
+            - "backup"
+            - "restore"
+            - "shutdown"
+        key_id:
+          type: "string"
+        public_key:
+          type: "string"
+        signature:
+          type: "string"
     ReplayResult:
       type: "object"
       properties:

@@ -209,6 +209,8 @@ func (s *Service) Backup(ctx context.Context, w io.Writer) error {
 	if err := s.requireAdmin(ctx); err != nil {
 		return err
 	}
+	// The backup then carries a signed anchor over its whole audit chain.
+	s.anchorBestEffort(ctx, "backup")
 	if err := s.Store.Backup(ctx, w); err != nil {
 		return err
 	}
@@ -218,7 +220,7 @@ func (s *Service) Backup(ctx context.Context, w io.Writer) error {
 }
 
 // Restore replaces the metadata store with a backup. The backup must be well-formed and its
-// audit trail an unbroken hash chain. Restore replaces the audit trail too, so the replaced
+// audit trail an unbroken hash chain that matches its signed anchors. Restore replaces the audit trail too, so the replaced
 // chain is first archived in CAS (restricted) and an ops.restore event, chained after the
 // restored head, records the backup digest, the replaced head and the archive digest.
 func (s *Service) Restore(ctx context.Context, r io.Reader) error {
@@ -258,7 +260,10 @@ func (s *Service) Restore(ctx context.Context, r io.Reader) error {
 	}
 	// A backup whose audit chain was pruned starts at a checkpoint; it must carry this
 	// deployment's signature, so a forged checkpoint cannot hide removed events.
+	// Its signed audit anchors must verify and match its chain, so a backup whose history was
+	// rewritten under an anchor is refused.
 	vctx := storage.WithCheckpointVerifier(ctx, func(cp storage.AuditCheckpoint) error { return s.VerifyAuditCheckpoint(ctx, cp) })
+	vctx = storage.WithAnchorVerifier(vctx, func(a storage.AuditAnchor) error { return s.VerifyAuditAnchor(ctx, a) })
 	if err := s.Store.Restore(vctx, bytes.NewReader(b)); err != nil {
 		if errors.Is(err, storage.ErrInvalidBackup) {
 			return Invalid("%v", err)
@@ -266,6 +271,7 @@ func (s *Service) Restore(ctx context.Context, r io.Reader) error {
 		return err
 	}
 	s.audit(ctx, storage.GlobalProject, "ops.restore", cas.Digest(b), detail)
+	s.anchorBestEffort(ctx, "restore")
 	return nil
 }
 
