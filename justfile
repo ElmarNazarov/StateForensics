@@ -246,6 +246,13 @@ go-test-service: engine
 # Formatting, lints, vet and the full test suite: what every change must pass.
 verify: lint go-vet test
 
+# Cross-cutting suites (tests/contract, tests/e2e, tests/security, tests/recovery): every
+# contract suite against every implementation, the CLI end to end, cross-project and at-rest
+# security, worker loss, graceful drain. Their PostgreSQL parts run in go-test-pg.
+test-suites: engine
+    {{go_run}} go vet ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
+    {{go_run}} go test -count=1 ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
+
 # Unit tests of the spec gates: feature readiness (SD-03) and the test-first rule (SD-05).
 spec-test:
     {{py_run}} sh -c "apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git >/dev/null && pip install -q pyyaml pytest && python -m pytest -q -p no:cacheprovider scripts/spec"
