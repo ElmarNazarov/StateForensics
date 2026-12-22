@@ -255,3 +255,7 @@ bench-unseen: engine
 # Validate the unseen fixtures (sources, ingest, rule sets) without reconciling.
 bench-unseen-check: engine
     {{go_run}} go run ./benchmarks/sfbench -suite unseen -check
+
+# Unit tests of the adapters/ and labs/ catalog drift check (scripts/spec/layout.py, run by spec-check).
+spec-layout-test:
+    {{spec_run}} test_layout.py

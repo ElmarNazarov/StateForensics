@@ -1,0 +1,77 @@
+name: Bug report
+description: Something does not behave as the specification or the documentation says.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report vulnerabilities here; use private reporting (see SECURITY.md).
+        Use synthetic data only. Never paste credentials, tokens or real customer data.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Commit SHA or release, and how you installed it (local CLI, Compose, Helm, image tag).
+      placeholder: "e245e96, Compose"
+    validations:
+      required: true
+  - type: input
+    id: requirements
+    attributes:
+      label: Requirement IDs
+      description: SF-FR / SF-NFR / SF-T / SD IDs from docs/specifications/technical-specification.md that this violates, if known.
+      placeholder: "SF-FR-12, SF-NFR-09"
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Sources / adapters
+        - Engine (matching, reconciliation, evidence graph)
+        - Recovery plan or lab
+        - Bundles and replay
+        - API / CLI / MCP / SDK
+        - Web UI
+        - Auth and access
+        - Deployment (Compose, Helm, image)
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: OS and architecture, Docker version where relevant.
+      placeholder: "Windows 11 x64, Docker 28"
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Commands, source specs and rules with synthetic data. A failing test or an example from examples/ is best.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What should happen, with a link to the specification or guide that says so.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: What happened. Include the error code, CLI exit code or finding category, and sanitized logs.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: The report contains no credentials, tokens or real customer data.
+          required: true
+        - label: I searched existing issues and docs/guides/known-limits.md.
+          required: true
