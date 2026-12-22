@@ -1,3 +1,6 @@
+---
+status: implemented
+---
 # 017 Plugin sandbox, registry and scheduled alerts
 
 Status: see `docs/specifications/traceability.yaml` (SF-FR-37 is mapped to
@@ -55,3 +58,16 @@ Status: see `docs/specifications/traceability.yaml` (SF-FR-37 is mapped to
 - Push delivery of alerts (webhooks, e-mail, chat): deliberately absent.
 - Connector plugins: source adapters stay built in.
 - Plugin network or filesystem access of any kind.
+
+## Readiness
+
+Feature readiness before coding (SD-03); `just spec-check` verifies every ticked item.
+
+- [x] Specify — this file lists the requirement IDs, scope and non-goals
+- [x] Clarify — blocking questions are resolved in `decisions.md` (or none were raised)
+- [x] Plan — `plan.md`
+- [x] Checklist — review checklist (`checklists.md` where present, otherwise this list)
+- [x] Tasks — `tasks.md`
+- [x] Test plan — `test-plan.md` names the acceptance tests
+- [x] Acceptance — `acceptance.md`
+- [x] Analyze — `just spec-check` passes (no orphan IDs, references resolve)

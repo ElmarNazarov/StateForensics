@@ -1,3 +1,6 @@
+---
+status: verified
+---
 # 009 Case bundles and offline replay
 
 Status: see `docs/specifications/traceability.yaml`.
@@ -49,3 +52,16 @@ finding's recovery plans.
 
 - Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
 - Differential privacy: tokens reveal equality of identifiers; counts and timing stay visible.
+
+## Readiness
+
+Feature readiness before coding (SD-03); `just spec-check` verifies every ticked item.
+
+- [x] Specify — this file lists the requirement IDs, scope and non-goals
+- [x] Clarify — blocking questions are resolved in `decisions.md` (or none were raised)
+- [x] Plan — `plan.md`
+- [x] Checklist — review checklist (`checklists.md` where present, otherwise this list)
+- [x] Tasks — `tasks.md`
+- [x] Test plan — `test-plan.md` names the acceptance tests
+- [x] Acceptance — `acceptance.md`
+- [x] Analyze — `just spec-check` passes (no orphan IDs, references resolve)
