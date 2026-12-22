@@ -137,6 +137,9 @@ impl FuzzyCfg {
             if !FUZZY_FEATURE_KINDS.contains(&f.kind.as_str()) {
                 out.push(format!("fuzzy feature {}: unknown kind '{}'", f.field, f.kind));
             }
+            if f.kind == "jaro_winkler" && f.param.as_deref().is_some_and(|p| p != "raw") {
+                out.push(format!("fuzzy feature {}: jaro_winkler takes no parameter except 'raw'", f.field));
+            }
             if !(f.weight.is_finite() && f.weight > 0.0) {
                 out.push(format!("fuzzy feature {}: weight must be positive", f.field));
             }
@@ -521,6 +524,74 @@ fn ext_matches(ext: &str, vals: &[&Value], parts: &[String]) -> bool {
         })
 }
 
+/// Legal-form spellings (lower case, dots removed) and their canonical form. A legal form is
+/// a separate attribute of an organisation name: two companies whose trading names agree but
+/// whose legal forms differ are distinct legal entities (sister companies), not a typo.
+const LEGAL_FORMS: &[(&str, &str)] = &[
+    ("llc", "LLC"),
+    ("ltd", "LTD"),
+    ("limited", "LTD"),
+    ("plc", "PLC"),
+    ("inc", "INC"),
+    ("incorporated", "INC"),
+    ("corp", "CORP"),
+    ("corporation", "CORP"),
+    ("gmbh", "GMBH"),
+    ("ag", "AG"),
+    ("kg", "KG"),
+    ("sa", "SA"),
+    ("sarl", "SARL"),
+    ("srl", "SRL"),
+    ("spa", "SPA"),
+    ("bv", "BV"),
+    ("nv", "NV"),
+    ("oy", "OY"),
+    ("ooo", "OOO"),
+    ("ao", "AO"),
+    ("pao", "PAO"),
+];
+
+/// Factor applied to the trading-name similarity when both names carry a legal form and the
+/// canonical forms differ. With it a sister company can never reach the usual review
+/// thresholds on the name alone (it scores at most half of an identical name).
+pub const LEGAL_FORM_MISMATCH_FACTOR: f64 = 0.5;
+
+/// An organisation name split into its normalised trading name and canonical legal form.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrgName {
+    /// Lower case, dots removed, other punctuation as spaces, whitespace collapsed; without
+    /// the trailing legal form.
+    pub base: String,
+    /// Canonical legal form of the last token, if it is one and a trading name precedes it.
+    pub form: Option<&'static str>,
+}
+
+impl OrgName {
+    pub fn parse(s: &str) -> OrgName {
+        let cleaned: String = s.to_lowercase().chars().filter(|c| *c != '.').map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+        let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+        if let Some((last, head)) = tokens.split_last().filter(|(_, head)| !head.is_empty())
+            && let Some((_, canon)) = LEGAL_FORMS.iter().find(|(spelling, _)| spelling == last)
+        {
+            return OrgName { base: head.join(" "), form: Some(canon) };
+        }
+        OrgName { base: tokens.join(" "), form: None }
+    }
+}
+
+/// Legal-form-aware name similarity (the default `jaro_winkler` feature): Jaro-Winkler over
+/// the normalised trading names; a missing legal form on either side is unknown (no
+/// penalty); two different canonical legal forms scale the similarity by
+/// [`LEGAL_FORM_MISMATCH_FACTOR`]. Symmetric and deterministic.
+pub fn name_similarity(a: &str, b: &str) -> f64 {
+    let (x, y) = (OrgName::parse(a), OrgName::parse(b));
+    let s = strsim::jaro_winkler(&x.base, &y.base);
+    match (x.form, y.form) {
+        (Some(p), Some(q)) if p != q => s * LEGAL_FORM_MISMATCH_FACTOR,
+        _ => s,
+    }
+}
+
 fn score(r: &MatchRecord, t: &MatchRecord, lid: &str, fz: &FuzzyCfg) -> Candidate {
     let mut comps = BTreeMap::new();
     let mut total = 0.0;
@@ -543,7 +614,8 @@ fn feature(a: &Value, b: &Value, kind: &str, param: Option<&str>) -> f64 {
     }
     match kind {
         "exact" => (a == b) as u8 as f64,
-        "jaro_winkler" => strsim::jaro_winkler(&a.to_string().to_lowercase(), &b.to_string().to_lowercase()),
+        "jaro_winkler" if param == Some("raw") => strsim::jaro_winkler(&a.to_string().to_lowercase(), &b.to_string().to_lowercase()),
+        "jaro_winkler" => name_similarity(&a.to_string(), &b.to_string()),
         "decimal_close" => match (a.as_decimal(), b.as_decimal()) {
             (Some((x, ux)), Some((y, uy))) if ux == uy => {
                 let tol: rust_decimal::Decimal = param.and_then(|p| p.parse().ok()).unwrap_or_default();
@@ -692,6 +764,86 @@ mod tests {
             other => panic!("expected ambiguous, got {other:?}"),
         }
         assert_eq!(out.stats.fuzzy_limit_hits, 1);
+    }
+
+    /// The benchmark-shaped policy: payer name (weight 2) and amount within 0.01 (weight 1).
+    fn payer_cfg() -> FuzzyCfg {
+        FuzzyCfg {
+            enabled: true,
+            blocking_keys: vec!["day".into()],
+            features: vec![
+                FuzzyFeature { field: "customer".into(), kind: "jaro_winkler".into(), weight: 2.0, param: None },
+                FuzzyFeature { field: "amount".into(), kind: "decimal_close".into(), weight: 1.0, param: Some("0.01".into()) },
+            ],
+            threshold: 0.9,
+            margin: 0.05,
+            max_candidates: 5,
+            max_block_size: 1000,
+        }
+    }
+
+    fn payer_run(payer: &str, orders: &[(&str, &str)]) -> MatchOutput {
+        let dec = |s: &str| Value::dec(rust_decimal::Decimal::from_str_exact(s).unwrap(), None);
+        let mut records = vec![rec("p", "legacy", "LG-1", &[("customer", Value::str(payer)), ("amount", dec("100.00")), ("day", Value::str("2026-11-02"))])];
+        for (no, name) in orders {
+            records.push(rec(&format!("o{no}"), "erp", no, &[("order_no", Value::id(*no)), ("customer", Value::str(*name)), ("amount", dec("100.00")), ("day", Value::str("2026-11-02"))]));
+        }
+        let legacy = SourceMapping { use_crosswalk: true, ..Default::default() };
+        run(&MatchInput { entity_type: et(&[("erp", SourceMapping::default()), ("legacy", legacy)]), records, crosswalk: vec![], fuzzy: Some(payer_cfg()), as_of: None, parent_entity_type: None })
+    }
+
+    /// Legal forms are read from the last token only, spelled variants share one canonical
+    /// form, and a bare legal form is a name, not a form.
+    #[test]
+    fn legal_form_is_a_separate_canonical_attribute() {
+        let p = OrgName::parse("Arden  Foods L.L.C.");
+        assert_eq!((p.base.as_str(), p.form), ("arden foods", Some("LLC")));
+        assert_eq!(OrgName::parse("ARDEN FOODS LIMITED").form, OrgName::parse("Arden Foods Ltd.").form);
+        assert_eq!(OrgName::parse("Arden Foods").form, None);
+        assert_eq!(OrgName::parse("Ltd").base, "ltd");
+        assert_eq!(OrgName::parse("Ltd").form, None);
+        assert_eq!(OrgName::parse("Limited Edition Foods").form, None, "only a trailing token is a legal form");
+    }
+
+    /// SF-NFR-07: a sister company (same trading name, another legal form) is a different
+    /// legal entity: it is not a candidate even with the same amount on the same day.
+    #[test]
+    fn fuzzy_legal_form_mismatch_is_not_a_candidate() {
+        let out = payer_run("Arden Foods Ltd", &[("1", "Arden Foods LLC")]);
+        assert!(out.review_queue.is_empty(), "{:?}", out.review_queue);
+        assert!(matches!(&out.assignments["p"], Assignment::Unmatched { .. }), "{:?}", out.assignments["p"]);
+        // With the true company present it is the clear winner, the sister is not proposed.
+        let out = payer_run("ARDEN FOODS LIMITED.", &[("1", "Arden Foods LLC"), ("2", "Arden Foods Ltd")]);
+        let ids: Vec<&str> = out.review_queue.iter().map(|c| c.logical_id.as_str()).collect();
+        assert_eq!(ids, vec!["order:2"]);
+        assert!(matches!(&out.assignments["p"], Assignment::Ambiguous { reason, .. } if reason == "fuzzy_requires_review"), "{:?}", out.assignments["p"]);
+    }
+
+    /// A payer typed without its legal form is unknown, not a mismatch: it still matches, and
+    /// when both sister companies are in the block nothing tells them apart, so the record is
+    /// held for review without a clear winner (never resolved by the legal form it lacks).
+    #[test]
+    fn fuzzy_missing_legal_form_is_unknown_not_mismatch() {
+        let out = payer_run("Arden Foods", &[("1", "Arden Foods GmbH")]);
+        assert_eq!(out.review_queue.len(), 1);
+        assert_eq!(out.review_queue[0].components["customer"], 1.0);
+        let out = payer_run("Arden Foods", &[("1", "Arden Foods GmbH"), ("2", "Arden Foods BV")]);
+        assert!(matches!(&out.assignments["p"], Assignment::Ambiguous { reason, .. } if reason == "fuzzy_margin_insufficient"), "{:?}", out.assignments["p"]);
+    }
+
+    /// `param: "raw"` keeps plain lower-case Jaro-Winkler over the whole string (opt-out for
+    /// fields that are not organisation names); any other parameter is refused.
+    #[test]
+    fn jaro_winkler_raw_param_and_validation() {
+        let s = |a: &str, b: &str, p: Option<&str>| feature(&Value::str(a), &Value::str(b), "jaro_winkler", p);
+        assert_eq!(s("Acme Ltd", "Acme LLC", Some("raw")), strsim::jaro_winkler("acme ltd", "acme llc"));
+        assert!(s("Acme Ltd", "Acme LLC", None) <= LEGAL_FORM_MISMATCH_FACTOR);
+        let mut cfg = payer_cfg();
+        assert!(cfg.problems().is_empty(), "{:?}", cfg.problems());
+        cfg.features[0].param = Some("raw".into());
+        assert!(cfg.problems().is_empty());
+        cfg.features[0].param = Some("fuzzy".into());
+        assert!(cfg.problems().iter().any(|p| p.contains("jaro_winkler")), "{:?}", cfg.problems());
     }
 
     fn fuzzy_cfg(max_candidates: usize, max_block_size: usize) -> FuzzyCfg {
@@ -889,6 +1041,23 @@ mod tests {
     }
 
     proptest::proptest! {
+
+        /// Name similarity is symmetric, within 0..=1, 1 for identical names, and a legal-form
+        /// mismatch caps it at the declared factor however close the trading names are.
+        #[test]
+        fn name_similarity_properties(a in "q[a-z]{0,7}( q[a-z]{0,7})?", b in "q[a-z]{0,7}( q[a-z]{0,7})?", fa in 0usize..6, fb in 0usize..6) {
+            let forms = ["LLC", "Ltd", "GmbH", "Inc", "SA", "BV"];
+            let (x, y) = (format!("{a} {}", forms[fa]), format!("{b} {}", forms[fb]));
+            let s = name_similarity(&x, &y);
+            proptest::prop_assert_eq!(s, name_similarity(&y, &x));
+            proptest::prop_assert!((0.0..=1.0).contains(&s));
+            proptest::prop_assert_eq!(name_similarity(&x, &x.to_uppercase()), 1.0);
+            if fa != fb {
+                proptest::prop_assert!(s <= LEGAL_FORM_MISMATCH_FACTOR, "{} vs {}: {}", x, y, s);
+            }
+            // Dropping the legal form on one side never makes a name less similar to itself.
+            proptest::prop_assert_eq!(name_similarity(&a, &x), 1.0);
+        }
         #[test]
         fn never_merges_distinct_external_ids_from_one_source(ids in proptest::collection::btree_set("[a-c]{1,2}", 1..8)) {
             let m = SourceMapping { normalize: [("order_no".to_string(), "upper".to_string())].into(), ..Default::default() };

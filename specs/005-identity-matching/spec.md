@@ -31,6 +31,10 @@ Composite logical keys, versioned crosswalk, bounded fuzzy candidates that never
   `fuzzy_block_over_limit`. Every cap, block limit and missing-blocking-key case is reported
   in `fuzzy_limits` (part of the match digest).
 
+- **Legal form in names (SF-NFR-07, D-005-4).** The default `jaro_winkler` feature reads a
+  trailing legal form as a separate canonical attribute: different legal forms are different
+  companies (similarity × 0.5); a missing form is unknown. `param: "raw"` opts out.
+
 ## Out of scope
 
 - Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).

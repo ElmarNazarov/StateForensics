@@ -38,3 +38,28 @@ wrong; a global block is the quadratic cross join SF-NFR-02 forbids.
 `FuzzyCfg`, `FuzzyFeature`, `ParentRef`, `MatchingSpec`, `EntityTypeSpec` and source
 bindings refuse unknown fields; `validate_rules` checks feature kinds, positive weights,
 `threshold`/`margin` in 0..1, `maxCandidates` 1..1000 and `maxBlockSize` 1..100000.
+
+## D-005-4 Legal form is a separate attribute of an organisation name
+
+The default `jaro_winkler` feature compares organisation names. Both names are normalised
+(lower case, dots removed, other punctuation as spaces, whitespace collapsed); a trailing
+token that is a known legal-form spelling (LLC, Ltd/Limited, PLC, Inc, Corp, GmbH, AG, KG, SA,
+SARL, SRL, SpA, BV, NV, Oy, OOO, AO, PAO), preceded by a non-empty trading name, becomes a
+canonical legal-form attribute. Jaro-Winkler is computed over the trading names. When both
+names carry a legal form and the canonical forms differ, the similarity is multiplied by
+`LEGAL_FORM_MISMATCH_FACTOR` (0.5): same trading name, different legal form means a
+different legal entity (a sister company), not a typo. A missing legal form on either side is
+unknown and not penalised, so a payer typed without its form still matches, and when two
+sister companies are both in the block such a record has no clear winner and is held for
+review (`fuzzy_margin_insufficient`). `param: "raw"` keeps the previous plain lower-case
+Jaro-Winkler over the whole string (for fields that are not organisation names); any other
+parameter is refused by rule validation. The comparison is symmetric and deterministic; block
+caps, candidate caps and fail-closed behaviour are unchanged, and amount tolerance is not
+touched (a payment net of a bank fee beyond the declared tolerance stays a miss; no implicit
+fee allowance).
+
+*Why:* the fuzzy suite (SF-NFR-07) measured top-1 precision 0.9472 with the plain string
+similarity; every false proposal was a sister company whose name differed only in the legal
+form, which plain Jaro-Winkler scores above 0.9. Measured after the change:
+`benchmarks/results/sfbench-fuzzy-all-20261221T235653Z.md` and
+`benchmarks/results/sfbench-fuzzy-holdout-20261221T235704Z.md`.
