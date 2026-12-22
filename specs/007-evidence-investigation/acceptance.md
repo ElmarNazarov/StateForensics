@@ -22,8 +22,8 @@ No item is `accepted` yet: acceptance needs an independent reviewer (SD-08).
 
 ## Open gaps
 
-- EXPERIMENT_SUPPORTED is still unreachable in the product (SF-T-21, SF-FR-22). The lab trial
-  that would reproduce a cause belongs to the recovery-lab work; `explain` keeps accepting
+- SF-FR-22 and SF-T-21 moved to `specs/014-lab-experiments/`: `EXPERIMENT_SUPPORTED` is reached
+  only through an approved, reproduced cause-injection lab experiment; `explain` keeps accepting
   `Experiment` unchanged.
 - In the service, a linked sibling that matched shows as `no_finding`, because MATCHED findings
   are not stored. It is counted as undetermined, never as unaffected.

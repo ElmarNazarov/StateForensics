@@ -4,9 +4,9 @@ No item is `accepted` yet: acceptance needs an independent reviewer (SD-08).
 
 ## Open gaps
 
-- The Kafka connector path (ListOffsets, exact-offset consumption, read-committed) is tested
-  only through the JSONL fixture path, which shares the watermark, gap and caught-up logic.
-  No live-broker test was run.
+- The Kafka connector path (ListOffsets, exact-offset consumption) runs against a single-node
+  Redpanda broker in the CI job `team-profile` (`TestKafkaLiveReadOnlyResume`); the watermark,
+  gap and caught-up logic is otherwise tested through the JSONL fixture path.
 - Transactional topics whose tail is a control marker can stay `partial` until a newer
   record arrives.
 - `investigate` uses the knowledge time "now", not the reconciliation's `known_at`.
