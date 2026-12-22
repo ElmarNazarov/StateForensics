@@ -7,6 +7,10 @@
 - `scripts/spec/check.py`
 - `scripts/spec/contracts.py`
 - `scripts/spec/release_check.py`
+- `scripts/spec/readiness.py` — feature readiness gate (SD-03), called by `check.py`
+- `scripts/spec/test_first.py` — test-first rule for pull requests (SD-05, SD-10)
+- `.github/workflows/sdd.yml` — runs both on every pull request
+- `docs/guides/spec-process.md` — how the gates work and which checks protect `main`
 
 ## Contracts
 
