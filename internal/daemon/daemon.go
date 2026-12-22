@@ -51,7 +51,38 @@ func Worker(ctx context.Context, svc *service.Service, owner string, concurrency
 	if svc.Cfg.BackupDir != "" {
 		go every(ctx, backupInterval(svc), func() { scheduledBackup(ctx, svc, owner) })
 	}
+	go every(ctx, anchorInterval(svc), func() { intervalAnchor(ctx, svc, owner) })
 	svc.Jobs.Run(ctx, owner, concurrency)
+	// After the drain: sign the head once more, so nothing written before the stop is left
+	// without a signed anchor.
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if a, err := svc.AnchorAudit(sctx, "shutdown"); err != nil {
+		slog.Error("audit anchor at shutdown failed", "err", err)
+	} else if a.Seq > 0 {
+		slog.Info("audit head anchored at shutdown", "seq", a.Seq, "key_id", a.KeyID)
+	}
+}
+
+func anchorInterval(svc *service.Service) time.Duration {
+	if svc.Cfg.AuditAnchorInterval > 0 {
+		return svc.Cfg.AuditAnchorInterval
+	}
+	return service.DefaultAuditAnchorInterval
+}
+
+// intervalAnchor signs the audit chain head (§11). Several workers share one store: a lease
+// held for most of the interval lets one of them anchor per interval. A failure (no signing
+// key) is logged every interval; GET /v1/ops/audit/verify reports the unanchored events.
+func intervalAnchor(ctx context.Context, svc *service.Service, owner string) {
+	iv := anchorInterval(svc)
+	ok, err := svc.Store.AcquireLease(ctx, "ops:audit-anchor", owner, iv-iv/10)
+	if err != nil || !ok {
+		return
+	}
+	if _, err := svc.AnchorAudit(ctx, "interval"); err != nil && ctx.Err() == nil {
+		slog.Error("audit anchor failed", "err", err)
+	}
 }
 
 func backupInterval(svc *service.Service) time.Duration {
