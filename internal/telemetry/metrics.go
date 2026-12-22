@@ -49,6 +49,7 @@ func enum(name string, values ...string) LabelRule { return LabelRule{Name: name
 // Bounded value sets. Tests in internal/service check they cover the service's own enums.
 var (
 	JobKinds      = []string{"ingest", "reconcile", "rehearse", "experiment"}
+	Pools         = []string{"core", "lab"}
 	JobStates     = []string{"QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED"}
 	ErrorCodes    = []string{"none", "INVALID_INPUT", "POLICY_DENIED", "APPROVAL_REQUIRED", "CONFLICT", "RESOURCE_LIMIT", "UNSUPPORTED", "INCONCLUSIVE", "INTERNAL_ERROR", "NOT_FOUND", "UNAUTHENTICATED"}
 	SourceStates  = []string{"CREATED", "VALIDATING", "SNAPSHOTTING", "STREAMING", "PAUSED", "GAP_DETECTED", "QUARANTINED", "STOPPING", "STOPPED", "FAILED"}
@@ -84,43 +85,48 @@ type MetricSpec struct {
 
 // Metric names.
 const (
-	MHTTPRequests       = "sf_http_requests_total"
-	MHTTPSeconds        = "sf_http_request_seconds"
-	MLoadShed           = "sf_load_shed_total"
-	MIngestRecords      = "sf_ingest_records_total"
-	MIngestBatches      = "sf_ingest_batches_total"
-	MGapsDetected       = "sf_source_gaps_detected_total"
-	MSourceLag          = "sf_source_freshness_lag_seconds"
-	MSourceOpenGaps     = "sf_source_open_gaps"
-	MSources            = "sf_sources"
-	MFindings           = "sf_findings_total"
-	MUnresolved         = "sf_unresolved_identities"
-	MJobsSubmitted      = "sf_jobs_submitted_total"
-	MJobsFinished       = "sf_jobs_finished_total"
-	MJobSeconds         = "sf_job_duration_seconds"
-	MJobCancellations   = "sf_job_cancellations_total"
-	MJobLeaseExpired    = "sf_job_lease_expired_total"
-	MQueueDepth         = "sf_job_queue_depth"
-	MQueueOldest        = "sf_job_queue_oldest_age_seconds"
-	MLabRehearsals      = "sf_lab_rehearsals_total"
-	MLabSeconds         = "sf_lab_rehearsal_seconds"
-	MLabActions         = "sf_lab_actions_total"
-	MLabVerdicts        = "sf_lab_verdicts_total"
-	MModelCalls         = "sf_model_calls_total"
-	MModelSeconds       = "sf_model_call_seconds"
-	MModelTokens        = "sf_model_tokens_total"
-	MRetentionPurged    = "sf_retention_purged_total"
-	MCleanupFailures    = "sf_cleanup_failures_total"
-	MArtifactBytes      = "sf_artifact_bytes_total"
-	MDataDirFree        = "sf_data_dir_free_bytes"
-	MDataDirCapacity    = "sf_data_dir_capacity_bytes"
-	MBackupLastSuccess  = "sf_backup_last_success_timestamp_seconds"
-	MClockSkew          = "sf_clock_skew_seconds"
-	MScheduleRunsUsed   = "sf_schedule_runs_used"
-	MScheduleRunsBudget = "sf_schedule_runs_budget"
-	MConnectorPolls     = "sf_connector_polls_total"
-	MStateUp            = "sf_state_metrics_up"
-	MBuildInfo          = "sf_build_info"
+	MHTTPRequests          = "sf_http_requests_total"
+	MHTTPSeconds           = "sf_http_request_seconds"
+	MLoadShed              = "sf_load_shed_total"
+	MIngestRecords         = "sf_ingest_records_total"
+	MIngestBatches         = "sf_ingest_batches_total"
+	MGapsDetected          = "sf_source_gaps_detected_total"
+	MSourceLag             = "sf_source_freshness_lag_seconds"
+	MSourceOpenGaps        = "sf_source_open_gaps"
+	MSources               = "sf_sources"
+	MFindings              = "sf_findings_total"
+	MUnresolved            = "sf_unresolved_identities"
+	MJobsSubmitted         = "sf_jobs_submitted_total"
+	MJobsFinished          = "sf_jobs_finished_total"
+	MJobSeconds            = "sf_job_duration_seconds"
+	MJobCancellations      = "sf_job_cancellations_total"
+	MJobLeaseExpired       = "sf_job_lease_expired_total"
+	MJobLeaseRenewFailures = "sf_job_lease_renew_failures_total"
+	MQuotaRefused          = "sf_quota_refused_total"
+	MQuotaDeferred         = "sf_quota_deferred_total"
+	MQuotaPoolUsage        = "sf_quota_pool_usage_ratio"
+	MQuotaProjectUsage     = "sf_quota_project_usage_ratio"
+	MQueueDepth            = "sf_job_queue_depth"
+	MQueueOldest           = "sf_job_queue_oldest_age_seconds"
+	MLabRehearsals         = "sf_lab_rehearsals_total"
+	MLabSeconds            = "sf_lab_rehearsal_seconds"
+	MLabActions            = "sf_lab_actions_total"
+	MLabVerdicts           = "sf_lab_verdicts_total"
+	MModelCalls            = "sf_model_calls_total"
+	MModelSeconds          = "sf_model_call_seconds"
+	MModelTokens           = "sf_model_tokens_total"
+	MRetentionPurged       = "sf_retention_purged_total"
+	MCleanupFailures       = "sf_cleanup_failures_total"
+	MArtifactBytes         = "sf_artifact_bytes_total"
+	MDataDirFree           = "sf_data_dir_free_bytes"
+	MDataDirCapacity       = "sf_data_dir_capacity_bytes"
+	MBackupLastSuccess     = "sf_backup_last_success_timestamp_seconds"
+	MClockSkew             = "sf_clock_skew_seconds"
+	MScheduleRunsUsed      = "sf_schedule_runs_used"
+	MScheduleRunsBudget    = "sf_schedule_runs_budget"
+	MConnectorPolls        = "sf_connector_polls_total"
+	MStateUp               = "sf_state_metrics_up"
+	MBuildInfo             = "sf_build_info"
 )
 
 const (
@@ -158,6 +164,11 @@ var Catalog = []MetricSpec{
 	{Name: MJobSeconds, Help: "Job execution time by kind and terminal state.", Type: Histogram, Labels: []LabelRule{enum("kind", JobKinds...), enum("state", JobStates...)}, Buckets: jobBuckets},
 	{Name: MJobCancellations, Help: "Job cancellation requests by kind.", Type: Counter, Labels: []LabelRule{enum("kind", JobKinds...)}},
 	{Name: MJobLeaseExpired, Help: "Job leases that expired (worker lost) and were reaped, by kind.", Type: Counter, Labels: []LabelRule{enum("kind", JobKinds...)}},
+	{Name: MJobLeaseRenewFailures, Help: "Job lease renewals by the heartbeat that failed (store error) or found the lease held by another owner (lost), by kind.", Type: Counter, Labels: []LabelRule{enum("kind", JobKinds...), enum("reason", "error", "lost")}},
+	{Name: MQuotaRefused, Help: "Job submissions refused by a quota (HTTP 429 RESOURCE_LIMIT), by quota.", Type: Counter, Labels: []LabelRule{enum("quota", "project_queued")}},
+	{Name: MQuotaDeferred, Help: "Times a queued job was left queued because a running quota was full, by quota (counted per worker poll).", Type: Counter, Labels: []LabelRule{enum("quota", "pool_running", "project_running")}},
+	{Name: MQuotaPoolUsage, Help: "Running jobs of a pool divided by its running quota (only for pools with a quota).", Type: Gauge, Labels: []LabelRule{enum("pool", Pools...)}, State: true},
+	{Name: MQuotaProjectUsage, Help: "Running or queued jobs of a project divided by the per-project quota (only for configured quotas).", Type: Gauge, Labels: []LabelRule{ProjectLabel, enum("quota", "running", "queued")}, State: true},
 	{Name: MQueueDepth, Help: "Jobs queued or running.", Type: Gauge, Labels: []LabelRule{enum("state", "QUEUED", "RUNNING")}, State: true},
 	{Name: MQueueOldest, Help: "Age in seconds of the oldest queued job (queue lag).", Type: Gauge, State: true},
 	{Name: MLabRehearsals, Help: "Lab rehearsals by profile and outcome;" + envLabelHelpSuffix, Type: Counter, Labels: []LabelRule{ProfileLabel, enum("outcome", "ok", "error"), labEnv}},

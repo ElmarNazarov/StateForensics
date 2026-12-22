@@ -10,6 +10,7 @@ import (
 
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/storage"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 // Worker pools separate job kinds by the access they need (spec §15 team profile): the core
@@ -159,12 +160,55 @@ func (j *Jobs) acquireSlots(ctx context.Context, job domain.Job, owner string) (
 			}
 		}
 		if got == "" {
+			j.s.Metrics.Inc(telemetry.MQuotaDeferred, quotaName(sc.scope))
 			j.releaseSlots(ctx, held, owner)
 			return nil, false
 		}
 		held = append(held, got)
 	}
 	return held, true
+}
+
+// quotaName is the metric label of a slot scope: pool:<p> and project:<id> are the running
+// quotas of a pool and of a project.
+func quotaName(scope string) string {
+	if strings.HasPrefix(scope, "pool:") {
+		return "pool_running"
+	}
+	return "project_running"
+}
+
+// quotaUsage returns the store-derived quota usage gauges for the configured quotas: running
+// jobs per pool and per project, and queued jobs per project, each divided by its limit.
+func (j *Jobs) quotaUsage(queued, running []domain.Job) (pools map[string]float64, projectRunning, projectQueued map[string]float64) {
+	pools, projectRunning, projectQueued = map[string]float64{}, map[string]float64{}, map[string]float64{}
+	if j == nil {
+		return
+	}
+	poolN, prjRun, prjQ := map[string]int{}, map[string]int{}, map[string]int{}
+	for _, job := range running {
+		poolN[j.jobPool(job)]++
+		prjRun[job.ProjectID]++
+	}
+	for _, job := range queued {
+		prjQ[job.ProjectID]++
+	}
+	for pool, limit := range j.Quota.PoolRunning {
+		if limit > 0 {
+			pools[pool] = float64(poolN[pool]) / float64(limit)
+		}
+	}
+	if n := j.Quota.ProjectRunning; n > 0 {
+		for p, c := range prjRun {
+			projectRunning[p] = float64(c) / float64(n)
+		}
+	}
+	if n := j.Quota.ProjectQueued; n > 0 {
+		for p, c := range prjQ {
+			projectQueued[p] = float64(c) / float64(n)
+		}
+	}
+	return
 }
 
 func (j *Jobs) releaseSlots(ctx context.Context, held []string, owner string) {
@@ -188,6 +232,7 @@ func (j *Jobs) checkQueuedQuota(ctx context.Context, project string) error {
 		return err
 	}
 	if len(queued) >= n {
+		j.s.Metrics.Inc(telemetry.MQuotaRefused, "project_queued")
 		return errf(CodeResourceLimit, 429, "project %s already has %d queued jobs (quota %d); retry when some finish", project, len(queued), n)
 	}
 	return nil
