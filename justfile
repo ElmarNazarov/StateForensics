@@ -249,3 +249,7 @@ verify: lint go-vet test
 # Unit tests of the spec gates: feature readiness (SD-03) and the test-first rule (SD-05).
 spec-test:
     {{py_run}} sh -c "apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git >/dev/null && pip install -q pyyaml pytest && python -m pytest -q -p no:cacheprovider scripts/spec"
+
+# Unit tests of the adapters/ and labs/ catalog drift check (scripts/spec/layout.py, run by spec-check).
+spec-layout-test:
+    {{spec_run}} test_layout.py

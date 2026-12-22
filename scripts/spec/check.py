@@ -4,7 +4,8 @@ master specification has not changed under the registry (stale evidence); a requ
 implemented only in a feature folder that passed its readiness checklist (readiness.py)."""
 from __future__ import annotations
 
-from _common import ROOT, STATUSES, fail, load, master_sha
+import layout
+from _common import FEATURE_FILES, ROOT, STATUSES, fail, load, master_sha
 from readiness import check_features
 
 
@@ -53,7 +54,13 @@ def main() -> None:
         if seen.get(i, 0) != 1:
             errors.append(f"{i}: mapped {seen.get(i, 0)} times (want exactly 1)")
     errors += check_features(ROOT, trace["requirements"])
-    fail(errors, f"spec-check OK: {len(ids)} requirements mapped, all references resolve")
+    for d in sorted((ROOT / "specs").glob("[0-9][0-9][0-9]-*")):
+        for f in FEATURE_FILES:
+            if not (d / f).is_file():
+                errors.append(f"specs/{d.name}: missing {f}")
+    # Section 10: adapters/ and labs/ catalogs match the registered adapters and lab profiles.
+    errors += layout.check(ROOT)
+    fail(errors, f"spec-check OK: {len(ids)} requirements mapped, all references resolve, adapters/ and labs/ match the code")
 
 
 if __name__ == "__main__":
