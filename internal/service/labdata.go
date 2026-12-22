@@ -395,8 +395,12 @@ func (s *Service) pipelineBase(ctx context.Context, project string, c *caseConte
 	if len(c.Doc.Matching) > 0 {
 		matching = c.Doc.Matching
 	}
+	quarantined, err := s.quarantinedIdentities(ctx, project, c.Rec.Sources, cutoff, s.Now())
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{"rules": c.Doc.engineRules(), "matching": matching, "events_path": evPath, "crosswalk": crosswalkForEngine(xw), "cutoff": cutoff,
-		"completeness": c.Completeness, "snapshot_absent": absent}, nil
+		"completeness": c.Completeness, "snapshot_absent": absent, "quarantined": quarantined}, nil
 }
 
 type pipelineFinding struct {

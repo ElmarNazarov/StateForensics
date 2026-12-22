@@ -30,3 +30,11 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] Closed rule documents; `tolerance.scale` and `negativeControl` semantics
 - [x] Cross-process, thread-count and delivery-order determinism tests; plan digest rerun
 - [x] Out-of-order events across batches, occurrence dedup and distinct findings tests
+
+## Unseen-holdout defects
+
+- [x] Quarantined record identity from `normalize`; stored on quarantine records; open ones passed to the pipeline
+- [x] Entity with a quarantined record at or before the cutoff: `SOURCE_GAP` for rules reading that source, never `MATCHED`
+- [x] Quarantined identities pinned on the reconciliation and used by cases and lab re-checks
+- [x] Approved conversions applied to either operand (never inverted); tolerance in a lost unit is `UNKNOWN_RULE`
+- [x] Regression test: declared offset order wins over event time

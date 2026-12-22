@@ -126,10 +126,11 @@
                     "trim",
                     "upper",
                     "lower",
+                    "nfc",
                     "strip-leading-zeros-forbidden",
                     "none"
                   ],
-                  "description": "none and strip-leading-zeros-forbidden keep the key text as is (leading zeros are significant); trim, upper and lower are applied to the key part."
+                  "description": "none and strip-leading-zeros-forbidden keep the key text as is (leading zeros are significant); trim, upper and lower are applied to the key part; nfc applies Unicode canonical composition (NFC), so canonically equivalent spellings of a key are one key."
                 }
               },
               "useCrosswalk": {

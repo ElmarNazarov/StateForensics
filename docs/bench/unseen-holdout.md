@@ -110,4 +110,42 @@ agree), but it gives 23 false verdicts against the engine's 8.
   families were handled correctly. The cause stayed `timing_only`/`CORRELATED` on every
   decoy.
 
+## Post-fix run (not blind, measured 2026-12-22, `sfbench-unseen-post-fix-20261222T101425Z`)
+
+The engine changes below were made after the blind run above, by someone who had seen the
+corpus and its results. This run therefore measures the fixes; it is **not** a blind
+generalisation result, and the blind result above stays the reference for SF-NFR-08. The
+corpus and its lock are unchanged (same digest).
+
+Changes measured: a quarantined record keeps its entity's identity, and that entity is
+`SOURCE_GAP` for rules reading the source (U-04, U-16); look-alike keys (canonically
+equivalent or confusable, with a non-ASCII part) are `AMBIGUOUS_IDENTITY` instead of missing,
+and an approved `nfc` key normalisation exists (U-07, U-08); approved conversions apply to
+either operand, never inverted (U-10). The U-04 note "orders state by event time" did not
+reproduce: within one partition with offsets the projection already follows offset order (the
+replay was quarantined and never reached it); a regression test now pins this.
+
+| Metric | Blind (pre-fix) | Post-fix (not blind) |
+|---|---|---|
+| Entities correct, all | 53/85 (62.4%) | 54/85 (63.5%) |
+| Entities correct, knowable | 49/75 (65.3%) | 50/75 (66.7%) |
+| CONFIRMED_MISMATCH precision / recall (all) | 0.615 / 0.533 | 0.750 / 0.600 |
+| MATCHED precision / recall (all) | 0.917 / 0.635 | 1.000 / 0.596 |
+| False definitive / verdicts, all | 8/49 (16.3%) | 3/43 (7.0%) |
+| False definitive / verdicts, knowable | 5/44 (11.4%) | 0/38 (0.0%) |
+| Verdict where truth is abstain, all | 5/18 | 3/18 |
+| Fully correct cases | 15/30 | 17/30 |
+
+Entity changes: U-07, U-08 now `AMBIGUOUS_IDENTITY` (correct); U-10 all three correct; U-04
+and U-16 move from a false `MATCHED` to `SOURCE_GAP` (non-definitive; still not the true
+`CONFIRMED_MISMATCH`, since the deciding record is quarantined). **Recall cost:** U-05's four
+entities move from a correct `MATCHED` to `SOURCE_GAP`. Their replayed records are identical
+but quarantined for an undeclared column, and the engine does not read quarantined content (no
+silent reinterpretation). The remaining false definitives are U-11 (not knowable).
+
+No regression on the generated suites with the same engine: labelled suite (public and
+generated holdout, `sfbench-all-20261222T101540Z`), fuzzy suite (SF-NFR-07,
+`sfbench-fuzzy-all-20261222T101619Z`) and fresh bundle replay (SF-NFR-11,
+`replay-all-20261222T101722Z`) report the same summary metrics as their previous artifacts.
+
 Synthetic, hand-authored fixtures. Not a universal detection guarantee.

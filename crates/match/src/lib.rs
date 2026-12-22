@@ -8,6 +8,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sf_canonical::{Value, sha256_ref};
 use std::collections::{BTreeMap, BTreeSet};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchRecord {
@@ -26,7 +27,7 @@ pub struct SourceMapping {
     pub key: Vec<String>,
     #[serde(default, rename = "useCrosswalk")]
     pub use_crosswalk: bool,
-    /// Approved key normalisation per key field: trim | upper | lower | none.
+    /// Approved key normalisation per key field: trim | upper | lower | nfc | none.
     #[serde(default)]
     pub normalize: BTreeMap<String, String>,
 }
@@ -219,6 +220,9 @@ pub struct MatchStats {
     pub unmatched: usize,
     pub fuzzy_candidates: usize,
     pub fuzzy_limit_hits: usize,
+    /// Logical ids reported as `confusable_key` or `canonically_equivalent_key` conflicts.
+    #[serde(default)]
+    pub confusable: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -250,8 +254,36 @@ fn norm_key(v: &Value, how: Option<&str>) -> Option<String> {
         Some("trim") => s.trim().to_string(),
         Some("upper") => s.trim().to_uppercase(),
         Some("lower") => s.trim().to_lowercase(),
+        // Unicode canonical composition (NFC): canonically equivalent spellings of one key
+        // (precomposed or combining characters) become one string.
+        Some("nfc") => s.nfc().collect(),
         _ => s,
     })
+}
+
+/// Logical ids assigned by key whose key parts look alike: canonically equivalent (NFC) or
+/// confusable (UTS #39 skeleton), with at least one non-ASCII part among them. Pure ASCII
+/// look-alikes (O and 0, l and 1) are ordinary distinct identifiers and are not reported.
+/// Returns (kind, logical ids) per group: `canonically_equivalent_key` when every member has
+/// the same NFC form, else `confusable_key`. Nothing is computed when every key is ASCII.
+fn lookalike_keys(keys: &BTreeMap<String, Vec<String>>) -> Vec<(&'static str, BTreeSet<String>)> {
+    if keys.values().flatten().all(|p| p.is_ascii()) {
+        return vec![];
+    }
+    let skeleton = |parts: &[String]| parts.iter().map(|p| unicode_security::skeleton(p).collect::<String>()).collect::<Vec<_>>().join(KEY_SEP);
+    let mut groups: BTreeMap<String, BTreeSet<&String>> = BTreeMap::new();
+    for (lid, parts) in keys {
+        groups.entry(skeleton(parts)).or_default().insert(lid);
+    }
+    let nfc = |parts: &[String]| parts.iter().map(|p| p.nfc().collect::<String>()).collect::<Vec<_>>();
+    groups
+        .into_values()
+        .filter(|lids| lids.len() > 1 && lids.iter().any(|l| keys[*l].iter().any(|p| !p.is_ascii())))
+        .map(|lids| {
+            let forms: BTreeSet<Vec<String>> = lids.iter().map(|l| nfc(&keys[*l])).collect();
+            (if forms.len() == 1 { "canonically_equivalent_key" } else { "confusable_key" }, lids.into_iter().cloned().collect())
+        })
+        .collect()
 }
 
 /// Logical id `<entity type>:<part>|<part>...`. Each part escapes `\` and `|` with a
@@ -298,6 +330,8 @@ pub fn run(input: &MatchInput) -> MatchOutput {
     let et = &input.entity_type;
     let mut assignments: BTreeMap<String, Assignment> = BTreeMap::new();
     let mut stats = MatchStats { records: input.records.len(), ..Default::default() };
+    // Key parts of each logical id assigned by key (not by crosswalk).
+    let mut key_parts: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     // Approved crosswalk index for this entity type: (source, external id) → logical ids.
     let xw = crosswalk_index(&input.crosswalk, &et.name, input.as_of.as_deref());
@@ -319,7 +353,12 @@ pub fn run(input: &MatchInput) -> MatchOutput {
             let keys = if map.key.is_empty() { &et.key } else { &map.key };
             let parts: Option<Vec<String>> = keys.iter().map(|k| r.fields.get(k).and_then(|v| norm_key(v, map.normalize.get(k).map(String::as_str)))).collect();
             match parts {
-                Some(p) => Assignment::Matched { logical_id: logical_id_for(&et.name, &p), method: if p.len() > 1 { "composite".into() } else { "exact".into() } },
+                Some(p) => {
+                    let lid = logical_id_for(&et.name, &p);
+                    let method = if p.len() > 1 { "composite" } else { "exact" };
+                    key_parts.entry(lid.clone()).or_insert(p);
+                    Assignment::Matched { logical_id: lid, method: method.into() }
+                }
                 None => Assignment::Unmatched { reason: "missing_key".into() },
             }
         };
@@ -344,6 +383,21 @@ pub fn run(input: &MatchInput) -> MatchOutput {
                 assignments.insert(rr.clone(), Assignment::Ambiguous { reason: "key_collision".into(), candidates: vec![lid.clone()] });
             }
             conflicts.push(Conflict { kind: "key_collision".into(), logical_id: lid.clone(), records: refs });
+        }
+    }
+
+    // Look-alike keys (SF-FR-11, §8.2): two logical ids whose keys are canonically equivalent
+    // or confusable may be one entity spelled two ways. They are not merged (normalisation
+    // applies only when approved) and not left as two proven-distinct entities either: each
+    // is reported, and reconciliation treats its identity as ambiguous.
+    for (kind, lids) in lookalike_keys(&key_parts) {
+        for lid in &lids {
+            let records: Vec<String> = assignments.iter().filter(|(_, a)| matches!(a, Assignment::Matched { logical_id, .. } if logical_id == lid)).map(|(r, _)| r.clone()).collect();
+            if records.is_empty() {
+                continue;
+            }
+            stats.confusable += 1;
+            conflicts.push(Conflict { kind: kind.into(), logical_id: lid.clone(), records });
         }
     }
 
@@ -649,6 +703,55 @@ mod tests {
 
     fn et(sources: &[(&str, SourceMapping)]) -> EntityTypeCfg {
         EntityTypeCfg { name: "order".into(), key: vec!["order_no".into()], regulated: false, parent: None, sources: sources.iter().map(|(s, m)| (s.to_string(), m.clone())).collect() }
+    }
+
+    fn two_sources(a: &str, b: &str, m: SourceMapping) -> MatchOutput {
+        run(&MatchInput {
+            entity_type: et(&[("erp", m.clone()), ("wms", m)]),
+            records: vec![rec("e1", "erp", a, &[("order_no", Value::id(a))]), rec("w1", "wms", b, &[("order_no", Value::id(b))])],
+            crosswalk: vec![],
+            fuzzy: None,
+            as_of: None,
+            parent_entity_type: None,
+        })
+    }
+
+    /// Keys that differ only by a confusable character of another script stay two
+    /// entities but are reported as a `confusable_key` conflict naming both.
+    #[test]
+    fn confusable_keys_are_reported() {
+        let out = two_sources("KND-4410", "\u{41a}ND-4410", SourceMapping::default());
+        assert_eq!(out.entities.len(), 2);
+        let c: Vec<&Conflict> = out.conflicts.iter().filter(|c| c.kind == "confusable_key").collect();
+        assert_eq!(c.len(), 2, "{:?}", out.conflicts);
+        assert_eq!(c.iter().map(|c| c.logical_id.as_str()).collect::<BTreeSet<_>>(), BTreeSet::from(["order:KND-4410", "order:\u{41a}ND-4410"]));
+        assert_eq!(out.stats.confusable, 2);
+    }
+
+    /// Canonically equivalent keys (NFC and NFD) are reported as `canonically_equivalent_key`.
+    #[test]
+    fn canonically_equivalent_keys_are_reported() {
+        let out = two_sources("CAF\u{c9}-12", "CAFE\u{301}-12", SourceMapping::default());
+        assert!(out.conflicts.iter().all(|c| c.kind == "canonically_equivalent_key") && out.conflicts.len() == 2, "{:?}", out.conflicts);
+    }
+
+    /// The approved `nfc` normalisation merges canonically equivalent keys into one entity.
+    #[test]
+    fn nfc_normalisation_merges_equivalent_keys() {
+        let m = SourceMapping { normalize: [("order_no".to_string(), "nfc".to_string())].into(), ..Default::default() };
+        let out = two_sources("CAF\u{c9}-12", "CAFE\u{301}-12", m);
+        assert_eq!(out.entities.len(), 1, "{:?}", out.entities);
+        assert!(out.conflicts.is_empty());
+    }
+
+    /// ASCII-only look-alikes (O/0, l/1) are ordinary distinct identifiers, and keys that are
+    /// identical in a non-Latin script are one entity: neither is reported.
+    #[test]
+    fn ascii_lookalikes_and_identical_non_latin_keys_are_not_reported() {
+        assert!(two_sources("A-10", "A-1O", SourceMapping::default()).conflicts.is_empty());
+        assert!(two_sources("l-1", "1-l", SourceMapping::default()).conflicts.is_empty());
+        let out = two_sources("\u{417}\u{410}\u{41a}-7", "\u{417}\u{410}\u{41a}-7", SourceMapping::default());
+        assert!(out.conflicts.is_empty() && out.entities.len() == 1);
     }
 
     #[test]

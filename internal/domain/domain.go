@@ -374,14 +374,18 @@ type QuarantineRecord struct {
 	// RawRef is the artifact id of the raw input in the restricted CAS buffer (kept only when
 	// the project's raw_days is above 0, at most 64 KiB, expiring with ExpiresAt). Reading it
 	// needs the raw-read permission.
-	RawRef        string    `json:"raw_ref,omitempty"`
-	RawKind       string    `json:"raw_kind,omitempty"` // record (re-normalizable) | row (connector reject, inspection only)
-	EntityType    string    `json:"entity_type,omitempty"`
-	SchemaVersion string    `json:"schema_version,omitempty"`
-	Partition     string    `json:"partition,omitempty"`
-	Offset        string    `json:"offset,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	RawRef        string `json:"raw_ref,omitempty"`
+	RawKind       string `json:"raw_kind,omitempty"` // record (re-normalizable) | row (connector reject, inspection only)
+	EntityType    string `json:"entity_type,omitempty"`
+	SchemaVersion string `json:"schema_version,omitempty"`
+	Partition     string `json:"partition,omitempty"`
+	Offset        string `json:"offset,omitempty"`
+	// Identity is the engine's identity event of the quarantined record (key fields only)
+	// when its key fields normalise. Reconciliation treats that entity's state in the source
+	// as unknown while the quarantine is open, so an older agreeing record is never MATCHED.
+	Identity  json.RawMessage `json:"identity,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+	ExpiresAt time.Time       `json:"expires_at"`
 	// Status is open (default), reprocessed (re-normalized and appended after a revision) or
 	// still open with the latest Reason after a failed reprocess.
 	Status         string     `json:"status,omitempty"`
@@ -608,6 +612,9 @@ type Reconciliation struct {
 	LedgerSeq              int64  `json:"ledger_seq,omitempty"`
 	EventsDigest           string `json:"events_digest,omitempty"`
 	SnapshotAbsentArtifact string `json:"snapshot_absent_artifact,omitempty"`
+	// QuarantinedArtifact is the CAS digest of the identities of open quarantined records
+	// passed to the engine (an entity with one has an unknown state in that source).
+	QuarantinedArtifact string `json:"quarantined_artifact,omitempty"`
 	// ResultDigest is the engine's evaluation digest (independent of history and revision
 	// numbers); LineageDigest covers the emitted finding ids and supersedes links;
 	// PreviousDigest the earlier findings passed in.

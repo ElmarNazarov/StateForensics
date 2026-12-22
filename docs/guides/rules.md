@@ -40,7 +40,7 @@ misspelt `tolerance.sacle`) is refused, never silently ignored. The engine's
 - a conversion has a rate that is not positive, `from` equal to `to`, an unparsable or
   empty validity window, or overlaps another approved entry of the same version with a
   different rate;
-- a key `normalize` value is not one of `none`, `trim`, `upper`, `lower`,
+- a key `normalize` value is not one of `none`, `trim`, `upper`, `lower`, `nfc`,
   `strip-leading-zeros-forbidden`;
 - a `negativeControl` does not produce `CONFIRMED_MISMATCH` (below);
 - the `matching.fuzzy` policy is enabled without blocking keys or features, uses an unknown
