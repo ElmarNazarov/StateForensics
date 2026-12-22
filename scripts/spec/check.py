@@ -3,6 +3,7 @@ required artifacts; every test and evidence reference resolves; statuses are val
 master specification has not changed under the registry (stale evidence)."""
 from __future__ import annotations
 
+import layout
 from _common import FEATURE_FILES, ROOT, STATUSES, fail, load, master_sha
 
 
@@ -54,7 +55,9 @@ def main() -> None:
         for f in FEATURE_FILES:
             if not (d / f).is_file():
                 errors.append(f"specs/{d.name}: missing {f}")
-    fail(errors, f"spec-check OK: {len(ids)} requirements mapped, all references resolve")
+    # Section 10: adapters/ and labs/ catalogs match the registered adapters and lab profiles.
+    errors += layout.check(ROOT)
+    fail(errors, f"spec-check OK: {len(ids)} requirements mapped, all references resolve, adapters/ and labs/ match the code")
 
 
 if __name__ == "__main__":
