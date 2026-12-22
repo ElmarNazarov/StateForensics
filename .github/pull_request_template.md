@@ -10,7 +10,9 @@
 
 ## Tests
 
-- [ ] Failing test added before the fix / behaviour change (SD-05)
+- [ ] Failing test added before the fix / behaviour change (SD-05). The `sdd` check enforces this
+      for `fix(...)` and `feat(...)` changes; a maintainer may add the `no-test-needed` label with a reason here.
+- [ ] Feature folder is `ready` or later and its readiness checklist is complete (SD-03)
 - [ ] `just test` passes
 - [ ] `just spec-check` and `just spec-contract-check` pass
 
