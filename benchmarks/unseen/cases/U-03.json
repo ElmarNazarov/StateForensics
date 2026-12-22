@@ -1,0 +1,251 @@
+{
+  "id": "U-03",
+  "family": "clock_skew_duplicate",
+  "title": "Conflicting values far outside the clock uncertainty",
+  "description": "Two writes for one line, 19 minutes apart under a declared 5 s uncertainty; the later one under-allocates. The order of writes is certain.",
+  "cutoff": "2026-11-14T12:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "shop",
+      "adapter": "jsonl-v1",
+      "location": "shop.jsonl",
+      "schemaVersion": "shop-v3",
+      "scope": {
+        "entityType": "order_line"
+      },
+      "keys": {
+        "order_line": [
+          "order_ref",
+          "line_no"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line_no": {
+          "type": "id"
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "evt"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "evt": "s-0301",
+        "order_ref": "A-7201",
+        "line_no": "1",
+        "quantity": "9",
+        "state": "OPEN",
+        "at": "2026-11-14T10:00:00Z"
+      },
+      {
+        "evt": "s-0302",
+        "order_ref": "A-7202",
+        "line_no": "1",
+        "quantity": "2",
+        "state": "OPEN",
+        "at": "2026-11-14T10:00:20Z"
+      },
+      {
+        "evt": "s-0303",
+        "order_ref": "A-7203",
+        "line_no": "1",
+        "quantity": "6",
+        "state": "OPEN",
+        "at": "2026-11-14T10:00:40Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "fulfil",
+      "adapter": "jsonl-v1",
+      "location": "fulfil.jsonl",
+      "schemaVersion": "fulfil-v1",
+      "scope": {
+        "entityType": "allocation"
+      },
+      "keys": {
+        "allocation": [
+          "order_ref",
+          "line"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line": {
+          "type": "id"
+        },
+        "qty_allocated": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "msg_id",
+        "causationField": "caused_by"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at",
+        "clockUncertaintyMs": 5000
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "msg_id": "f-0301a",
+        "order_ref": "A-7201",
+        "line": "1",
+        "qty_allocated": "9",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T10:01:00Z",
+        "caused_by": "s-0301",
+        "node": "a"
+      },
+      {
+        "msg_id": "f-0301b",
+        "order_ref": "A-7201",
+        "line": "1",
+        "qty_allocated": "6",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T10:20:00Z",
+        "node": "b"
+      },
+      {
+        "msg_id": "f-0302",
+        "order_ref": "A-7202",
+        "line": "1",
+        "qty_allocated": "2",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T10:01:20Z",
+        "caused_by": "s-0302",
+        "node": "a"
+      },
+      {
+        "msg_id": "f-0303",
+        "order_ref": "A-7203",
+        "line": "1",
+        "qty_allocated": "6",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T10:01:40Z",
+        "caused_by": "s-0303",
+        "node": "b"
+      }
+    ]
+  },
+  "rules": {
+    "name": "shop-fulfil-allocation",
+    "version": 1,
+    "entityTypes": {
+      "order_line": {
+        "key": [
+          "order_ref",
+          "line_no"
+        ],
+        "sources": {
+          "shop": {
+            "entityType": "order_line",
+            "fieldMap": {
+              "quantity": "quantity"
+            }
+          },
+          "fulfil": {
+            "entityType": "allocation",
+            "fieldMap": {
+              "line_no": "line",
+              "allocated": "qty_allocated"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "order_line",
+        "field": "quantity",
+        "source": "shop",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "state",
+          "in": [
+            "OPEN"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "allocation-equals-ordered-quantity",
+        "version": 1,
+        "entityType": "order_line",
+        "status": "approved",
+        "description": "Fulfilment allocates exactly the ordered quantity of an open order line",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "allocated",
+              "source": "fulfil"
+            },
+            {
+              "authority": "quantity"
+            }
+          ]
+        },
+        "lagSeconds": 60,
+        "requires": [
+          "shop",
+          "fulfil"
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "order_line:A-7201|1": "CONFIRMED_MISMATCH",
+      "order_line:A-7202|1": "MATCHED",
+      "order_line:A-7203|1": "MATCHED"
+    },
+    "cause": "abstain",
+    "focus": "order_line:A-7201|1",
+    "knowable": true,
+    "rationale": "The latest write (6) is certain and differs from the ordered 9 well past the lag. The later write has no recorded cause, so no known mechanism is supported."
+  },
+  "baseline": {
+    "entityType": "order_line",
+    "left": {
+      "key": [
+        "order_ref",
+        "line_no"
+      ],
+      "value": "quantity"
+    },
+    "right": {
+      "key": [
+        "order_ref",
+        "line"
+      ],
+      "value": "qty_allocated"
+    }
+  }
+}

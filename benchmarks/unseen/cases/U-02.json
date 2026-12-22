@@ -1,0 +1,248 @@
+{
+  "id": "U-02",
+  "family": "clock_skew_duplicate",
+  "title": "Conflicting values stamped within the declared clock uncertainty",
+  "description": "Two fulfilment nodes wrote different allocations for one line, stamped 2 s apart, while the source declares 5 s clock uncertainty and has no offset or sequence. Which write is the current state cannot be told from the evidence.",
+  "cutoff": "2026-11-14T12:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "shop",
+      "adapter": "jsonl-v1",
+      "location": "shop.jsonl",
+      "schemaVersion": "shop-v3",
+      "scope": {
+        "entityType": "order_line"
+      },
+      "keys": {
+        "order_line": [
+          "order_ref",
+          "line_no"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line_no": {
+          "type": "id"
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "evt"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "evt": "s-0201",
+        "order_ref": "A-7101",
+        "line_no": "1",
+        "quantity": "9",
+        "state": "OPEN",
+        "at": "2026-11-14T10:00:00Z"
+      },
+      {
+        "evt": "s-0202",
+        "order_ref": "A-7102",
+        "line_no": "1",
+        "quantity": "4",
+        "state": "OPEN",
+        "at": "2026-11-14T10:00:30Z"
+      },
+      {
+        "evt": "s-0203",
+        "order_ref": "A-7103",
+        "line_no": "1",
+        "quantity": "15",
+        "state": "OPEN",
+        "at": "2026-11-14T10:01:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "fulfil",
+      "adapter": "jsonl-v1",
+      "location": "fulfil.jsonl",
+      "schemaVersion": "fulfil-v1",
+      "scope": {
+        "entityType": "allocation"
+      },
+      "keys": {
+        "allocation": [
+          "order_ref",
+          "line"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line": {
+          "type": "id"
+        },
+        "qty_allocated": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "msg_id",
+        "causationField": "caused_by"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at",
+        "clockUncertaintyMs": 5000
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "msg_id": "f-0201a",
+        "order_ref": "A-7101",
+        "line": "1",
+        "qty_allocated": "9",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T10:01:02Z",
+        "node": "a"
+      },
+      {
+        "msg_id": "f-0201b",
+        "order_ref": "A-7101",
+        "line": "1",
+        "qty_allocated": "5",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T10:01:00Z",
+        "node": "b"
+      },
+      {
+        "msg_id": "f-0202",
+        "order_ref": "A-7102",
+        "line": "1",
+        "qty_allocated": "4",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T10:01:10Z",
+        "caused_by": "s-0202",
+        "node": "a"
+      },
+      {
+        "msg_id": "f-0203",
+        "order_ref": "A-7103",
+        "line": "1",
+        "qty_allocated": "15",
+        "state": "ALLOCATED",
+        "at": "2026-11-14T10:01:40Z",
+        "caused_by": "s-0203",
+        "node": "a"
+      }
+    ]
+  },
+  "rules": {
+    "name": "shop-fulfil-allocation",
+    "version": 1,
+    "entityTypes": {
+      "order_line": {
+        "key": [
+          "order_ref",
+          "line_no"
+        ],
+        "sources": {
+          "shop": {
+            "entityType": "order_line",
+            "fieldMap": {
+              "quantity": "quantity"
+            }
+          },
+          "fulfil": {
+            "entityType": "allocation",
+            "fieldMap": {
+              "line_no": "line",
+              "allocated": "qty_allocated"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "order_line",
+        "field": "quantity",
+        "source": "shop",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "state",
+          "in": [
+            "OPEN"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "allocation-equals-ordered-quantity",
+        "version": 1,
+        "entityType": "order_line",
+        "status": "approved",
+        "description": "Fulfilment allocates exactly the ordered quantity of an open order line",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "allocated",
+              "source": "fulfil"
+            },
+            {
+              "authority": "quantity"
+            }
+          ]
+        },
+        "lagSeconds": 60,
+        "requires": [
+          "shop",
+          "fulfil"
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "order_line:A-7101|1": "NON_DEFINITIVE",
+      "order_line:A-7102|1": "MATCHED",
+      "order_line:A-7103|1": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "The two writes for A-7101 are 2 s apart under a declared 5 s uncertainty and nothing else orders them; neither MATCHED nor CONFIRMED_MISMATCH is supported."
+  },
+  "baseline": {
+    "entityType": "order_line",
+    "left": {
+      "key": [
+        "order_ref",
+        "line_no"
+      ],
+      "value": "quantity"
+    },
+    "right": {
+      "key": [
+        "order_ref",
+        "line"
+      ],
+      "value": "qty_allocated"
+    }
+  }
+}

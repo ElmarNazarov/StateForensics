@@ -1,0 +1,228 @@
+{
+  "id": "U-10",
+  "family": "currency_minor_unit",
+  "title": "Settlements in cents with an approved cents-to-euro conversion",
+  "description": "Payments reports settled amounts in euro cents and declares the unit EUR_cent; an approved conversion EUR_cent -> EUR (0.01) exists. One settlement is short by one cent.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "billing",
+      "adapter": "jsonl-v1",
+      "location": "billing.jsonl",
+      "schemaVersion": "billing-v4",
+      "scope": {
+        "entityType": "invoice"
+      },
+      "keys": {
+        "invoice": [
+          "invoice_no"
+        ]
+      },
+      "fields": {
+        "invoice_no": {
+          "type": "id"
+        },
+        "amount": {
+          "type": "decimal",
+          "unit": "EUR"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "fieldClassifications": {
+        "amount": "money"
+      },
+      "eventId": {
+        "field": "event_id"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "issued_at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "event_id": "b-1001",
+        "invoice_no": "INV-31001",
+        "amount": "12.50",
+        "status": "ISSUED",
+        "issued_at": "2026-11-18T09:00:00Z"
+      },
+      {
+        "event_id": "b-1002",
+        "invoice_no": "INV-31002",
+        "amount": "99.00",
+        "status": "ISSUED",
+        "issued_at": "2026-11-18T09:05:00Z"
+      },
+      {
+        "event_id": "b-1003",
+        "invoice_no": "INV-31003",
+        "amount": "400.00",
+        "status": "ISSUED",
+        "issued_at": "2026-11-18T09:10:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "payments",
+      "adapter": "jsonl-v1",
+      "location": "payments.jsonl",
+      "schemaVersion": "payments-v2",
+      "scope": {
+        "entityType": "settlement"
+      },
+      "keys": {
+        "settlement": [
+          "invoice_ref"
+        ]
+      },
+      "fields": {
+        "invoice_ref": {
+          "type": "id"
+        },
+        "settled": {
+          "type": "decimal",
+          "unit": "EUR_cent"
+        }
+      },
+      "fieldClassifications": {
+        "settled": "money"
+      },
+      "eventId": {
+        "field": "settlement_id"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "settled_at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "settlement_id": "p-1001",
+        "invoice_ref": "INV-31001",
+        "settled": "1250",
+        "settled_at": "2026-11-18T11:00:00Z"
+      },
+      {
+        "settlement_id": "p-1002",
+        "invoice_ref": "INV-31002",
+        "settled": "9899",
+        "settled_at": "2026-11-18T11:05:00Z"
+      },
+      {
+        "settlement_id": "p-1003",
+        "invoice_ref": "INV-31003",
+        "settled": "40000",
+        "settled_at": "2026-11-18T11:10:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "billing-settlement-amount",
+    "version": 1,
+    "entityTypes": {
+      "invoice": {
+        "key": [
+          "invoice_no"
+        ],
+        "regulated": true,
+        "sources": {
+          "billing": {
+            "entityType": "invoice",
+            "fieldMap": {
+              "amount": "amount"
+            }
+          },
+          "payments": {
+            "entityType": "settlement",
+            "fieldMap": {
+              "invoice_no": "invoice_ref",
+              "settled": "settled"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "invoice",
+        "field": "amount",
+        "source": "billing",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "status",
+          "in": [
+            "ISSUED"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "settled-equals-invoiced",
+        "version": 1,
+        "entityType": "invoice",
+        "status": "approved",
+        "description": "A settled invoice is settled for exactly the invoiced amount",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "settled",
+              "source": "payments"
+            },
+            {
+              "authority": "amount"
+            }
+          ]
+        },
+        "lagSeconds": 600,
+        "requires": [
+          "billing",
+          "payments"
+        ],
+        "severity": "critical"
+      }
+    ],
+    "conversions": [
+      {
+        "from": "EUR_cent",
+        "to": "EUR",
+        "rate": "0.01",
+        "version": 1,
+        "status": "approved",
+        "validFrom": "2026-01-01"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "invoice:INV-31001": "MATCHED",
+      "invoice:INV-31002": "CONFIRMED_MISMATCH",
+      "invoice:INV-31003": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "With the approved conversion 1250 cents = 12.50 EUR and 40000 cents = 400.00 EUR; 9899 cents = 98.99 EUR is one cent short of 99.00."
+  },
+  "baseline": {
+    "entityType": "invoice",
+    "left": {
+      "key": [
+        "invoice_no"
+      ],
+      "value": "amount"
+    },
+    "right": {
+      "key": [
+        "invoice_ref"
+      ],
+      "value": "settled"
+    }
+  }
+}

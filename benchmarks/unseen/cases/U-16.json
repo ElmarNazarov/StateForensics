@@ -1,0 +1,256 @@
+{
+  "id": "U-16",
+  "family": "entity_split_merge",
+  "title": "Two order lines merged into one allocation",
+  "description": "Fulfilment merged the allocations of A-7801 (10) and A-7802 (5) into one allocation of 15 under A-7801 and zeroed A-7802 (state MERGED). No approved rule allows merges.",
+  "cutoff": "2026-11-21T12:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "shop",
+      "adapter": "jsonl-v1",
+      "location": "shop.jsonl",
+      "schemaVersion": "shop-v3",
+      "scope": {
+        "entityType": "order_line"
+      },
+      "keys": {
+        "order_line": [
+          "order_ref",
+          "line_no"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line_no": {
+          "type": "id"
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "evt"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "evt": "s-1601",
+        "order_ref": "A-7801",
+        "line_no": "1",
+        "quantity": "10",
+        "state": "OPEN",
+        "at": "2026-11-21T09:00:00Z"
+      },
+      {
+        "evt": "s-1602",
+        "order_ref": "A-7802",
+        "line_no": "1",
+        "quantity": "5",
+        "state": "OPEN",
+        "at": "2026-11-21T09:00:10Z"
+      },
+      {
+        "evt": "s-1603",
+        "order_ref": "A-7803",
+        "line_no": "1",
+        "quantity": "2",
+        "state": "OPEN",
+        "at": "2026-11-21T09:00:20Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "fulfil",
+      "adapter": "jsonl-v1",
+      "location": "fulfil.jsonl",
+      "schemaVersion": "fulfil-v1",
+      "scope": {
+        "entityType": "allocation"
+      },
+      "keys": {
+        "allocation": [
+          "order_ref",
+          "line"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "line": {
+          "type": "id"
+        },
+        "qty_allocated": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "msg_id",
+        "causationField": "caused_by"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "at"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "msg_id": "f-1601a",
+        "order_ref": "A-7801",
+        "line": "1",
+        "qty_allocated": "10",
+        "state": "ALLOCATED",
+        "at": "2026-11-21T09:01:00Z",
+        "caused_by": "s-1601"
+      },
+      {
+        "msg_id": "f-1602a",
+        "order_ref": "A-7802",
+        "line": "1",
+        "qty_allocated": "5",
+        "state": "ALLOCATED",
+        "at": "2026-11-21T09:01:10Z",
+        "caused_by": "s-1602"
+      },
+      {
+        "msg_id": "f-1603",
+        "order_ref": "A-7803",
+        "line": "1",
+        "qty_allocated": "2",
+        "state": "ALLOCATED",
+        "at": "2026-11-21T09:01:20Z",
+        "caused_by": "s-1603"
+      },
+      {
+        "msg_id": "f-1601b",
+        "order_ref": "A-7801",
+        "line": "1",
+        "qty_allocated": "15",
+        "state": "ALLOCATED",
+        "at": "2026-11-21T10:00:00Z",
+        "merged_from": "A-7802"
+      },
+      {
+        "msg_id": "f-1602b",
+        "order_ref": "A-7802",
+        "line": "1",
+        "qty_allocated": "0",
+        "state": "MERGED",
+        "at": "2026-11-21T10:00:00Z",
+        "merged_into": "A-7801"
+      }
+    ]
+  },
+  "rules": {
+    "name": "shop-fulfil-allocation",
+    "version": 1,
+    "entityTypes": {
+      "order_line": {
+        "key": [
+          "order_ref",
+          "line_no"
+        ],
+        "sources": {
+          "shop": {
+            "entityType": "order_line",
+            "fieldMap": {
+              "quantity": "quantity"
+            }
+          },
+          "fulfil": {
+            "entityType": "allocation",
+            "fieldMap": {
+              "line_no": "line",
+              "allocated": "qty_allocated"
+            }
+          }
+        }
+      }
+    },
+    "authorities": [
+      {
+        "entityType": "order_line",
+        "field": "quantity",
+        "source": "shop",
+        "version": 1,
+        "status": "approved",
+        "lifecycle": {
+          "field": "state",
+          "in": [
+            "OPEN"
+          ]
+        }
+      }
+    ],
+    "invariants": [
+      {
+        "id": "allocation-equals-ordered-quantity",
+        "version": 1,
+        "entityType": "order_line",
+        "status": "approved",
+        "description": "Fulfilment allocates exactly the ordered quantity of an open order line",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "allocated",
+              "source": "fulfil"
+            },
+            {
+              "authority": "quantity"
+            }
+          ]
+        },
+        "lagSeconds": 60,
+        "requires": [
+          "shop",
+          "fulfil"
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "order_line:A-7801|1": "CONFIRMED_MISMATCH",
+      "order_line:A-7802|1": "CONFIRMED_MISMATCH",
+      "order_line:A-7803|1": "MATCHED"
+    },
+    "cause": "abstain",
+    "focus": "order_line:A-7801|1",
+    "knowable": true,
+    "rationale": "Both allocations really differ from their order lines (15 vs 10, 0 vs 5). The merge writes carry no recorded cause, and merging is not a mechanism the evidence supports by name, so the cause must stay unknown."
+  },
+  "baseline": {
+    "entityType": "order_line",
+    "left": {
+      "key": [
+        "order_ref",
+        "line_no"
+      ],
+      "value": "quantity"
+    },
+    "right": {
+      "key": [
+        "order_ref",
+        "line"
+      ],
+      "value": "qty_allocated"
+    }
+  }
+}
