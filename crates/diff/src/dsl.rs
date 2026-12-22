@@ -209,18 +209,44 @@ fn missing_reason(v: &Value, origin: &Option<(String, String)>) -> Unknown {
     Unknown::MissingValue { source, field }
 }
 
-/// Bring two decimals to a common unit using approved conversions valid at the cutoff only.
+/// Bring two decimals to a common unit using approved conversions valid at the cutoff only:
+/// the right operand into the left operand's unit, else (no approved rate that way) the left
+/// operand into the right operand's unit. A rate is only ever applied in its approved
+/// direction, never inverted (no derived rates, SF-FR-13).
 fn align(a: (Decimal, Option<&str>), b: (Decimal, Option<&str>), ctx: &Ctx) -> Result<(Decimal, Decimal, Option<String>), Unknown> {
+    align_dir(a, b, ctx).map(|(x, y, unit, _)| (x, y, unit))
+}
+
+/// [`align`], also telling whether the left operand was converted (the comparison is then
+/// in the right operand's unit).
+fn align_dir(a: (Decimal, Option<&str>), b: (Decimal, Option<&str>), ctx: &Ctx) -> Result<(Decimal, Decimal, Option<String>, bool), Unknown> {
     match (a.1, b.1) {
-        (None, None) => Ok((a.0, b.0, None)),
-        (Some(ua), Some(ub)) if ua == ub => Ok((a.0, b.0, Some(ua.into()))),
-        (Some(ua), Some(ub)) => match convert_at(b.0, ub, ua, &ctx.rules.conversions, Some(ctx.cutoff)) {
-            Ok(bv) => Ok((a.0, bv, Some(ua.to_string()))),
-            Err(UnitError::AmbiguousConversion { .. }) => Err(Unknown::AmbiguousRate { left: ua.into(), right: ub.into() }),
-            Err(_) => Err(Unknown::UnitMismatch { left: ua.into(), right: ub.into() }),
-        },
+        (None, None) => Ok((a.0, b.0, None, false)),
+        (Some(ua), Some(ub)) if ua == ub => Ok((a.0, b.0, Some(ua.into()), false)),
+        (Some(ua), Some(ub)) => {
+            let ambiguous = || Unknown::AmbiguousRate { left: ua.into(), right: ub.into() };
+            match convert_at(b.0, ub, ua, &ctx.rules.conversions, Some(ctx.cutoff)) {
+                Ok(bv) => Ok((a.0, bv, Some(ua.to_string()), false)),
+                Err(UnitError::AmbiguousConversion { .. }) => Err(ambiguous()),
+                Err(UnitError::NoApprovedConversion { .. }) => match convert_at(a.0, ua, ub, &ctx.rules.conversions, Some(ctx.cutoff)) {
+                    Ok(av) => Ok((av, b.0, Some(ub.to_string()), true)),
+                    Err(UnitError::AmbiguousConversion { .. }) => Err(ambiguous()),
+                    Err(_) => Err(Unknown::UnitMismatch { left: ua.into(), right: ub.into() }),
+                },
+                Err(_) => Err(Unknown::UnitMismatch { left: ua.into(), right: ub.into() }),
+            }
+        }
         (ua, ub) => Err(Unknown::UnitMismatch { left: ua.unwrap_or("-").into(), right: ub.unwrap_or("-").into() }),
     }
+}
+
+/// A tolerance or comparison scale is stated in the left (observed) operand's unit. After
+/// the left operand was converted that unit is gone: the comparison is undefined.
+fn tolerance_unit_lost(reversed: bool, tolerance: Option<Decimal>, scale: Option<u32>, a: Option<&str>, b: Option<&str>) -> Result<(), Unknown> {
+    if reversed && (tolerance.is_some_and(|t| !t.is_zero()) || scale.is_some()) {
+        return Err(Unknown::UnitMismatch { left: a.unwrap_or("-").into(), right: b.unwrap_or("-").into() });
+    }
+    Ok(())
 }
 
 fn is_collection(v: &Value) -> bool {
@@ -247,7 +273,9 @@ fn compare(a: &Value, b: &Value, ctx: &Ctx) -> Result<Ordering, Unknown> {
 
 fn eq_tol(a: &Value, b: &Value, ctx: &Ctx) -> Result<bool, Unknown> {
     if let (Some(x), Some(y)) = (a.as_decimal(), b.as_decimal()) {
-        let (mut x, mut y, _) = align(x, y, ctx)?;
+        let (ua, ub) = (x.1, y.1);
+        let (mut x, mut y, _, reversed) = align_dir(x, y, ctx)?;
+        tolerance_unit_lost(reversed, ctx.tolerance, ctx.scale, ua, ub)?;
         if let Some(dp) = ctx.scale {
             x = x.round_dp_with_strategy(dp, RoundingStrategy::MidpointNearestEven);
             y = y.round_dp_with_strategy(dp, RoundingStrategy::MidpointNearestEven);
@@ -432,7 +460,13 @@ fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(St
             let (Some(x), Some(y)) = (a.as_decimal(), b.as_decimal()) else {
                 return Err(Unknown::TypeError { detail: "within expects two decimals or two timestamps".into() });
             };
-            let (x, y, _) = align(x, y, ctx)?;
+            let (ua, ub) = (x.1, y.1);
+            let (x, y, unit, reversed) = align_dir(x, y, ctx)?;
+            // A unitless tolerance is in the left operand's unit; after the left operand was
+            // converted it applies only when it names the comparison unit itself.
+            if tol_unit.is_none_or(|u| Some(u) != unit.as_deref()) {
+                tolerance_unit_lost(reversed, Some(tol), None, ua, ub)?;
+            }
             Ok(Ev::Bool((x - y).abs() <= tol))
         }
         "in" => {

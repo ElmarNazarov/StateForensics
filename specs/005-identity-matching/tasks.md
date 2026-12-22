@@ -18,3 +18,8 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] Unknown fuzzy policy fields are refused; policy ranges validated
 - [x] Property test: a record joins at most one entity, independent of input order
 - [x] Legal form read as a separate canonical name attribute; mismatching forms penalised, missing form unknown (D-005-4)
+
+## Unseen-holdout defects
+
+- [x] `confusable_key` / `canonically_equivalent_key` conflicts for look-alike keys with a non-ASCII part; both identities ambiguous in the pipeline
+- [x] Approved key normalisation `nfc` (engine, rule validation, rule schema, rules guide)

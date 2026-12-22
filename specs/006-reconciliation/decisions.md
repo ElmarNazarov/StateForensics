@@ -61,3 +61,41 @@ All rule-set objects use `deny_unknown_fields`, in the engine and the JSON Schem
 `negativeControl` is `{description, at, sources}`; `validate_rules` evaluates it as one
 entity at `at` with the window elapsed and all sources complete, and requires the
 precondition to hold and the result to be `CONFIRMED_MISMATCH`.
+
+## D-006-8 A quarantined record of an entity makes that entity's state unknown
+
+A record that cannot be accepted (undeclared column, invalid non-key value, offset or event id
+conflict) still names its entity when its key fields normalise. `normalize` returns that
+identity with the quarantine (an event with the key fields only, salted like the source's
+accepted events); the control plane stores it on the quarantine record and passes the open
+ones (recorded by the knowledge time, not reprocessed, batch gap still affecting the cutoff) to
+the pipeline as `quarantined`. A matched entity with such a record at or before the cutoff gets
+the source in `unknown_at_cutoff[...].quarantined`, and every rule reading that source (or
+aggregating that child source) yields `SOURCE_GAP` before any comparison (§8.3:
+completeness before comparison). An older accepted value that agrees is therefore never
+`MATCHED`; other entities of the source keep their result. Records whose key does not
+normalise identify no entity and leave only the source-level quarantine gap. The identity list
+is pinned on the reconciliation (`quarantined_artifact`) so a case is rebuilt from it.
+
+*Why:* the unseen-failure holdout (`docs/bench/unseen-holdout.md`, U-04, U-16) showed a newer
+record quarantined while the older, agreeing record still produced `MATCHED`: a false green.
+
+## D-006-9 Approved conversions apply to either operand, never inverted
+
+`align` converts the right operand into the left operand's unit with an approved rate; when no
+approved rate exists that way it converts the left operand into the right operand's unit. A
+rate is only applied in its approved direction (no inverse or derived rates, SF-FR-13). A
+`tolerance.abs` (non-zero) or `tolerance.scale` is stated in the left operand's unit, so after
+the left operand was converted the comparison is undefined and yields `UNKNOWN_RULE` (a
+`within` tolerance that names the comparison unit still applies).
+
+*Why:* the unseen-failure holdout (U-10) had an approved EUR_cent → EUR rate on the observed
+(left) side; only the right operand was ever converted, so the case stayed `UNKNOWN_RULE`.
+
+## D-006-10 State follows the declared offset order (verified)
+
+Within one partition whose events all carry numeric offsets, the projection applies events in
+offset order, not by event time (`project_events`, `order_basis: "offset"`). The holdout note
+on U-04 ("orders state by event time") did not reproduce: the replayed record there was
+quarantined, so it never reached the projection. A regression test with an accepted replay at a
+later offset and an older event time pins the behaviour.

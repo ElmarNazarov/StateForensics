@@ -121,7 +121,7 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 		} `json:"reconcile"`
 	}
 	err = s.Engine.Call(ctx, "pipeline", map[string]any{"rules": doc.engineRules(), "matching": matching, "events_path": evPath, "crosswalk": crosswalkForEngine(in.crosswalk),
-		"cutoff": in.cutoff, "completeness": in.completeness, "include_matched": false, "include_views": true, "include_events": true, "focus": []string{f.LogicalID}, "snapshot_absent": in.absent}, &out)
+		"cutoff": in.cutoff, "completeness": in.completeness, "include_matched": false, "include_views": true, "include_events": true, "focus": []string{f.LogicalID}, "snapshot_absent": in.absent, "quarantined": in.quarantined}, &out)
 	if err != nil {
 		return nil, err
 	}
@@ -150,6 +150,7 @@ type pipelineInputs struct {
 	completeness map[string]any
 	crosswalk    domain.CrosswalkRevision
 	absent       []snapshotAbsentKey
+	quarantined  []json.RawMessage
 }
 
 // caseInputs writes the case's events to evPath and returns the other pipeline inputs:
@@ -168,7 +169,11 @@ func (s *Service) caseInputs(ctx context.Context, project string, rec domain.Rec
 		if err != nil {
 			return pipelineInputs{}, err
 		}
-		return pipelineInputs{cutoff: cutoff, completeness: completeness, crosswalk: xw, absent: absent}, nil
+		quarantined, err := s.quarantinedIdentities(ctx, project, rec.Sources, cutoff, s.Now())
+		if err != nil {
+			return pipelineInputs{}, err
+		}
+		return pipelineInputs{cutoff: cutoff, completeness: completeness, crosswalk: xw, absent: absent, quarantined: quarantined}, nil
 	}
 	in := pipelineInputs{cutoff: rec.Cutoff, completeness: rec.Completeness}
 	unavailable := func(why string) error {
@@ -203,6 +208,16 @@ func (s *Service) caseInputs(ctx context.Context, project string, rec domain.Rec
 		}
 		if err := json.Unmarshal(b, &in.absent); err != nil {
 			return in, unavailable("snapshot membership artifact: " + err.Error())
+		}
+	}
+	in.quarantined = []json.RawMessage{}
+	if rec.QuarantinedArtifact != "" {
+		b, err := s.CAS.Get(ctx, "sanitized", rec.QuarantinedArtifact)
+		if err != nil {
+			return in, unavailable("quarantined identities artifact: " + err.Error())
+		}
+		if err := json.Unmarshal(b, &in.quarantined); err != nil {
+			return in, unavailable("quarantined identities artifact: " + err.Error())
 		}
 	}
 	if in.completeness == nil {

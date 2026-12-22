@@ -622,8 +622,11 @@ fn child_observed_only_after_cutoff_makes_aggregate_a_gap() {
     let kids = vec![child("order_line:1|1", "order_line", "10", "2026-12-20T00:00:00Z")];
     let mut input = header_input("30", header_rules("sum", 0), kids);
     assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::ConfirmedMismatch);
-    input.unknown_at_cutoff =
-        [("order_line:1|2".to_string(), sf_diff::reconcile::UnknownAtCutoff { entity_type: "order_line".into(), parent: Some("order:1".into()), sources: BTreeSet::from(["erp".to_string()]) })].into();
+    input.unknown_at_cutoff = [(
+        "order_line:1|2".to_string(),
+        sf_diff::reconcile::UnknownAtCutoff { entity_type: "order_line".into(), parent: Some("order:1".into()), sources: BTreeSet::from(["erp".to_string()]), ..Default::default() },
+    )]
+    .into();
     let f = reconcile(&input).unwrap().findings.into_iter().find(|f| f.logical_id == "order:1").unwrap();
     assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
 }
@@ -1005,4 +1008,92 @@ proptest::proptest! {
         proptest::prop_assert_eq!(&a.digest, &b.digest);
         proptest::prop_assert_eq!(serde_json::to_string(&a.findings).unwrap(), serde_json::to_string(&b.findings).unwrap());
     }
+}
+
+fn cents_rules(tolerance: serde_json::Value) -> RuleSpec {
+    serde_json::from_value(json!({
+        "version": 1,
+        "authorities": [{"entityType": "order_line", "field": "amount", "source": "billing", "version": 1}],
+        "invariants": [{
+            "id": "settled-eq-amount", "version": 1, "entityType": "order_line", "status": "approved",
+            "statement": {"op": "eq", "args": [{"field": "settled", "source": "payments"}, {"authority": "amount"}]},
+            "tolerance": tolerance, "lagSeconds": 0, "requires": ["billing", "payments"], "severity": "high"
+        }],
+        "conversions": [{"from": "EUR_cent", "to": "EUR", "rate": "0.01", "version": 1, "status": "approved", "validFrom": "2026-01-01"}]
+    }))
+    .unwrap()
+}
+
+fn cents_input(rules: RuleSpec, settled_cents: &str) -> ReconcileInput {
+    let eur = Value::dec(Decimal::from_str("99.00").unwrap(), Some("EUR"));
+    let cents = Value::dec(Decimal::from_str(settled_cents).unwrap(), Some("EUR_cent"));
+    ReconcileInput {
+        rules,
+        cutoff: "2026-12-21T00:00:00Z".into(),
+        entities: vec![view("order_line:1", vec![("billing", st(&[("amount", eur)], "2026-12-20T00:00:00Z")), ("payments", st(&[("settled", cents)], "2026-12-20T00:00:00Z"))])],
+        completeness: complete(&["billing", "payments"]),
+        previous: vec![],
+        include_matched: true,
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
+    }
+}
+
+/// SF-FR-13 / SF-T-13: an approved conversion applies whichever operand carries its source
+/// unit. The observed side is in cents and the approved rate is EUR_cent -> EUR, so the
+/// observed side is converted (the rate is used as approved, never inverted).
+#[test]
+fn approved_conversion_applies_to_either_operand() {
+    let f = &reconcile(&cents_input(cents_rules(json!({})), "9900")).unwrap().findings[0];
+    assert_eq!(f.category, Category::Matched, "{}", f.reason);
+    let f = &reconcile(&cents_input(cents_rules(json!({})), "9899")).unwrap().findings[0];
+    assert_eq!(f.category, Category::ConfirmedMismatch, "{}", f.reason);
+    // No approved rate in either direction: still UNKNOWN_RULE, nothing guessed.
+    let mut rules = cents_rules(json!({}));
+    rules.conversions.clear();
+    assert_eq!(reconcile(&cents_input(rules, "9900")).unwrap().findings[0].category, Category::UnknownRule);
+}
+
+/// A tolerance or comparison scale is stated in the observed operand's unit. When only the
+/// observed operand can be converted, that unit is gone, so the comparison is undefined
+/// (UNKNOWN_RULE) instead of applying the tolerance in the wrong unit.
+#[test]
+fn reverse_conversion_with_a_tolerance_is_unknown_rule() {
+    for tol in [json!({"abs": "1"}), json!({"scale": 0})] {
+        let f = &reconcile(&cents_input(cents_rules(tol.clone()), "9899")).unwrap().findings[0];
+        assert_eq!(f.category, Category::UnknownRule, "{tol} {}", f.reason);
+    }
+    // A zero tolerance is no tolerance.
+    let f = &reconcile(&cents_input(cents_rules(json!({"abs": "0"})), "9900")).unwrap().findings[0];
+    assert_eq!(f.category, Category::Matched, "{}", f.reason);
+}
+
+/// A newer record of the entity was quarantined in a source the rule reads: that source's
+/// state of the entity is unknown, so agreeing values are SOURCE_GAP, not MATCHED (and
+/// disagreeing ones are not CONFIRMED either).
+#[test]
+fn quarantined_record_of_the_entity_is_a_source_gap_even_when_values_agree() {
+    for reserved in ["10", "8"] {
+        let mut input = s1_input("2026-12-20T00:05:00Z", reserved);
+        input.unknown_at_cutoff.insert(
+            "order_line:10482|1".into(),
+            sf_diff::reconcile::UnknownAtCutoff {
+                entity_type: "order_line".into(),
+                parent: None,
+                sources: BTreeSet::from(["warehouse".to_string()]),
+                quarantined: BTreeSet::from(["warehouse".to_string()]),
+            },
+        );
+        let f = &reconcile(&input).unwrap().findings[0];
+        assert_eq!(f.category, Category::SourceGap, "{reserved}: {}", f.reason);
+        assert!(f.reason.contains("quarantined"), "{}", f.reason);
+    }
+    // A quarantine in a source the rule does not read changes nothing.
+    let mut input = s1_input("2026-12-20T00:05:00Z", "10");
+    input.unknown_at_cutoff.insert(
+        "order_line:10482|1".into(),
+        sf_diff::reconcile::UnknownAtCutoff { entity_type: "order_line".into(), parent: None, sources: BTreeSet::from(["crm".to_string()]), quarantined: BTreeSet::from(["crm".to_string()]) },
+    );
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::Matched);
 }

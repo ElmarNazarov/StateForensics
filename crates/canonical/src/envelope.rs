@@ -126,6 +126,11 @@ pub struct Quarantine {
     pub field: Option<String>,
     pub detail: Option<NormError>,
     pub raw_digest: String,
+    /// Identity of the quarantined record when its key fields normalise: an event carrying
+    /// the key fields only (see [`CanonicalEvent::identity_of`]). Reconciliation uses it to
+    /// mark that entity's state in the source as unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<Box<CanonicalEvent>>,
 }
 
 pub const KEY_SEP: char = '\u{1f}';
@@ -148,7 +153,7 @@ fn key_text(k: &str, v: &Value, raw: &RawRecord, schema: &RecordSchema) -> Strin
 impl CanonicalEvent {
     pub fn from_raw(raw: &RawRecord, schema: &RecordSchema, salt: &[u8]) -> Result<CanonicalEvent, Quarantine> {
         let raw_digest = sha256_ref(raw);
-        let q = |reason: &str, field: Option<String>, detail: Option<NormError>| Quarantine { reason: reason.into(), field, detail, raw_digest: raw_digest.clone() };
+        let q = |reason: &str, field: Option<String>, detail: Option<NormError>| Quarantine { reason: reason.into(), field, detail, raw_digest: raw_digest.clone(), identity: None };
         if !schema.known_schema_versions.iter().any(|v| v == &raw.schema_version) {
             return Err(q("unknown_schema_version", None, None));
         }
@@ -210,6 +215,30 @@ impl CanonicalEvent {
         };
         ev.digest = ev.compute_digest();
         Ok(ev)
+    }
+
+    /// Identity of a record that cannot be accepted (quarantined): the event of the record's
+    /// key fields only, normalised and salted exactly like an accepted event of the source,
+    /// so it attaches to the same logical entity. None when the key fields do not normalise
+    /// (or the record's schema version or entity type is not the schema's): then the record
+    /// identifies no entity and only the source-level gap applies. Undeclared and invalid
+    /// non-key fields are left out; an unknown operation or an unparsable event time is
+    /// dropped (the observed time places the record); a record without event id or offset is
+    /// named by its raw digest.
+    pub fn identity_of(raw: &RawRecord, schema: &RecordSchema, salt: &[u8]) -> Option<CanonicalEvent> {
+        let fields: BTreeMap<String, FieldSpec> = schema.key.iter().map(|k| schema.fields.get(k).map(|f| (k.clone(), f.clone()))).collect::<Option<_>>()?;
+        let columns: Vec<&str> = fields.iter().map(|(k, f)| f.source.as_deref().unwrap_or(k)).collect();
+        let mut r = raw.clone();
+        r.fields.retain(|c, _| columns.contains(&c.as_str()));
+        r.op = r.op.filter(|o| Op::parse(o).is_some());
+        if r.event_time.as_deref().is_some_and(|t| parse_timestamp(t, &schema.policy).is_err()) {
+            r.event_time = None;
+        }
+        if r.event_id.as_deref().is_none_or(str::is_empty) && r.offset.is_none() {
+            r.event_id = Some(format!("quarantined:{}", sha256_ref(raw)));
+        }
+        let s = RecordSchema { fields, ..schema.clone() };
+        CanonicalEvent::from_raw(&r, &s, salt).ok()
     }
 
     /// Digest over all content except the digest itself and the raw source key.
