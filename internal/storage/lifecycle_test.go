@@ -17,6 +17,7 @@ import (
 // lifecycleSuite: data-lifecycle contract (specs/019-data-lifecycle) shared by every Store.
 func lifecycleSuite(t *testing.T, s Store) {
 	t.Run("AuditPruneAndRedact", func(t *testing.T) { auditRetentionContract(t, s) })
+	t.Run("AuditAnchors", func(t *testing.T) { auditAnchorContract(t, s) })
 	t.Run("DeleteProjectCascade", func(t *testing.T) { deleteCascadeContract(t, s) })
 	t.Run("Outbox", func(t *testing.T) { outboxContract(t, s) })
 	t.Run("CrosswalkIdentity", func(t *testing.T) { crosswalkContract(t, s) })

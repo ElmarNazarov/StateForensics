@@ -198,6 +198,13 @@ type Config struct {
 	// BackupInterval is the scheduled backup period (SF_BACKUP_INTERVAL; default 10m), which
 	// bounds the recovery point of a restore from the backups alone.
 	BackupInterval time.Duration
+	// TrustedAuditKeys are previous deployment public keys (base64 Ed25519) whose audit
+	// anchors and retention checkpoints still verify after a key rotation
+	// (SF_AUDIT_TRUSTED_KEYS, comma-separated).
+	TrustedAuditKeys []string
+	// AuditAnchorInterval is how often workers sign the audit chain head
+	// (SF_AUDIT_ANCHOR_INTERVAL; default 15m).
+	AuditAnchorInterval time.Duration
 }
 
 type Service struct {
