@@ -19,7 +19,8 @@ surface end to end on a single Docker host (ADR-0001), with no external clusters
   as derived, rebuildable indexes, not sources of truth.
 - The web UI fetches through TanStack Query and draws the case evidence graph with
   @xyflow/react (see "Update 2026-12-21" below).
-- Plugins: registry and approval now, execution later.
+- Plugins: registry and approval first; execution followed in a WebAssembly sandbox (see
+  "Update 2026-12-22" below).
 - Telemetry follows the specification's OpenTelemetry/Prometheus/Grafana stack (this item
   no longer deviates): OpenTelemetry tracing with W3C trace-context propagation and an
   OTLP/HTTP exporter that is off by default, Prometheus metrics from one catalogue with
@@ -29,9 +30,9 @@ surface end to end on a single Docker host (ADR-0001), with no external clusters
 
 ## Consequences
 
-Correctness and safety properties are unaffected and are tested. Scale targets (SF-NFR-01,
-03, 04, 16) are unmeasured, and a team profile with Kafka and ClickHouse (SF-FR-39) remains
-open. Both are tracked in `docs/specifications/traceability.yaml`.
+Correctness and safety properties are unaffected and are tested. The scale targets and the
+team profile were open when this ADR was written; their current state is in the update
+below and in `docs/specifications/traceability.yaml`.
 
 ## Update 2026-12-21: web stack aligned with the specification
 
@@ -59,4 +60,30 @@ Playwright are now used.
   `@axe-core/playwright` is MPL-2.0; it is a test-only dependency and is not shipped.
 
 The remaining deviations above (lease queue instead of Temporal; ClickHouse, DuckDB and
-Arrow deferred; plugin execution) are unchanged by this update.
+Arrow deferred; plugin execution) were unchanged by this update.
+
+## Update 2026-12-22: what is closed and what still needs an owner decision
+
+Closed since the first build:
+
+- **Plugins** run: transform and lab-adapter plugins execute as WebAssembly modules in a
+  wazero sandbox with no network, filesystem or environment, deterministic clocks and
+  CPU, memory, time and output limits; the registry pins digests and approval is four-eyes
+  (`specs/017-plugin-sandbox/`). Connector plugins stay out of scope.
+- **Team profile**: worker pools with separate lab workers, cluster-wide quotas, a Kafka
+  reader with direct partition assignment and an optional ClickHouse index of ledger events
+  and finding states, deployed by a Compose overlay and Helm values
+  (`specs/016-team-profile/`). ClickHouse is a derived, rebuildable index, as the
+  specification requires; it is never the source of truth.
+- **Parquet** is used for the tables of signed case bundles.
+- **Scale targets** are measured (artifacts in `benchmarks/results/`); see
+  [known limits](../guides/known-limits.md) for the ones measured below target or off the
+  reference setup.
+
+Still deviating, pending an owner decision (accept the deviation or build it):
+
+- **Temporal**: durable jobs stay on the lease queue in the metadata store (PostgreSQL or
+  the file store). Leases are per execution, the reaper re-queues lost jobs (measured
+  recovery 31 s against a 300 s target), and checkpoints commit after the ledger.
+- **DuckDB and Apache Arrow**: the Rust engine remains the only analytic path, over JSON
+  lines with decimals as exact strings.

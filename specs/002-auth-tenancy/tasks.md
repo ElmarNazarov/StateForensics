@@ -3,8 +3,8 @@
 Checked = implemented and verified by the tests listed in the test plan.
 
 - [x] SF-FR-01 — verified
-- [x] SF-NFR-14 — verified (canary leak test automated: `internal/api/canary_test.go`)
-- [x] SF-NFR-15 — verified
+- [x] SF-NFR-14 — verified
+- [x] SF-NFR-15 — verified (Audit retention is enforced behind a checkpoint signed with the deployment key; the hash chain itself is unkeyed, so a cut tail shows only in the ops.restore event.)
 - [x] SF-T-01 — verified
 
 ## Access and security

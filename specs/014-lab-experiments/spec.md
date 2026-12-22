@@ -1,7 +1,7 @@
 # 014 Controlled cause-injection lab experiments
 
-Status: see `docs/specifications/traceability.yaml` (SF-FR-22 and SF-T-21 are mapped to
-`007-evidence-investigation` today; this folder is the proposed new home).
+Status: see `docs/specifications/traceability.yaml` (SF-FR-22 and SF-T-21 are mapped to this
+folder; they were mapped to `007-evidence-investigation` before).
 
 ## Scope
 
