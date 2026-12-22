@@ -254,3 +254,25 @@ jobs:
       - run: docker build -f deploy/docker/Dockerfile -t stateforensics:ci .
       - name: helm and compose checks
         run: sh scripts/dev/deploy-check.sh
+
+  suites:
+    # Cross-cutting suites under tests/ (same as just test-suites): every contract suite
+    # against every implementation, the CLI end to end with four-eyes review, cross-project
+    # and at-rest security, worker loss and graceful drain. Their PostgreSQL parts (storage
+    # contract, upgrade from the previous schema) run in the postgres job.
+    needs: rust
+    runs-on: ubuntu-24.04
+    container: golang:1.27
+    env:
+      SF_ENGINE_BIN: ${{ github.workspace }}/sf-engine
+      GOFLAGS: -buildvcs=false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: sf-engine }
+      - run: chmod +x sf-engine
+      - run: |
+          out=$(gofmt -l tests/internal tests/contract tests/e2e tests/security tests/recovery)
+          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+      - run: go vet ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
+      - run: go test -race -count=1 ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
