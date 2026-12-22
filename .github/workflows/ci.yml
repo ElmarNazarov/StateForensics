@@ -255,6 +255,7 @@ jobs:
       - name: helm and compose checks
         run: sh scripts/dev/deploy-check.sh
 
+<<<<<<< HEAD
   cli-windows:
     # Spec §10: the local CLI and the pinned Rust helper built natively on Windows, then the
     # reference scenario S1 (examples/erp-demo) offline with Windows paths that contain
@@ -322,6 +323,29 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash scripts/dev/compose-clean-install.sh
+=======
+  suites:
+    # Cross-cutting suites under tests/ (same as just test-suites): every contract suite
+    # against every implementation, the CLI end to end with four-eyes review, cross-project
+    # and at-rest security, worker loss and graceful drain. Their PostgreSQL parts (storage
+    # contract, upgrade from the previous schema) run in the postgres job.
+    needs: rust
+    runs-on: ubuntu-24.04
+    container: golang:1.27
+    env:
+      SF_ENGINE_BIN: ${{ github.workspace }}/sf-engine
+      GOFLAGS: -buildvcs=false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: sf-engine }
+      - run: chmod +x sf-engine
+      - run: |
+          out=$(gofmt -l tests/internal tests/contract tests/e2e tests/security tests/recovery)
+          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+      - run: go vet ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
+      - run: go test -race -count=1 ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
+>>>>>>> test/cross-cutting-suites
 
   layout:
     # Unit tests of the adapters/ and labs/ catalog drift check; the check itself runs in the

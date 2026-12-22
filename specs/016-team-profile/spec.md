@@ -1,3 +1,6 @@
+---
+status: implemented
+---
 # 016 Team profile: worker pools, quotas, Kafka and ClickHouse
 
 Status: see `docs/specifications/traceability.yaml` (the requirements stay mapped to
@@ -38,3 +41,16 @@ The team/cluster deployment profile of SF-FR-39 and the stream throughput target
 - Replacing the lease queue with Temporal (ADR-0002 deviation; owner decision).
 - Producing to any topic, joining a business consumer group, or writing to a source.
 - A real multi-node reference cluster: the SF-NFR-03 measurement is a single-host simulation.
+
+## Readiness
+
+Feature readiness before coding (SD-03); `just spec-check` verifies every ticked item.
+
+- [x] Specify — this file lists the requirement IDs, scope and non-goals
+- [x] Clarify — blocking questions are resolved in `decisions.md` (or none were raised)
+- [x] Plan — `plan.md`
+- [x] Checklist — review checklist (`checklists.md` where present, otherwise this list)
+- [x] Tasks — `tasks.md`
+- [x] Test plan — `test-plan.md` names the acceptance tests
+- [x] Acceptance — `acceptance.md`
+- [x] Analyze — `just spec-check` passes (no orphan IDs, references resolve)
