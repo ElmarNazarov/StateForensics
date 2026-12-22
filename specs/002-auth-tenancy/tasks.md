@@ -4,7 +4,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 
 - [x] SF-FR-01 — verified
 - [x] SF-NFR-14 — verified
-- [x] SF-NFR-15 — verified (Audit retention is enforced behind a checkpoint signed with the deployment key; the hash chain itself is unkeyed, so a cut tail shows only in the ops.restore event.)
+- [x] SF-NFR-15 — verified (The audit chain head is signed with the deployment Ed25519 key (ADR-0005): signed anchors are written every SF_AUDIT_ANCHOR_INTERVAL, at shutdown, before every backup and after a restore; verification reports verified, unanchored, tampered or key_unavailable, and restore refuses anchors from untrusted keys. Retention prunes behind a signed checkpoint. Events written after the newest anchor are protected by hash links only.)
 - [x] SF-T-01 — verified
 
 ## Access and security

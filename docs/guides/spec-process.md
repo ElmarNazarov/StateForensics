@@ -85,15 +85,24 @@ PR_TITLE="fix(api): ..." PR_BODY="Fixes SF-FR-35" python scripts/spec/test_first
 
 The gates' own unit tests run with `just spec-test` and in the `sdd` job.
 
-## Required checks on `main`
+## Branch protection and required checks on `main`
 
-`main` is protected (SD-06). A pull request needs the checks below to pass; the CI jobs run
-on GitHub-hosted runners from a pinned checkout and pinned toolchains (SD-12):
+`main` is protected (SD-06). The settings below were read from the GitHub API on 2026-12-22;
+they are hosting settings, so check them again there after any change.
 
-- `sdd` (workflow `sdd`)
-- `spec`, `rust`, `go`, `sql-live`, `postgres`, `python`, `web`, `parity`, `lint`,
-  `supply-chain`, `coverage`, `audit`, `lab-isolation`, `team-profile`, `image`
-  (workflow `ci`)
+- **Required status checks** (workflow `ci`): `spec`, `rust`, `go`, `sql-live`,
+  `postgres`, `python`, `web`, `web-e2e`, `parity`, `lint`, `supply-chain`,
+  `coverage`, `audit`, `lab-isolation`, `team-profile`, `image`. They run on
+  GitHub-hosted runners from a pinned checkout and pinned toolchains (SD-12).
+- **No force-push and no deletion** of `main`.
+- **Conversation resolution** is required before a merge.
+- **No approving review is required** while the project has a single maintainer, and the
+  rules are not enforced for administrators. Independent review is tracked as SD-08.
+
+The `sdd` workflow and the newer `ci` jobs (`layout`, `suites`, `cli-windows`,
+`secret-scan`, `alerts`, `helm-kind`, `compose-clean-install`) run on every pull request
+but are not required checks yet; a maintainer adds them to the protection rule once they have
+passed on `main`.
 
 Passing checks do not replace review: semantic review of the spec and the change is required
 in addition (SD-07), and `accepted` needs an independent reviewer (SD-08).
