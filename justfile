@@ -245,3 +245,25 @@ go-test-service: engine
 
 # Formatting, lints, vet and the full test suite: what every change must pass.
 verify: lint go-vet test
+
+# --- Distribution checks ------------------------------------------------------------
+# Secret scan of the full git history (gitleaks, pinned image, .gitleaks.toml); run from a
+# regular clone, not a git worktree.
+secret-scan:
+    sh scripts/dev/secret-scan.sh
+
+# Alert rules: promtool check rules and the promtool unit tests (alerts.test.yaml).
+alerts-test:
+    sh scripts/dev/alerts-test.sh
+
+# Clean install of the Compose demo as the README documents it, then down -v. Uses the
+# Compose project SF_COMPOSE_PROJECT (default sf-clean-install) so an existing demo stack
+# and its volumes stay untouched; needs 127.0.0.1:8080 free.
+compose-clean-install:
+    COMPOSE_PROJECT_NAME="${SF_COMPOSE_PROJECT:-sf-clean-install}" bash scripts/dev/compose-clean-install.sh
+
+# Helm chart on a running kind cluster (kind, kubectl, helm on PATH): builds the image,
+# installs, checks health, the API and helm test.
+helm-kind cluster="sf-ci":
+    docker build -f deploy/docker/Dockerfile -t stateforensics:ci .
+    KIND_CLUSTER={{cluster}} SF_IMAGE=stateforensics:ci bash scripts/dev/helm-kind.sh
