@@ -1,0 +1,37 @@
+{{- /* helm test: the API service answers /healthz and /readyz from inside the cluster. Rendered
+only when the API serves plaintext behind a TLS-terminating proxy (the default); with
+api.tls.existingSecret the probes already check HTTPS. */ -}}
+{{- if and .Values.tests.enabled (not .Values.api.tls.existingSecret) }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "sf.name" . }}-test-api-health
+  labels: {{- include "sf.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: wget
+      image: {{ .Values.tests.image | quote }}
+      command:
+        - sh
+        - -c
+        - >-
+          wget -qO- -T 10 http://{{ include "sf.name" . }}:{{ .Values.service.port }}/healthz &&
+          wget -qO- -T 10 http://{{ include "sf.name" . }}:{{ .Values.service.port }}/readyz
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }
+      resources:
+        requests: { cpu: 10m, memory: 16Mi }
+        limits: { memory: 32Mi }
+{{- end }}

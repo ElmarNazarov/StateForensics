@@ -426,8 +426,10 @@ Rendering fails when neither is set, and for a `NodePort`/`LoadBalancer` service
 Pods run as non-root with a read-only root filesystem, all capabilities dropped, and no
 service account token. The lab Deployment gets a NetworkPolicy that allows ingress only
 from the API and worker, and no egress at all. The chart passes `helm lint` and
-`helm template` checks (`scripts/dev/deploy-check.sh`); it has not been installed on a real
-cluster in this repository.
+`helm template` checks (`scripts/dev/deploy-check.sh`), and the CI job `helm-kind` installs
+it on a throwaway single-node kind cluster (`scripts/dev/helm-kind.sh`, values in
+`deploy/helm/ci/`) and runs `helm test`. It has not been installed on a multi-node or
+production cluster in this repository.
 
 ## Team profile
 
