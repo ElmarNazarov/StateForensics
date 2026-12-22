@@ -267,3 +267,7 @@ compose-clean-install:
 helm-kind cluster="sf-ci":
     docker build -f deploy/docker/Dockerfile -t stateforensics:ci .
     KIND_CLUSTER={{cluster}} SF_IMAGE=stateforensics:ci bash scripts/dev/helm-kind.sh
+
+# Unit tests of the adapters/ and labs/ catalog drift check (scripts/spec/layout.py, run by spec-check).
+spec-layout-test:
+    {{spec_run}} test_layout.py

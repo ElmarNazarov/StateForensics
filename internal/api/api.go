@@ -259,6 +259,8 @@ func (s *Server) routes(r chi.Router) {
 	r.Get("/ops/backup", s.backup)
 	r.Post("/ops/restore", s.restore)
 	r.Get("/ops/doctor", s.doctor)
+	r.Get("/ops/audit/verify", s.auditVerify)
+	r.Post("/ops/audit/anchor", s.auditAnchor)
 
 	r.Post("/projects", s.createProject)
 	r.Get("/projects", s.listProjects)

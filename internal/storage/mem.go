@@ -37,6 +37,7 @@ type FileStore struct {
 	idem     map[string][2]string
 	lock     *os.File // exclusive inter-process lock on dir (nil in memory mode)
 	auditCP  AuditCheckpoint
+	anchors  []AuditAnchor // signed audit head anchors, persisted in the snapshot
 	// Transactional outbox: persisted with the objects snapshot, so a job write and its
 	// outbox event land in the same atomic file replacement.
 	outbox    []OutboxEvent
@@ -102,6 +103,7 @@ type snapshot struct {
 	Leases    map[string]lease     `json:"leases"`
 	Idem      map[string][2]string `json:"idempotency"`
 	AuditCP   *AuditCheckpoint     `json:"audit_checkpoint,omitempty"`
+	Anchors   []AuditAnchor        `json:"audit_anchors,omitempty"`
 	Outbox    []OutboxEvent        `json:"outbox,omitempty"`
 	OutboxSeq int64                `json:"outbox_seq,omitempty"`
 	OutboxPos map[string]int64     `json:"outbox_positions,omitempty"`
@@ -133,6 +135,7 @@ func (s *FileStore) load() error {
 		if sn.AuditCP != nil {
 			s.auditCP = *sn.AuditCP
 		}
+		s.anchors = sn.Anchors
 		s.outbox, s.outboxSeq = sn.Outbox, sn.OutboxSeq
 		if sn.OutboxPos != nil {
 			s.outboxPos = sn.OutboxPos
@@ -338,7 +341,7 @@ func (s *FileStore) persist() error {
 		return nil
 	}
 	next := s.epoch + 1
-	sn := snapshot{Epoch: next, Leases: s.leases, Idem: s.idem, Outbox: s.outbox, OutboxSeq: s.outboxSeq, OutboxPos: s.outboxPos}
+	sn := snapshot{Epoch: next, Leases: s.leases, Idem: s.idem, Anchors: s.anchors, Outbox: s.outbox, OutboxSeq: s.outboxSeq, OutboxPos: s.outboxPos}
 	if s.auditCP.Seq > 0 {
 		cp := s.auditCP
 		sn.AuditCP = &cp
@@ -884,12 +887,14 @@ type backupDoc struct {
 	IdemRows []idemRow `json:"idempotency_rows,omitempty"`
 	// Checkpoint is the signed audit checkpoint the audit chain starts after (if pruned).
 	Checkpoint *AuditCheckpoint `json:"audit_checkpoint,omitempty"`
+	// Anchors are the signed audit head anchors (verified against the chain on restore).
+	Anchors []AuditAnchor `json:"audit_anchors,omitempty"`
 }
 
 func (s *FileStore) Backup(_ context.Context, w io.Writer) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	d := backupDoc{Version: 1, Taken: time.Now().UTC(), Audit: s.audit, Idem: s.idem}
+	d := backupDoc{Version: 1, Taken: time.Now().UTC(), Audit: s.audit, Idem: s.idem, Anchors: s.anchors}
 	if s.auditCP.Seq > 0 {
 		cp := s.auditCP
 		d.Checkpoint = &cp
@@ -928,6 +933,7 @@ func (s *FileStore) Restore(ctx context.Context, r io.Reader) error {
 	if d.Checkpoint != nil {
 		s.auditCP = *d.Checkpoint
 	}
+	s.anchors = append([]AuditAnchor(nil), d.Anchors...)
 	// Pending outbox deliveries belong to the replaced state; ids keep increasing.
 	s.outbox = nil
 	s.idem = map[string][2]string{}
@@ -1027,11 +1033,17 @@ func (s *FileStore) PruneAudit(_ context.Context, cp AuditCheckpoint) (int, erro
 		return 0, fmt.Errorf("%w: audit event %d not found", ErrNotFound, cp.Seq)
 	}
 	kept := append([]domain.AuditEvent(nil), s.audit[n:]...)
-	old := s.auditCP
+	old, oldAnchors := s.auditCP, s.anchors
 	s.auditCP = cp
+	s.anchors = nil
+	for _, a := range oldAnchors {
+		if a.Seq >= cp.Seq {
+			s.anchors = append(s.anchors, a)
+		}
+	}
 	// Checkpoint first, then the log: load drops events the checkpoint covers.
 	if err := s.persist(); err != nil {
-		s.auditCP = old
+		s.auditCP, s.anchors = old, oldAnchors
 		return 0, err
 	}
 	if err := s.rewriteAudit(kept); err != nil {
@@ -1039,6 +1051,43 @@ func (s *FileStore) PruneAudit(_ context.Context, cp AuditCheckpoint) (int, erro
 	}
 	s.audit = kept
 	return n, nil
+}
+
+func (s *FileStore) AuditHead(context.Context) (int64, string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if n := len(s.audit); n > 0 {
+		return s.audit[n-1].Seq, s.audit[n-1].Hash, nil
+	}
+	return s.auditCP.Seq, s.auditCP.Hash, nil
+}
+
+func (s *FileStore) AppendAuditAnchor(_ context.Context, a AuditAnchor) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var hash string
+	found := false
+	for i := len(s.audit) - 1; i >= 0; i-- {
+		if s.audit[i].Seq == a.Seq {
+			hash, found = s.audit[i].Hash, true
+			break
+		}
+	}
+	if err := checkAnchorTarget(a, hash, found, s.auditCP); err != nil {
+		return err
+	}
+	s.anchors = append(s.anchors, a)
+	if err := s.persist(); err != nil {
+		s.anchors = s.anchors[:len(s.anchors)-1]
+		return err
+	}
+	return nil
+}
+
+func (s *FileStore) ListAuditAnchors(context.Context) ([]AuditAnchor, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]AuditAnchor(nil), s.anchors...), nil
 }
 
 func (s *FileStore) RedactAudit(_ context.Context, seqs []int64) (int, error) {
