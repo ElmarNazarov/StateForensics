@@ -138,6 +138,15 @@ type Store interface {
 	// RedactAudit removes the detail of the given audit events. Only events whose hash
 	// commits to a detail digest are redacted (others are skipped), so the chain still verifies.
 	RedactAudit(ctx context.Context, seqs []int64) (int, error)
+	// AuditHead returns the seq and hash of the newest audit event (the checkpoint's when
+	// every event was pruned; 0 and "" for an empty chain).
+	AuditHead(ctx context.Context) (int64, string, error)
+	// AppendAuditAnchor stores a signed head anchor. a.Hash must be the hash of event a.Seq
+	// (ErrConflict otherwise, ErrNotFound when the event is not in the chain).
+	AppendAuditAnchor(ctx context.Context, a AuditAnchor) error
+	// ListAuditAnchors returns the stored anchors, oldest first. PruneAudit drops the anchors
+	// behind the new checkpoint; Backup and Restore carry them.
+	ListAuditAnchors(ctx context.Context) ([]AuditAnchor, error)
 
 	// Outbox (§17.3): state-change events are written in the same transaction as the state.
 	// ReadOutbox returns the events after the consumer's acknowledged position (oldest
@@ -272,7 +281,8 @@ func VerifyAuditChainFrom(cp AuditCheckpoint, audit []domain.AuditEvent) error {
 //
 // A backup whose audit chain was pruned carries the audit checkpoint: the chain must link to
 // it, and the checkpoint's signature must pass the verifier the caller put on the context
-// (WithCheckpointVerifier); without one such a backup is refused.
+// (WithCheckpointVerifier); without one such a backup is refused. Signed audit anchors in the
+// backup must pass the anchor verifier (WithAnchorVerifier) and match the restored chain.
 func decodeBackup(ctx context.Context, r io.Reader) (backupDoc, error) {
 	var d backupDoc
 	if err := json.NewDecoder(r).Decode(&d); err != nil {
@@ -296,6 +306,9 @@ func decodeBackup(ctx context.Context, r io.Reader) (backupDoc, error) {
 	}
 	if err := VerifyAuditChainFrom(cp, d.Audit); err != nil {
 		return d, fmt.Errorf("%w: %v", ErrInvalidBackup, err)
+	}
+	if err := verifyBackupAnchors(ctx, cp, d); err != nil {
+		return d, err
 	}
 	return d, nil
 }

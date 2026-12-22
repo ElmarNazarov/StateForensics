@@ -322,3 +322,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash scripts/dev/compose-clean-install.sh
+
+  layout:
+    # Unit tests of the adapters/ and labs/ catalog drift check; the check itself runs in the
+    # spec job through scripts/spec/check.py. Same as just spec-layout-test.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - run: pip install pyyaml
+      - run: python scripts/spec/test_layout.py

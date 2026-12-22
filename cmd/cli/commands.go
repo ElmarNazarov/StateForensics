@@ -1466,7 +1466,57 @@ func cmdRestore(a *app) *cobra.Command {
 }
 
 func cmdAudit(a *app) *cobra.Command {
-	return &cobra.Command{Use: "audit", Short: "Show the tamper-evident audit trail of the project", RunE: func(cmd *cobra.Command, _ []string) error {
+	c := cmdAuditTrail(a)
+	c.AddCommand(cmdAuditVerify(a), cmdAuditAnchor(a))
+	return c
+}
+
+// cmdAuditVerify verifies the deployment's audit trail (global admin): hash chain, signed
+// retention checkpoint and signed head anchors. Exits non-zero unless the status is verified.
+func cmdAuditVerify(a *app) *cobra.Command {
+	return &cobra.Command{Use: "verify", Short: "Global admins: verify the audit trail against its signed anchors (exit 0 only when verified)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		cl, err := a.conn(cmd.Context())
+		if err != nil {
+			return err
+		}
+		var v map[string]any
+		if err := cl.Get(cmd.Context(), "/v1/ops/audit/verify", &v); err != nil {
+			return err
+		}
+		a.print(v, func(w io.Writer) {
+			fmt.Fprintf(w, "status\t%v\nevents\t%v\nhead seq\t%v\ncheckpoint seq\t%v\nanchored seq\t%v\nunanchored events\t%v\ntrusted anchors\t%v\nuntrusted anchors\t%v\n",
+				v["status"], v["events"], v["head_seq"], v["checkpoint_seq"], v["anchored_seq"], v["unanchored_events"], v["anchors"], v["untrusted_anchors"])
+			if r, ok := v["reason"]; ok {
+				fmt.Fprintf(w, "reason\t%v\n", r)
+			}
+		})
+		if ok, _ := v["ok"].(bool); !ok {
+			return service.Conflict("audit trail is %v", v["status"])
+		}
+		return nil
+	}}
+}
+
+// cmdAuditAnchor signs the current audit chain head with the deployment key (global admin).
+func cmdAuditAnchor(a *app) *cobra.Command {
+	return &cobra.Command{Use: "anchor", Short: "Global admins: sign the current audit chain head with the deployment key now", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		cl, err := a.conn(cmd.Context())
+		if err != nil {
+			return err
+		}
+		var v map[string]any
+		if err := cl.Do(cmd.Context(), "POST", "/v1/ops/audit/anchor", nil, &v, nil); err != nil {
+			return err
+		}
+		a.print(v, func(w io.Writer) {
+			fmt.Fprintf(w, "seq\t%v\nhash\t%v\nkey id\t%v\ntime\t%v\n", v["seq"], v["hash"], v["key_id"], v["time"])
+		})
+		return nil
+	}}
+}
+
+func cmdAuditTrail(a *app) *cobra.Command {
+	return &cobra.Command{Use: "audit", Short: "Show the tamper-evident audit trail of the project (verify, anchor: deployment integrity)", RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := a.conn(cmd.Context())
 		if err != nil {
 			return err
