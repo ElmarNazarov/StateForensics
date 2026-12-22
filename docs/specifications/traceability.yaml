@@ -642,7 +642,7 @@ requirements:
   evidence:
   - .github/workflows/release.yml
   - docs/guides/release.md
-  note: 'Tag-triggered pipeline (archives, SBOMs, checksums, cosign keyless signatures, draft release) is prepared but has never run: no tag has been pushed. GitHub marks release.yml as a failed run with a workflow-file error on pushes to main, which needs investigating before the first tag. Tagging and publishing need owner authority (SD-11).'
+  note: 'Tag-triggered pipeline (archives, SBOMs, checksums, cosign keyless signatures, draft release) is prepared but has never run: no tag has been pushed. The workflow file passes actionlint. Tagging and publishing need owner authority (SD-11).'
 - id: SF-NFR-01
   feature: 012-operations-release
   status: implemented

@@ -134,6 +134,5 @@ not verdicts, so they do not count as false positives; a verdict outside the tru
   `segmentio/asm` (MIT-0, not classified by the scanner), `@img/sharp` (LGPL-3.0 libvips,
   build-time only, not shipped) and `caniuse-lite` (CC-BY-4.0 build-time data).
 - **No signed release** (SF-FR-40, SD-11): the tag-triggered release workflow
-  (`.github/workflows/release.yml`, [release guide](release.md)) has never run. GitHub marks
-  it as a failed run with a workflow-file error on pushes to `main`; this needs fixing before
-  the first tag. Tagging and publishing are for the owner.
+  (`.github/workflows/release.yml`, [release guide](release.md)) has never run: no tag has been
+  pushed. The workflow file passes actionlint. Tagging and publishing are for the owner.
