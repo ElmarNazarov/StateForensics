@@ -1,3 +1,6 @@
+---
+status: implemented
+---
 # 012 Operations, scale and release
 
 Status: see `docs/specifications/traceability.yaml`.
@@ -26,6 +29,7 @@ performance targets, release.
 - **SF-T-33** — worker loss/checkpoint retry not duplicated accepted record, backup/reaper, cross-project lab attacks denied (FR38/39)
 - **SF-T-34** — clean install Compose/Helm and all certified profiles, signed release and docs (FR40)
 
+<<<<<<< HEAD
 ## Distribution checks (§10, §13, §17.4)
 
 - The Windows CLI and the Rust helper are built natively on Windows in CI and run the
@@ -42,7 +46,28 @@ performance targets, release.
   usage near a limit), lease (expiry and renewal failures), source stale and gap, and clock
   skew. Every alert has a promtool unit test that fires on a bad series and stays quiet on a
   healthy one (CI job `alerts`).
+=======
+## Behaviour notes
+
+- Graceful drain (§17.4): on the shutdown signal a worker claims no further queued job, also
+  when the signal arrives between reading the queue and dispatching what it read; jobs in
+  flight run to completion and their results are written before the worker exits. Tested in
+  `tests/recovery/drain_test.go`.
+>>>>>>> test/cross-cutting-suites
 
 ## Out of scope
 
 - Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
+
+## Readiness
+
+Feature readiness before coding (SD-03); `just spec-check` verifies every ticked item.
+
+- [x] Specify — this file lists the requirement IDs, scope and non-goals
+- [x] Clarify — blocking questions are resolved in `decisions.md` (or none were raised)
+- [x] Plan — `plan.md`
+- [x] Checklist — review checklist (`checklists.md` where present, otherwise this list)
+- [x] Tasks — `tasks.md`
+- [x] Test plan — `test-plan.md` names the acceptance tests
+- [x] Acceptance — `acceptance.md`
+- [x] Analyze — `just spec-check` passes (no orphan IDs, references resolve)

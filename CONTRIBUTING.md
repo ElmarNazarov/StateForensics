@@ -4,9 +4,14 @@
    [specification](docs/specifications/technical-specification.md). Requirement IDs are
    stable. Never delete one.
 2. Find or create the feature folder in `specs/NNN-*/`, and update `spec.md`, `tasks.md`
-   and `test-plan.md` for the behaviour you change.
+   and `test-plan.md` for the behaviour you change. The folder must be `ready` (front
+   matter status and a complete readiness checklist) before a requirement in it is
+   implemented; `just spec-check` enforces this (SD-03).
 3. Write a failing test first (SD-05). It must cover the positive, negative,
-   missing-information and denial cases that apply.
+   missing-information and denial cases that apply. For `fix(...)` and `feat(...)` pull
+   requests the `sdd` check requires test changes and a requirement ID, and runs new Go
+   tests of a fix on the base commit, where they must fail. See
+   [the spec process guide](docs/guides/spec-process.md).
 4. Implement, then run `just test`. It runs the spec gates and the Rust, Go, Python and
    web suites in pinned containers (ADR-0001). Run `just lint` too (gofmt, golangci-lint,
    Ruff, mypy, rustfmt, clippy); `just verify` runs both. A new dependency must pass
