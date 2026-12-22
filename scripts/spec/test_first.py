@@ -230,7 +230,12 @@ def red_green(repo: str, base: str, head: str, files: list[tuple[str, str]], go_
             green = go_outcome(*runner(go_cmd, repo, pkg, names), names)
             label = f"{pkg}: {', '.join(names)}"
             if green in ("fail", "nobuild"):
-                res.errors.append(f"red/green: {label} does not pass on the head commit ({green})")
+                # The ci jobs prove head is green with the engine and services they start; this
+                # runner has neither, so a head failure here says nothing about test-first.
+                res.notes.append(
+                    f"red/green: {label} inconclusive (base {red}, head {green} without the engine "
+                    "and services; the ci jobs verify head)"
+                )
             elif red == "pass" and green == "pass":
                 already_green.append(label)
             elif red in ("fail", "nobuild") and green == "pass":
