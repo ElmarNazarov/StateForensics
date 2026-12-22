@@ -1,0 +1,56 @@
+name: Feature request
+description: Propose new behaviour or a change to specified behaviour.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A change to a requirement, a new or incompatible external surface (API, CLI, MCP, SDK,
+        schema, bundle or plugin contract) or a change to the security model needs an RFC before
+        implementation; see docs/rfcs/README.md. This issue can start that discussion.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do and why the current behaviour is not enough.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The behaviour you want. Include contract sketches where they help.
+    validations:
+      required: true
+  - type: input
+    id: requirements
+    attributes:
+      label: Related requirement IDs
+      description: Existing SF-FR / SF-NFR / SF-T / SD IDs this touches, or "new".
+      placeholder: "SF-FR-28"
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Commit SHA or release you evaluated.
+  - type: dropdown
+    id: rfc
+    attributes:
+      label: Does this need an RFC?
+      options:
+        - "Not sure"
+        - "No: no requirement, external surface or security model changes"
+        - "Yes: changes a requirement"
+        - "Yes: adds or breaks an external surface"
+        - "Yes: changes the security model"
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: Safety impact
+      description: StateForensics never writes to sources, publishes to live topics or runs free-form SQL or commands. Explain how the proposal keeps that.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
