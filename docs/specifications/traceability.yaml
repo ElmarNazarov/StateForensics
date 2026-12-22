@@ -2,8 +2,9 @@
 # then maintained by hand; `just spec-check` validates every reference.
 # Statuses: planned, specified, ready, implemented, verified, accepted, blocked.
 # `verified` = the listed tests/evidence pass locally or in the CI of the merged pull requests
-# (reviewed 2026-12-22). Nothing is `accepted`:
-# that requires independent acceptance (SD-08).
+# (reviewed 2026-12-22). SD-06 and SD-12 also rest on the hosting settings of main, read from
+# the GitHub API on 2026-12-22. Nothing is `accepted`: that requires independent acceptance (SD-08).
+# Counts (2026-12-22): 108 requirements; verified 95, implemented 11, planned 2, accepted 0.
 master_sha256: d14602be51e7dee21cac84c0f9db3482136fa34e376ae2742cc57c882a8d48cb
 verified_on: '2026-12-22'
 requirements:
@@ -153,6 +154,7 @@ requirements:
   - crates/engine/tests/dispatch.rs::pipeline_s1_end_to_end
   - internal/service/knowledge_time_test.go::TestQuarantineGapScopedToEntityType
   - internal/service/knowledge_time_test.go::TestRetentionHorizonScopedToEntityType
+  - crates/engine/tests/dispatch.rs::declared_offset_order_wins_over_event_time
 - id: SF-FR-10
   feature: 003-sources-ingest
   status: verified
@@ -162,6 +164,7 @@ requirements:
   - crates/canonical/src/envelope.rs::undeclared_field_is_quarantined
   - crates/canonical/src/envelope.rs::unknown_schema_version_is_quarantined
   - internal/service/sources_lifecycle_test.go::TestSchemaVersionAcceptedAfterApprovedRevisionQuarantinedBefore
+  - crates/engine/tests/dispatch.rs::quarantined_record_with_a_valid_key_keeps_its_identity
 - id: SF-FR-11
   feature: 005-identity-matching
   status: verified
@@ -179,6 +182,13 @@ requirements:
   - crates/match/src/lib.rs::numeric_parent_key_resolves_crosswalk_by_number
   - crates/engine/tests/dispatch.rs::legacy_unprefixed_crosswalk_logical_id_is_normalised
   - internal/service/findings_lifecycle_test.go::TestCrosswalkRevisionValidatesPrefixAndOverlap
+  - crates/match/src/lib.rs::confusable_keys_are_reported
+  - crates/match/src/lib.rs::canonically_equivalent_keys_are_reported
+  - crates/match/src/lib.rs::nfc_normalisation_merges_equivalent_keys
+  - crates/match/src/lib.rs::ascii_lookalikes_and_identical_non_latin_keys_are_not_reported
+  - crates/engine/tests/dispatch.rs::confusable_keys_are_ambiguous_not_missing
+  - crates/engine/tests/dispatch.rs::canonically_equivalent_keys_are_ambiguous_unless_nfc_is_approved
+  - crates/engine/tests/dispatch.rs::ascii_lookalike_keys_are_not_flagged
 - id: SF-FR-12
   feature: 005-identity-matching
   status: verified
@@ -195,6 +205,13 @@ requirements:
   - crates/match/src/lib.rs::fuzzy_scores_whole_block_before_capping
   - crates/match/src/lib.rs::fuzzy_block_over_cap_and_missing_blocking_keys_fail_closed
   - crates/match/src/lib.rs::record_in_at_most_one_entity_and_order_independent
+  - crates/match/src/lib.rs::confusable_keys_are_reported
+  - crates/match/src/lib.rs::canonically_equivalent_keys_are_reported
+  - crates/match/src/lib.rs::nfc_normalisation_merges_equivalent_keys
+  - crates/match/src/lib.rs::ascii_lookalikes_and_identical_non_latin_keys_are_not_reported
+  - crates/engine/tests/dispatch.rs::confusable_keys_are_ambiguous_not_missing
+  - crates/engine/tests/dispatch.rs::canonically_equivalent_keys_are_ambiguous_unless_nfc_is_approved
+  - crates/engine/tests/dispatch.rs::ascii_lookalike_keys_are_not_flagged
   note: Unresolved identity blocks absence conclusions per (entity type, source), which is conservative (ADR-0003).
 - id: SF-FR-13
   feature: 004-canonical-semantics
@@ -215,6 +232,8 @@ requirements:
   - crates/canonical/src/normalize.rs::decimal_scale_never_rounds
   - crates/canonical/src/value.rs::decimal_round_trips_as_string_without_float
   - crates/diff/tests/reconcile.rs::currency_rate_validity_follows_the_cutoff
+  - crates/diff/tests/reconcile.rs::approved_conversion_applies_to_either_operand
+  - crates/diff/tests/reconcile.rs::reverse_conversion_with_a_tolerance_is_unknown_rule
 - id: SF-FR-14
   feature: 006-reconciliation
   status: verified
@@ -266,6 +285,10 @@ requirements:
   - internal/service/knowledge_time_test.go::TestKnownAtReproducesWhatWasKnown
   - internal/service/knowledge_time_test.go::TestGapHistoryAsOfKnowledgeTime
   - internal/service/knowledge_time_test.go::TestQuarantineGapScopedToEntityType
+  - crates/diff/tests/reconcile.rs::quarantined_record_of_the_entity_is_a_source_gap_even_when_values_agree
+  - crates/engine/tests/dispatch.rs::quarantined_newer_record_makes_an_agreeing_entity_a_source_gap
+  - crates/engine/tests/dispatch.rs::quarantined_record_after_the_cutoff_leaves_the_state_at_the_cutoff
+  - internal/service/quarantine_identity_test.go::TestQuarantinedNewerRecordIsNeverMatched
   note: 'Knowledge-time model of ADR-0004 (specs/013): completeness, watermarks and gaps are evaluated as of known_at. Unresolved identity still blocks absence per (entity type, source), which is conservative.'
 - id: SF-FR-17
   feature: 006-reconciliation
@@ -300,6 +323,7 @@ requirements:
   - internal/service/knowledge_time_test.go::TestStaleSnapshotNeverConfirms
   - internal/service/knowledge_time_test.go::TestKnownAtReproducesWhatWasKnown
   - internal/service/knowledge_time_test.go::TestGapHistoryAsOfKnowledgeTime
+  - crates/engine/tests/dispatch.rs::declared_offset_order_wins_over_event_time
 - id: SF-FR-19
   feature: 007-evidence-investigation
   status: verified
@@ -614,7 +638,24 @@ requirements:
   - internal/service/pools_test.go::TestQuotaSlotOfCrashedWorkerExpires
   - internal/api/telemetry_test.go::TestMetricsEndpointIsCataloguedAndSanitized
   - internal/telemetry/telemetry_test.go::TestLogsCarryCorrelationIdsAndRedactSecrets
-  note: The PostgreSQL contract, purge and audit-chain tests run in the CI job postgres (just go-test-pg); they skip in just test without SF_TEST_PG_DSN.
+  - internal/service/auditanchor_test.go::TestAuditRetentionDefaultsToNinetyDays
+  - internal/daemon/auditanchor_test.go::TestWorkerAppliesAuditRetentionAndAnchorsHead
+  - internal/storage/auditanchor_test.go::TestFileStoreAnchorsPersist
+  - internal/runtime/lifecycle_test.go::TestAuditKeyConfig
+  - tests/contract/contract_test.go::TestStorageContractFileStore
+  - tests/contract/contract_test.go::TestPGStorageContract
+  - tests/recovery/worker_loss_test.go::TestWorkerLossMidJobRetriesWithoutDuplicates
+  - tests/recovery/migration_pg_test.go::TestPGUpgradeFromPreviousSchemaKeepsDeploymentData
+  - tests/recovery/drain_test.go::TestGracefulDrainFinishesInFlightAndTakesNoNewJobs
+  - tests/recovery/drain_test.go::TestGracefulDrainSignalDuringPollDispatchesNothing
+  - tests/security/audit_tamper_test.go::TestAuditChainTamperIsDetected
+  - tests/e2e/cli_test.go::TestCLIFromInitToReplayWithFourEyes
+  - internal/service/quota_metrics_test.go::TestLeaseRenewFailureIsCounted
+  - internal/runtime/runtime_test.go::TestFailedOpenReleasesTheStore
+  evidence:
+  - deploy/observability/prometheus/alerts.test.yaml
+  - scripts/dev/alerts-test.sh
+  note: 'Audit retention defaults to 90 days (SF_AUDIT_DAYS). The PostgreSQL contract, purge, audit-chain and upgrade tests run in the CI job postgres (just go-test-pg); they skip in just test without SF_TEST_PG_DSN. The cross-cutting suites under tests/ run in the CI job suites (just test-suites).'
 - id: SF-FR-39
   feature: 012-operations-release
   status: implemented
@@ -629,11 +670,16 @@ requirements:
   - internal/analytics/clickhouse_test.go::TestSyncEventsIsIncrementalAndTenantScoped
   - internal/analytics/clickhouse_test.go::TestClickHouseLive
   - internal/auth/oidc_test.go
+  - tests/security/lab_isolation_test.go::TestLabWorkerOfAnotherProjectCannotReachFixtures
+  - internal/service/quota_metrics_test.go::TestQuotaRefusalsAndDeferralsAreCounted
+  - internal/service/quota_metrics_test.go::TestQuotaUsageGauges
   evidence:
   - deploy/helm/stateforensics/Chart.yaml
   - deploy/compose/docker-compose.yml
   - specs/016-team-profile/spec.md
-  note: Worker pools, quotas, separate lab workers, Kafka and an optional ClickHouse index are tested (CI job team-profile against single-node Redpanda and ClickHouse containers). The Helm team profile is render- and lint-checked only and has not been installed on a real cluster.
+  - scripts/dev/helm-kind.sh
+  - deploy/helm/ci/
+  note: 'Worker pools, quotas (with refusal, deferral and usage metrics), separate lab workers, Kafka and an optional ClickHouse index are tested (CI job team-profile against single-node Redpanda and ClickHouse containers). The Helm chart with team quotas is installed on a single-node kind cluster in the CI job helm-kind; it has not been installed on a multi-node or production cluster.'
 - id: SF-FR-40
   feature: 012-operations-release
   status: implemented
@@ -642,6 +688,8 @@ requirements:
   evidence:
   - .github/workflows/release.yml
   - docs/guides/release.md
+  - .gitleaks.toml
+  - scripts/dev/secret-scan.sh
   note: 'Tag-triggered pipeline (archives, SBOMs, checksums, cosign keyless signatures, draft release) is prepared but has never run: no tag has been pushed. The workflow file passes actionlint. Tagging and publishing need owner authority (SD-11).'
 - id: SF-NFR-01
   feature: 012-operations-release
@@ -717,10 +765,19 @@ requirements:
   evidence:
   - benchmarks/results/
   - benchmarks/holdout.lock
-  note: Holdout is generated from the same templates with other seeds.
+  - benchmarks/unseen-holdout.lock
+  - benchmarks/results/sfbench-unseen-20261222T094354Z.json
+  - benchmarks/results/sfbench-unseen-20261222T094354Z.md
+  - benchmarks/results/sfbench-unseen-post-fix-20261222T101425Z.json
+  - benchmarks/results/sfbench-unseen-post-fix-20261222T101425Z.md
+  - docs/bench/unseen-holdout.md
+  note: 'Cause target measured on the generated holdout (same generator templates, other seeds). Unseen-failure holdout (30 hand-authored cases in 10 families the generator does not produce, locked before the first run, written in-project, not externally): blind run false definitive 8/49 (16.3 %; 5/44 on the knowable subset), CONFIRMED precision 0.615, recall 0.533; cause 3/5 abstained, 0 unsupported. After fixing the defects it found: 0/38 false definitive on the knowable subset (3/43 overall, all on the not-knowable U-11); that re-run is not blind.'
   tests:
   - benchmarks/sfbench/score_test.go::TestScoreCaseNeverAssumesMatchedAndCountsUnexpectedFindings
   - benchmarks/sfbench/score_test.go::TestSummarizeCountsUnexpectedVerdictsAsFalsePositives
+  - benchmarks/sfbench/unseen_test.go::TestUnseenCorpusIsLockedAndIndependentOfTheGenerator
+  - benchmarks/sfbench/unseen_test.go::TestUnseenScoringCountsFalseDefinitives
+  - benchmarks/sfbench/unseen_test.go::TestUnseenCauseOverclaimIsADefect
 - id: SF-NFR-09
   feature: 003-sources-ingest
   status: verified
@@ -732,6 +789,10 @@ requirements:
   - internal/service/completeness_test.go::TestFailedIngestClearsCompleteness
   - internal/service/retention_test.go::TestRetentionPurgeNeverCreatesConfirmedMismatch
   - internal/service/sources_lifecycle_test.go::TestSourceLifecycleValidatingAndQuarantined
+  - crates/diff/tests/reconcile.rs::quarantined_record_of_the_entity_is_a_source_gap_even_when_values_agree
+  - crates/engine/tests/dispatch.rs::quarantined_newer_record_makes_an_agreeing_entity_a_source_gap
+  - crates/engine/tests/dispatch.rs::quarantined_record_after_the_cutoff_leaves_the_state_at_the_cutoff
+  - internal/service/quarantine_identity_test.go::TestQuarantinedNewerRecordIsNeverMatched
 - id: SF-NFR-10
   feature: 003-sources-ingest
   status: verified
@@ -788,6 +849,9 @@ requirements:
   - internal/auth/auth_test.go::TestAuthorizationMatrix
   - ai/tests/test_ai.py::test_identifiers_are_tokenized_for_phone_card_iban_and_stay_consistent
   - internal/api/canary_test.go::TestCanarySecretNeverLeaves
+  - tests/security/crossproject_test.go::TestCrossProjectAttackOnEveryRoute
+  - tests/security/lab_isolation_test.go::TestLabWorkerOfAnotherProjectCannotReachFixtures
+  - tests/security/secrets_at_rest_test.go::TestTokensAndSessionSecretsStoredOnlyAsHashes
 - id: SF-NFR-15
   feature: 002-auth-tenancy
   status: verified
@@ -807,7 +871,17 @@ requirements:
   - internal/service/retention_test.go::TestLegacyRetentionGapOnStreamNeedsResnapshotAfterGap
   - internal/service/bundle_internal_test.go::TestLeakIgnoresStructuralTokens
   - internal/service/lifecycle_test.go::TestAuditRetentionPrunesBehindSignedCheckpoint
-  note: Audit retention is enforced behind a checkpoint signed with the deployment key; the hash chain itself is unkeyed, so a cut tail shows only in the ops.restore event.
+  - internal/service/auditanchor_test.go::TestAuditRewriteDetectedBySignedAnchor
+  - internal/service/auditanchor_test.go::TestAuditKeyRotationKeepsOldAnchorsVerifiable
+  - internal/service/auditanchor_test.go::TestAuditVerifyWithoutKeyIsExplicit
+  - internal/service/auditanchor_test.go::TestBackupAnchorsHeadAndRestoreChecksAnchors
+  - internal/storage/auditanchor_test.go::TestCheckAuditAnchorsDetectsRewrittenHistory
+  - internal/service/lifecycle_test.go::TestPGAuditRewriteDetectedBySignedAnchor
+  - internal/api/auditverify_test.go::TestAuditVerifyAndAnchorEndpoints
+  - tests/security/audit_tamper_test.go::TestAuditChainTamperIsDetected
+  evidence:
+  - docs/adr/0005-keyed-audit-chain.md
+  note: 'The audit chain head is signed with the deployment Ed25519 key (ADR-0005): signed anchors are written every SF_AUDIT_ANCHOR_INTERVAL, at shutdown, before every backup and after a restore; verification reports verified, unanchored, tampered or key_unavailable, and restore refuses anchors from untrusted keys. Retention prunes behind a signed checkpoint. Events written after the newest anchor are protected by hash links only.'
 - id: SF-NFR-16
   feature: 010-surfaces
   status: verified
@@ -822,6 +896,7 @@ requirements:
   status: verified
   tests:
   - internal/service/jobs_test.go::TestReaperRequeuesExpiredLease
+  - tests/recovery/worker_loss_test.go::TestWorkerLossMidJobRetriesWithoutDuplicates
   evidence:
   - benchmarks/results/sfops-20261221T192838Z.json
   - benchmarks/results/sfops-20261221T192838Z.md
@@ -861,7 +936,13 @@ requirements:
   - scripts/dev/sbom.sh
   - scripts/license/check.py
   - scripts/license/allowlist.toml
-  note: 'SBOM (just sbom) and licence policy (just license-check) run in the CI job supply-chain next to cargo audit, govulncheck and npm audit. Three licence exceptions need owner confirmation: segmentio/asm (MIT-0), @img/sharp (LGPL-3.0, build-time only) and caniuse-lite (CC-BY-4.0).'
+  - CODE_OF_CONDUCT.md
+  - CHANGELOG.md
+  - .github/ISSUE_TEMPLATE/bug_report.yml
+  - .github/ISSUE_TEMPLATE/feature_request.yml
+  - .gitleaks.toml
+  - scripts/dev/secret-scan.sh
+  note: 'SBOM (just sbom) and licence policy (just license-check) run in the CI job supply-chain next to cargo audit, govulncheck and npm audit; a full-history secret scan runs in the CI job secret-scan; code of conduct, changelog and issue templates are in place. Three licence exceptions need owner confirmation: segmentio/asm (MIT-0), @img/sharp (LGPL-3.0, build-time only) and caniuse-lite (CC-BY-4.0).'
 - id: SF-NFR-22
   feature: 012-operations-release
   status: implemented
@@ -870,7 +951,10 @@ requirements:
   - deploy/helm/stateforensics/Chart.yaml
   - scripts/dev/deploy-check.sh
   - benchmarks/results/clean-install-20261221.json
-  note: Fresh-clone install recorded by the maintainers (benchmarks/results/clean-install-20261221.json; it found and fixed a broken just go-build). No independent clean install by another person yet, and the Helm chart has not been installed on a cluster.
+  - scripts/dev/compose-clean-install.sh
+  - scripts/dev/helm-kind.sh
+  - deploy/helm/ci/
+  note: 'Fresh-clone install recorded by the maintainers (benchmarks/results/clean-install-20261221.json); the README Compose team install from a fresh checkout runs in the CI job compose-clean-install, and the Helm chart is installed on a single-node kind cluster in the CI job helm-kind. No independent clean install by another person yet; no multi-node or production cluster.'
 - id: SD-01
   feature: 001-governance
   status: verified
@@ -884,10 +968,15 @@ requirements:
   - scripts/spec/check.py
 - id: SD-03
   feature: 001-governance
-  status: implemented
+  status: verified
   evidence:
   - specs/
-  note: Every feature has a feature folder, but readiness before coding was not gated.
+  - scripts/spec/readiness.py
+  - scripts/spec/check.py
+  - docs/guides/spec-process.md
+  tests:
+  - scripts/spec/test_readiness.py
+  note: 'Every specs/NNN-*/spec.md declares a folder status and a readiness checklist; just spec-check (CI job spec) fails when an implemented, verified or accepted requirement sits in a folder that is not ready, fails its checklist or is a spike.'
 - id: SD-04
   feature: 001-governance
   status: verified
@@ -896,16 +985,22 @@ requirements:
   - internal/api/routes_test.go
 - id: SD-05
   feature: 001-governance
-  status: implemented
+  status: verified
   tests:
   - crates/diff/tests/reconcile.rs
-  note: Regression tests precede the fixes found by the benchmark; not enforced by tooling.
+  - scripts/spec/test_test_first.py
+  evidence:
+  - scripts/spec/test_first.py
+  - .github/workflows/sdd.yml
+  - docs/guides/spec-process.md
+  note: 'The sdd workflow runs on every pull request: a fix or feat change that touches source must add or change tests and name a requirement ID. For Go fixes the changed tests run on the base commit and must fail or not compile there; base-red is the gate''s own evidence, and a head failure in that runner (no engine or services) is inconclusive, the CI jobs prove head green. Rust, Python and web fixes get the static rules only; the no-test-needed label waives the test rules, never the ID rule.'
 - id: SD-06
   feature: 001-governance
-  status: implemented
+  status: verified
   evidence:
   - .github/pull_request_template.md
-  note: The PR template asks for IDs, tests, security impact and evidence; branch protection on main is a hosting setting and is not configured (checked 2026-12-22).
+  - docs/guides/spec-process.md
+  note: 'The PR template asks for IDs, tests, security impact and evidence. main is protected (checked via the GitHub API on 2026-12-22): required checks spec, rust, go, sql-live, postgres, python, web, web-e2e, parity, lint, supply-chain, coverage, audit, lab-isolation, team-profile and image; no force-push or deletion; conversation resolution required. No approving review is required while there is a single maintainer, and the rules are not enforced for administrators; independent review is SD-08.'
 - id: SD-07
   feature: 001-governance
   status: verified
@@ -929,7 +1024,10 @@ requirements:
   evidence:
   - docs/adr/0003-cutoffs-retention-and-secret-scoping.md
   - .github/pull_request_template.md
-  note: Fixes are traced to requirement IDs through traceability.yaml and ADR-0003, and the PR template asks for the IDs; no RFC process has been needed yet.
+  - docs/rfcs/README.md
+  - docs/rfcs/0000-template.md
+  - docs/rfcs/0001-lease-queue-instead-of-temporal.md
+  note: 'Fixes are traced to requirement IDs (traceability.yaml, ADR-0003, the PR template and the requirement-ID rule of the sdd workflow). The RFC process is documented in docs/rfcs (when an RFC is needed, lifecycle, numbering, requirement links) and the PR template asks for the RFC link. RFC 0001 is proposed and awaits the owner''s decision; no RFC has been accepted yet.'
 - id: SD-11
   feature: 001-governance
   status: verified
@@ -938,11 +1036,12 @@ requirements:
   note: AGENTS.md limits AI agents to the permitted scope; they send no secrets and create no remote PRs, pushes or releases without explicit authority.
 - id: SD-12
   feature: 001-governance
-  status: implemented
+  status: verified
   evidence:
   - .github/workflows/ci.yml
   - docs/adr/0001-toolchain-and-build-environment.md
-  note: Pinned toolchains; CI runs on GitHub-hosted runners for every pull request. Approvals are not enforced by branch protection (SD-06).
+  - .github/workflows/sdd.yml
+  note: 'Pinned toolchains (ADR-0001); CI runs on GitHub-hosted runners for every pull request (workflows ci and sdd), and branch protection on main requires the CI checks before a merge (SD-06). Approving reviews are not required while there is a single maintainer.'
 - id: SF-T-01
   feature: 002-auth-tenancy
   status: verified
@@ -1106,6 +1205,8 @@ requirements:
   tests:
   - crates/canonical/src/units.rs::no_guessing_without_approved_rate
   - crates/diff/tests/reconcile.rs::unit_mismatch_without_rate_is_unknown
+  - crates/diff/tests/reconcile.rs::approved_conversion_applies_to_either_operand
+  - crates/diff/tests/reconcile.rs::reverse_conversion_with_a_tolerance_is_unknown_rule
 - id: SF-T-14
   feature: 006-reconciliation
   status: verified
@@ -1133,6 +1234,10 @@ requirements:
   - crates/diff/tests/reconcile.rs::unresolved_counterpart_blocks_confirmed_missing
   - crates/diff/tests/reconcile.rs::holding_statement_based_on_absence_in_gapped_source_is_not_matched
   - crates/diff/tests/reconcile.rs::precondition_missing_record_in_gapped_source_is_source_gap
+  - crates/diff/tests/reconcile.rs::quarantined_record_of_the_entity_is_a_source_gap_even_when_values_agree
+  - crates/engine/tests/dispatch.rs::quarantined_newer_record_makes_an_agreeing_entity_a_source_gap
+  - crates/engine/tests/dispatch.rs::quarantined_record_after_the_cutoff_leaves_the_state_at_the_cutoff
+  - internal/service/quarantine_identity_test.go::TestQuarantinedNewerRecordIsNeverMatched
 - id: SF-T-16
   feature: 006-reconciliation
   status: verified
@@ -1340,6 +1445,15 @@ requirements:
   - internal/storage/store_test.go::TestPGMigrateConcurrently
   - internal/service/pools_test.go::TestQuotaSlotOfCrashedWorkerExpires
   - internal/service/access_lab_test.go::TestCrossProjectLabAttackIsRefused
+  - internal/service/auditanchor_test.go::TestAuditRetentionDefaultsToNinetyDays
+  - internal/daemon/auditanchor_test.go::TestWorkerAppliesAuditRetentionAndAnchorsHead
+  - tests/recovery/worker_loss_test.go::TestWorkerLossMidJobRetriesWithoutDuplicates
+  - tests/security/crossproject_test.go::TestCrossProjectAttackOnEveryRoute
+  - tests/security/lab_isolation_test.go::TestLabWorkerOfAnotherProjectCannotReachFixtures
+  - tests/contract/contract_test.go::TestStorageContractFileStore
+  - tests/contract/contract_test.go::TestPGStorageContract
+  - tests/recovery/migration_pg_test.go::TestPGUpgradeFromPreviousSchemaKeepsDeploymentData
+  - tests/recovery/drain_test.go::TestGracefulDrainFinishesInFlightAndTakesNoNewJobs
   note: PostgreSQL tests run in the CI job postgres (just go-test-pg), not in just test.
 - id: SF-T-34
   feature: 012-operations-release
@@ -1350,4 +1464,7 @@ requirements:
   - scripts/dev/deploy-check.sh
   - benchmarks/results/clean-install-20261221.json
   - .github/workflows/release.yml
-  note: Fresh-clone install with Compose recorded by the maintainers (benchmarks/results/clean-install-20261221.json); Helm only lint- and template-checked; no independent install, no cluster install, no signed release yet.
+  - scripts/dev/compose-clean-install.sh
+  - scripts/dev/helm-kind.sh
+  - deploy/helm/stateforensics/templates/tests/api-health.yaml
+  note: 'Compose clean install from a fresh checkout (CI job compose-clean-install) and Helm install with helm test on a single-node kind cluster (CI job helm-kind); fresh-clone record by the maintainers in benchmarks/results/clean-install-20261221.json. Missing: an independent install by another person and a signed release (no tag pushed; SD-11).'
