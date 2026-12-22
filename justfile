@@ -245,3 +245,7 @@ go-test-service: engine
 
 # Formatting, lints, vet and the full test suite: what every change must pass.
 verify: lint go-vet test
+
+# Unit tests of the adapters/ and labs/ catalog drift check (scripts/spec/layout.py, run by spec-check).
+spec-layout-test:
+    {{spec_run}} test_layout.py

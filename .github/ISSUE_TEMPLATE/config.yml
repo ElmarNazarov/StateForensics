@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/ElmarNazarov/StateForensics/security/advisories/new
+    about: Report vulnerabilities privately (see SECURITY.md). Never in a public issue.
+  - name: Security policy
+    url: https://github.com/ElmarNazarov/StateForensics/blob/main/SECURITY.md
+    about: What counts as a vulnerability and how reports are handled.
