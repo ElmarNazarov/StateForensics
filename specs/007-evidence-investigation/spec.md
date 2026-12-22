@@ -1,3 +1,6 @@
+---
+status: verified
+---
 # 007 Evidence graph, timeline and hypotheses
 
 Status: see `docs/specifications/traceability.yaml`.
@@ -148,3 +151,16 @@ The graph-linked part of SF-FR-24 is implemented here; the requirement itself is
 
 - Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
 - Producing EXPERIMENT_SUPPORTED from a lab trial (owned by the recovery-lab work, SF-T-21).
+
+## Readiness
+
+Feature readiness before coding (SD-03); `just spec-check` verifies every ticked item.
+
+- [x] Specify — this file lists the requirement IDs, scope and non-goals
+- [x] Clarify — blocking questions are resolved in `decisions.md` (or none were raised)
+- [x] Plan — `plan.md`
+- [x] Checklist — review checklist (`checklists.md` where present, otherwise this list)
+- [x] Tasks — `tasks.md`
+- [x] Test plan — `test-plan.md` names the acceptance tests
+- [x] Acceptance — `acceptance.md`
+- [x] Analyze — `just spec-check` passes (no orphan IDs, references resolve)

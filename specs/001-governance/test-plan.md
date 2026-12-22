@@ -7,9 +7,9 @@ Positive, negative, missing-information and denial cases are covered where liste
 | SF-NFR-21 | implemented: SBOM (just sbom) and licence policy (just license-check) run in the CI job supply-chain next to cargo audit, govulncheck and npm audit. Three licence exceptions need owner confirmation: segmentio/asm (MIT-0), @img/sharp (LGPL-3.0, build-time only) and caniuse-lite (CC-BY-4.0). | `scripts/license/test_check.py`<br>evidence: `schemas/`<br>evidence: `api/openapi.yaml`<br>evidence: `scripts/dev/sbom.sh`<br>evidence: `scripts/license/check.py`<br>evidence: `scripts/license/allowlist.toml` |
 | SD-01 | verified | evidence: `docs/specifications/MASTER_REVISION.md`<br>evidence: `.specify/memory/constitution.md` |
 | SD-02 | verified | `scripts/spec/check.py` |
-| SD-03 | implemented: Every feature has a feature folder, but readiness before coding was not gated. | evidence: `specs/` |
+| SD-03 | implemented: Every feature has a feature folder, but readiness before coding was not gated. | `scripts/spec/test_readiness.py`<br>`scripts/spec/check.py`<br>evidence: `specs/` |
 | SD-04 | verified | `scripts/spec/contracts.py`<br>`internal/api/routes_test.go` |
-| SD-05 | implemented: Regression tests precede the fixes found by the benchmark; not enforced by tooling. | `crates/diff/tests/reconcile.rs` |
+| SD-05 | implemented: Regression tests precede the fixes found by the benchmark; not enforced by tooling. | `scripts/spec/test_test_first.py`<br>`crates/diff/tests/reconcile.rs`<br>evidence: `.github/workflows/sdd.yml` |
 | SD-06 | implemented: The PR template asks for IDs, tests, security impact and evidence; branch protection on main is a hosting setting and is not configured (checked 2026-12-22). | evidence: `.github/pull_request_template.md` |
 | SD-07 | verified | `scripts/spec/check.py`<br>evidence: `.github/workflows/ci.yml` |
 | SD-08 | planned: Independent acceptance and review have not happened. |  |
