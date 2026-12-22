@@ -5,7 +5,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SF-FR-11 — verified
 - [x] SF-FR-12 — verified
 - [x] SF-NFR-02 — verified
-- [x] SF-NFR-07 — verified (Exact-key coverage measured on synthetic cases; fuzzy precision not separately measured.)
+- [ ] SF-NFR-07 — implemented (Exact-key coverage meets the target. Fuzzy top-1 precision is 0.947 (95% CI 0.928-0.962) at the default threshold 0.90: MEASURED_MISSED. A sensitivity run at threshold 0.95 gives 0.952 (CI lower bound 0.934), but the default is unchanged. Labels are synthetic, not reviewed candidates.)
 - [x] SF-T-11 — verified
 - [x] SF-T-12 — verified
 
