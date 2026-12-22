@@ -152,7 +152,7 @@ func (r *Runtime) Close() {
 	}
 }
 
-func Open(ctx context.Context, o Options) (*Runtime, error) {
+func Open(ctx context.Context, o Options) (_ *Runtime, err error) {
 	if o.DataDir == "" {
 		o.DataDir = DefaultDataDir()
 	}
@@ -183,8 +183,13 @@ func Open(ctx context.Context, o Options) (*Runtime, error) {
 		return nil, err
 	}
 	rt := &Runtime{}
+	// A failed start-up releases what it opened (store lock and handle, in-process lab).
+	defer func() {
+		if err != nil {
+			rt.Close()
+		}
+	}()
 	var st storage.Store
-	var err error
 	if o.DatabaseURL != "" {
 		if err := storage.Migrate(ctx, o.DatabaseURL); err != nil {
 			return nil, fmt.Errorf("migrate: %w", err)
