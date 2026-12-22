@@ -1,0 +1,113 @@
+# Unseen-failure holdout (SF-NFR-08)
+
+The labelled suite in `benchmarks/sfbench` draws its public and holdout cases from the same
+generator templates with different seeds. It measures generalisation over data, not over
+failure types the engine was never tuned on. This second holdout fills that gap.
+
+## Corpus
+
+`benchmarks/unseen/cases/U-*.json` holds 30 static, hand-authored cases, one file per case.
+Each file contains both source specs, the records, the approved rule document, the cutoff, the
+ground truth and the naive baseline's key and value columns. The loader
+(`benchmarks/sfbench/unseen.go`) only reads and validates the files. It shares no code with
+the generator (`scenarios.go`), and a test checks that no case family is a generator variant
+or category.
+
+| Family | Cases | What it tests |
+|---|---|---|
+| `clock_skew_duplicate` | U-01..03 | duplicate delivery from skewed nodes; conflicting writes inside and outside the declared clock uncertainty |
+| `partial_batch_replay` | U-04..06 | a replay that re-applies an older value (offset order differs from event time); a reordered identical replay; a partial replay |
+| `unicode_identifier` | U-07..09 | homoglyph key (Cyrillic Ka); NFC vs NFD key; identical non-Latin keys |
+| `currency_minor_unit` | U-10..12 | cents with an approved cents-to-euro conversion; cents declared as euros; zero-decimal currency against a two-decimal rendering |
+| `soft_delete_tombstone` | U-13..15 | tombstone while the order is open; soft-deleted authority; delete and re-create |
+| `entity_split_merge` | U-16..18 | two lines merged into one; one line split into two live records under one key; renumbered line |
+| `dst_boundary_cutoff` | U-19..21 | an ambiguous fall-back local time next to the cutoff under `dstPolicy` reject, earliest, latest |
+| `truncated_cdc_transaction` | U-22..24 | capture cut inside a committed transaction (declared complete; completeness unknown); complete control |
+| `schema_drift_midstream` | U-25..27 | renamed column in an unapproved schema version; silent rename; type drift to text |
+| `causal_decoy` | U-28..30 | a failure on a neighbouring order; a cross-wired causation reference; an idempotent duplicate before an uncaused change |
+
+## Labels
+
+* Ground truth is the real state each fixture describes, not whatever the declarations imply.
+* A label is a category or `NON_DEFINITIVE`. `NON_DEFINITIVE` means the correct outcome is
+  not to decide: any of `AMBIGUOUS_IDENTITY`, `SOURCE_GAP`, `UNKNOWN_RULE`,
+  `PENDING_WINDOW`, `POSSIBLE_MISMATCH` is accepted, while `EXPECTED_DIFFERENCE`, a missing
+  finding and both verdicts are not.
+* `cause: abstain` marks a focus entity whose divergence has no supported known mechanism. The
+  engine abstains when its top hypothesis is `unknown_cause` or `timing_only` with class
+  `UNKNOWN` or `CORRELATED` (the rule the generated suite uses). Any other top hypothesis is an
+  unsupported cause.
+* `knowable` says whether the declared specs, rules and records carry enough to reach the
+  truth. Three cases (U-11, U-18, U-22) are marked `knowable: false`: they depend on facts held only
+  in undeclared columns or on an inference beyond the contract.
+  Every metric is reported for all cases and for the knowable subset.
+* Every case carries a written rationale.
+
+## Lock and run discipline
+
+1. `just bench-unseen-check` validates the fixtures without reconciling: sources are created,
+   approved and ingested, and rule sets are created and approved. No verdict is produced.
+2. `go run ./benchmarks/sfbench -suite unseen -lock` wrote `benchmarks/unseen-holdout.lock`
+   (SHA-256 over file names and contents, line endings normalised). It was committed before
+   the engine ever reconciled a case.
+3. `just bench-unseen` refuses to run when the corpus differs from the lock and writes
+   `benchmarks/results/sfbench-unseen-<time>.json|md`. A test
+   (`TestUnseenCorpusIsLockedAndIndependentOfTheGenerator`) fails on any edit to the corpus.
+4. No engine code was changed in response to the results. Fixes go in separate changes. The
+   corpus is never edited to fit them, and a corrected corpus gets a new version and a new lock.
+
+## Metrics
+
+Per entity: correct (label rule above); CONFIRMED_MISMATCH and MATCHED precision/recall; **false
+definitive**, a verdict (`CONFIRMED_MISMATCH` or `MATCHED`) that is not correct, given as a
+share of all verdicts; **committed on abstention truth**, a verdict where the label asks for
+abstention; abstention recall. A verdict on an entity outside the truth set counts as a false
+definitive. Each false definitive is listed with its case id. The naive baseline is a raw key
+join on the latest row per key with value equality.
+
+## Result (measured 2026-12-22, `sfbench-unseen-20261222T094354Z`)
+
+Pinned `golang:1.27` container, linux/amd64, corpus `sha256:3d9fc6da3ef5a6148f9d18f971800f1f95066b89cf4ad2889f94601012fe2765`.
+
+| Metric | All | Knowable | Naive baseline |
+|---|---|---|---|
+| Entities correct | 53/85 (62.4%) | 49/75 (65.3%) | 62/85 (72.9%) |
+| CONFIRMED_MISMATCH precision / recall | 0.615 / 0.533 | 0.800 / 0.533 | 0.412 / 0.933 |
+| MATCHED precision / recall | 0.917 / 0.635 | 0.912 / 0.646 | 0.941 / 0.923 |
+| False definitive / verdicts | 8/49 (16.3%) | 5/44 (11.4%) | 23/85 (27.1%) |
+| Verdict where truth is abstain | 5/18 | 2/12 | 18/18 |
+| Cause abstained (abstain-labelled focus) | 3/5 abstained, 2 not investigated (no stored finding), 0 unsupported causes | | |
+
+Fully correct cases: 15/30. This score is lower than on the generated holdout (100%), as
+expected. The naive baseline gets more entities right (it says MATCHED wherever the raw values
+agree), but it gives 23 false verdicts against the engine's 8.
+
+### Found defects (false definitive outcomes, not fixed here)
+
+| Case | Entity | Engine | Truth | Finding |
+|---|---|---|---|---|
+| U-04 | `order_line:A-7301\|1` | MATCHED | CONFIRMED_MISMATCH | The replayed change (later offset, older event time) was quarantined for an undeclared column. The engine still returned MATCHED from the earlier record and did not treat the entity's evidence as incomplete. It orders state by event time, not by the declared offset. |
+| U-16 | `order_line:A-7801\|1`, `A-7802\|1` | MATCHED | CONFIRMED_MISMATCH | The newer merge records were quarantined for undeclared columns, and the engine returned MATCHED from the older records. Quarantine turns a disagreeing stale value into SOURCE_GAP (U-25..27) but leaves an agreeing stale value MATCHED. |
+| U-07 | `customer:KND-4410` | CONFIRMED_MISMATCH | NON_DEFINITIVE | A homoglyph key (Cyrillic Ka) is reported as missing in the ledger. There is no check for confusable keys. |
+| U-08 | `customer:CAFÉ-12` (NFC) | CONFIRMED_MISMATCH | NON_DEFINITIVE | NFC and NFD forms of one key are reported as missing. Key parts are not Unicode-normalised and are not flagged as canonically equivalent. |
+| U-11 | 3 invoices | CONFIRMED_MISMATCH | NON_DEFINITIVE | Cents declared as euros produce three confirmed mismatches. The case is not knowable: this follows the declared contract and is listed for completeness. |
+
+### Conservative misses (no false verdict)
+
+* **U-10**: the approved conversion EUR_cent → EUR is not applied, giving `UNKNOWN_RULE`. The
+  engine converts only the right operand into the left operand's unit, so a rate approved in
+  the other direction goes unused. This is a recall defect that depends on operand order.
+* **Undeclared columns quarantine whole families (corpus v1 design flaw).** Several fixtures
+  put informative columns that their source specs do not declare on the fulfilment records
+  (`node`, `replay`, `tx_event_count`, `allocation_id`, `previous_line`). By the
+  documented policy, records with undeclared fields are quarantined. That left the fulfilment
+  source incomplete, so U-01..03, U-06, U-17 and U-22..24 came out as `SOURCE_GAP`, and the
+  renumbered record of U-18 was never evaluated. The engine stayed safe there, with no false
+  verdict, but the clock-skew, partial-replay and truncated-transaction mechanics were **not
+  exercised as designed**. A v2 corpus should declare these columns. It needs a new version
+  and lock, written by someone who has not seen these results.
+* The DST (3/3), soft-delete/tombstone (3/3), schema-drift (3/3) and causal-decoy (3/3)
+  families were handled correctly. The cause stayed `timing_only`/`CORRELATED` on every
+  decoy.
+
+Synthetic, hand-authored fixtures. Not a universal detection guarantee.
