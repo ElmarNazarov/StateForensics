@@ -168,7 +168,12 @@ func TestSandboxIsIsolatedAndDeterministic(t *testing.T) {
 // typed failure; nothing is returned from a failed run.
 func TestSandboxEnforcesLimits(t *testing.T) {
 	h, dir := host(t)
-	m := plugintest.Install(t, dir, plugintest.TransformID, plugintest.Build(t, plugintest.TransformID), nil)
+	bin := plugintest.Build(t, plugintest.TransformID)
+	m := plugintest.Install(t, dir, plugintest.TransformID, bin, nil)
+	// The cap sits 16 MiB above the memory the module itself declares as its minimum: that
+	// minimum depends on the Go release that built the sample (Go 1.26 asks for about 35 MiB,
+	// newer releases for less), and a fixed cap below it rejects the module before the hog runs.
+	memMB := int((plugintest.MinMemoryPages(t, bin)+15)/16) + 16
 	cases := []struct {
 		op        string
 		timeoutMs int
@@ -180,7 +185,7 @@ func TestSandboxEnforcesLimits(t *testing.T) {
 		{"sf-test-crash", 30_000, plugins.CodeFailed},
 	}
 	for _, c := range cases {
-		m.TimeoutMs, m.Limits = 60_000, domain.PluginLimits{MemoryMB: 32, OutputBytes: 256 << 10}
+		m.TimeoutMs, m.Limits = 60_000, domain.PluginLimits{MemoryMB: memMB, OutputBytes: 256 << 10}
 		if _, _, err := raw(t, h, m, "describe"); err != nil { // compile outside the timing
 			t.Fatal(err)
 		}

@@ -65,6 +65,7 @@ func TestSyncEventsIsIncrementalAndTenantScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	evil := "prj-a' OR 1=1 --"
 	ledger(t, st, evil, "erp", 5)
 	ledger(t, st, "prj-b", "erp", 3)
@@ -148,6 +149,7 @@ func TestClickHouseLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	ledger(t, st, "prj-a", "erp", 20)
 	ledger(t, st, "prj-a", "wms", 5)
 	ledger(t, st, "prj-b", "erp", 3)

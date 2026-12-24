@@ -10,7 +10,6 @@ use sf_diff::reconcile::{Category, Completeness, CompletenessStatus, EntityView,
 use sf_diff::rules::{Authority, Invariant};
 use sf_diff::{RuleSpec, SourceState};
 use std::collections::{BTreeMap, BTreeSet};
-use std::str::FromStr;
 
 /// Accepted key normalisations (`entityTypes.*.sources.*.normalize`). `none` and
 /// `strip-leading-zeros-forbidden` both keep the key text as is (the latter documents that
@@ -105,9 +104,9 @@ fn check_authorities(rules: &RuleSpec, rep: &mut Report) {
 fn check_conversions(rules: &RuleSpec, rep: &mut Report) {
     for c in &rules.conversions {
         let label = format!("conversion {}->{}@{}", c.from, c.to, c.version);
-        match Decimal::from_str(&c.rate) {
-            Ok(r) if r > Decimal::ZERO => {}
-            _ => rep.errors.push(format!("{label}: rate '{}' must be a positive decimal", c.rate)),
+        match sf_canonical::parse_decimal_exact(&c.rate) {
+            Some(r) if r > Decimal::ZERO => {}
+            _ => rep.errors.push(format!("{label}: rate '{}' must be a positive decimal that fits the 28-digit precision exactly", c.rate)),
         }
         if c.from == c.to {
             rep.errors.push(format!("{label}: from and to are the same unit"));
@@ -128,7 +127,7 @@ fn check_conversions(rules: &RuleSpec, rep: &mut Report) {
     let approved: Vec<_> = rules.conversions.iter().filter(|c| c.status == "approved").collect();
     for (i, a) in approved.iter().enumerate() {
         for b in &approved[i + 1..] {
-            if a.from != b.from || a.to != b.to || a.version != b.version || Decimal::from_str(&a.rate).ok() == Decimal::from_str(&b.rate).ok() {
+            if a.from != b.from || a.to != b.to || a.version != b.version || sf_canonical::parse_decimal_exact(&a.rate) == sf_canonical::parse_decimal_exact(&b.rate) {
                 continue;
             }
             let wa = window(a.valid_from.as_deref().or(a.as_of.as_deref()), a.valid_to.as_deref());
@@ -163,9 +162,9 @@ fn check_invariant(inv: &Invariant, rules: &RuleSpec, rep: &mut Report) {
         rep.errors.push(format!("{label}: sources read by the invariant are missing from requires: {}", unlisted.join(",")));
     }
     if let Some(abs) = &inv.tolerance.abs {
-        match Decimal::from_str(abs) {
-            Ok(d) if !d.is_sign_negative() => {}
-            _ => rep.errors.push(format!("{label}: tolerance.abs '{abs}' must be a non-negative decimal")),
+        match sf_canonical::parse_decimal_exact(abs) {
+            Some(d) if !d.is_sign_negative() => {}
+            _ => rep.errors.push(format!("{label}: tolerance.abs '{abs}' must be a non-negative decimal that fits the 28-digit precision exactly")),
         }
     }
     if inv.tolerance.scale.is_some_and(|s| s > 28) {
@@ -195,7 +194,18 @@ fn negative_control(inv: &Invariant, rules: &RuleSpec) -> Result<(), String> {
         .sources
         .iter()
         .map(|(s, fields)| {
-            (s.clone(), SourceState { present: true, fields: fields.clone(), last_change: Some(last_change.clone()), history: vec![fields.clone()], evidence: vec![], order_basis: "offset".into() })
+            (
+                s.clone(),
+                SourceState {
+                    present: true,
+                    fields: fields.clone(),
+                    last_change: Some(last_change.clone()),
+                    history: vec![fields.clone()],
+                    evidence: vec![],
+                    order_basis: "offset".into(),
+                    ..Default::default()
+                },
+            )
         })
         .collect();
     let mut control = inv.clone();

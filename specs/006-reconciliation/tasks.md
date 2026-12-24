@@ -46,3 +46,13 @@ Checked = implemented and verified by the tests listed in the test plan.
       gaps, comments, extra fields, attributes and set deflate padding bits. As a result,
       every single-byte change of a bundle is refused
       (`crates/artifact/src/bundle.rs::every_byte_of_the_container_is_verified`).
+
+## Review and second-holdout defects
+
+- [x] Completeness and window decided before a false precondition, a holding statement or an expected difference
+- [x] `transition` on sampled or time-ordered history is `UNKNOWN_RULE`; projection records `order_basis: "sampled"`
+- [x] `in` without `set` and `transition` without `allowed` refused; decimal overflow is per-entity `UNKNOWN_RULE`
+- [x] Impact complete only when no entity of the rule is `UNKNOWN_RULE` or `INFRA_ERROR`; `explain` without sibling findings reports incomplete impact
+- [x] Overlapping clock-uncertainty changes leave the field unknown (`SOURCE_GAP`)
+- [x] File and snapshot rows ordered by event time
+- [x] Offset gaps scoped to entities whose last change precedes them (`offset_gaps`, `beyond_gaps`)
