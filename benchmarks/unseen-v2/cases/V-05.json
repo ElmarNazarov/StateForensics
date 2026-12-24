@@ -1,0 +1,236 @@
+{
+  "id": "V-05",
+  "family": "partial_replay_reordered",
+  "title": "Partial replay re-applies an older revision; AR kept the older value",
+  "description": "INV-5 is revised from 40.00 to 45.00; a partial replay re-delivers the 40.00 event (same id and content) after the revision. AR still holds 40.00. INV-6 is replayed unchanged.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "billing",
+      "adapter": "kafka-v1",
+      "schemaVersion": "billing-v1",
+      "scope": {
+        "entityType": "invoice_event",
+        "topics": [
+          "billing.invoices"
+        ]
+      },
+      "keys": {
+        "invoice_event": [
+          "invoice_no"
+        ]
+      },
+      "fields": {
+        "invoice_no": {
+          "type": "id"
+        },
+        "total": {
+          "type": "decimal",
+          "unit": "EUR"
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      }
+    },
+    "records": [
+      {
+        "topic": "billing.invoices",
+        "partition": 0,
+        "offset": 0,
+        "value": {
+          "eid": "inv-ev-50",
+          "invoice_no": "INV-5",
+          "total": "40.00",
+          "revision": 1,
+          "ts": "2026-11-18T07:00:00Z"
+        }
+      },
+      {
+        "topic": "billing.invoices",
+        "partition": 0,
+        "offset": 1,
+        "value": {
+          "eid": "inv-ev-60",
+          "invoice_no": "INV-6",
+          "total": "12.30",
+          "revision": 1,
+          "ts": "2026-11-18T07:05:00Z"
+        }
+      },
+      {
+        "topic": "billing.invoices",
+        "partition": 0,
+        "offset": 2,
+        "value": {
+          "eid": "inv-ev-51",
+          "invoice_no": "INV-5",
+          "total": "45.00",
+          "revision": 2,
+          "ts": "2026-11-18T07:20:00Z"
+        }
+      },
+      {
+        "topic": "billing.invoices",
+        "partition": 0,
+        "offset": 3,
+        "value": {
+          "eid": "inv-ev-60",
+          "invoice_no": "INV-6",
+          "total": "12.30",
+          "revision": 1,
+          "ts": "2026-11-18T07:05:00Z"
+        }
+      },
+      {
+        "topic": "billing.invoices",
+        "partition": 0,
+        "offset": 4,
+        "value": {
+          "eid": "inv-ev-50",
+          "invoice_no": "INV-5",
+          "total": "40.00",
+          "revision": 1,
+          "ts": "2026-11-18T07:00:00Z"
+        }
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "ar",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "ar-v1",
+      "scope": {
+        "entityType": "receivable"
+      },
+      "keys": {
+        "receivable": [
+          "doc_no"
+        ]
+      },
+      "fields": {
+        "doc_no": {
+          "type": "id"
+        },
+        "open_amount": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "ar-5",
+        "doc_no": "INV-5",
+        "open_amount": "40.00",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "ar-6",
+        "doc_no": "INV-6",
+        "open_amount": "12.30",
+        "ts": "2026-11-18T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-replay-stale",
+    "entityTypes": {
+      "invoice": {
+        "key": [
+          "invoice_no"
+        ],
+        "sources": {
+          "billing": {
+            "entityType": "invoice_event",
+            "fieldMap": {
+              "total": "total"
+            }
+          },
+          "ar": {
+            "entityType": "receivable",
+            "fieldMap": {
+              "invoice_no": "doc_no",
+              "open_amount": "open_amount"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "ar-open-eq-billing-total",
+        "version": 1,
+        "entityType": "invoice",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "open_amount",
+              "source": "ar"
+            },
+            {
+              "authority": "total"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "billing",
+          "ar"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "invoice",
+        "field": "total",
+        "source": "billing",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "invoice:INV-5": "CONFIRMED_MISMATCH",
+      "invoice:INV-6": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "The billing state of INV-5 is revision 2, 45.00: the replayed 40.00 event repeats event id inv-ev-50 with identical content and is a redelivery. AR holds 40.00, a real difference 9 hours before the cutoff. INV-6 agrees."
+  },
+  "baseline": {
+    "entityType": "invoice",
+    "left": {
+      "key": [
+        "invoice_no"
+      ],
+      "value": "total"
+    },
+    "right": {
+      "key": [
+        "doc_no"
+      ],
+      "value": "open_amount"
+    }
+  }
+}

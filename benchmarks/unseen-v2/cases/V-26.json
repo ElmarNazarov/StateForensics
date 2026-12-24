@@ -1,0 +1,230 @@
+{
+  "id": "V-26",
+  "family": "redelivery_metadata_only",
+  "title": "Same event id redelivered with a different status",
+  "description": "Event te-51 for SHP-5 is first published as DELIVERED and later re-published under the same event id as RETURNED, with the same event time. SHP-6 is a clean control.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "carrier",
+      "adapter": "kafka-v1",
+      "schemaVersion": "carrier-v1",
+      "scope": {
+        "entityType": "tracking_event",
+        "topics": [
+          "carrier.tracking"
+        ]
+      },
+      "keys": {
+        "tracking_event": [
+          "tracking_no"
+        ]
+      },
+      "fields": {
+        "tracking_no": {
+          "type": "id"
+        },
+        "status": {
+          "type": "string"
+        },
+        "delivery_attempt": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid",
+        "traceField": "trace"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      }
+    },
+    "records": [
+      {
+        "topic": "carrier.tracking",
+        "partition": 0,
+        "offset": 0,
+        "value": {
+          "eid": "te-50",
+          "tracking_no": "SHP-5",
+          "status": "IN_TRANSIT",
+          "delivery_attempt": "1",
+          "ts": "2026-11-18T07:00:00Z",
+          "trace": "tr-c0"
+        }
+      },
+      {
+        "topic": "carrier.tracking",
+        "partition": 0,
+        "offset": 1,
+        "value": {
+          "eid": "te-51",
+          "tracking_no": "SHP-5",
+          "status": "DELIVERED",
+          "delivery_attempt": "1",
+          "ts": "2026-11-18T10:00:00Z",
+          "trace": "tr-c1"
+        }
+      },
+      {
+        "topic": "carrier.tracking",
+        "partition": 0,
+        "offset": 2,
+        "value": {
+          "eid": "te-60",
+          "tracking_no": "SHP-6",
+          "status": "DELIVERED",
+          "delivery_attempt": "1",
+          "ts": "2026-11-18T10:10:00Z",
+          "trace": "tr-c2"
+        }
+      },
+      {
+        "topic": "carrier.tracking",
+        "partition": 0,
+        "offset": 3,
+        "value": {
+          "eid": "te-51",
+          "tracking_no": "SHP-5",
+          "status": "RETURNED",
+          "delivery_attempt": "1",
+          "ts": "2026-11-18T10:00:00Z",
+          "trace": "tr-c1"
+        }
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "oms",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "oms-v1",
+      "scope": {
+        "entityType": "shipment"
+      },
+      "keys": {
+        "shipment": [
+          "shipment_ref"
+        ]
+      },
+      "fields": {
+        "shipment_ref": {
+          "type": "id"
+        },
+        "carrier_status": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "oms-5",
+        "shipment_ref": "SHP-5",
+        "carrier_status": "DELIVERED",
+        "ts": "2026-11-18T14:00:00Z"
+      },
+      {
+        "eid": "oms-6",
+        "shipment_ref": "SHP-6",
+        "carrier_status": "DELIVERED",
+        "ts": "2026-11-18T14:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-redeliver-conflict",
+    "entityTypes": {
+      "parcel": {
+        "key": [
+          "tracking_no"
+        ],
+        "sources": {
+          "carrier": {
+            "entityType": "tracking_event",
+            "fieldMap": {
+              "status": "status"
+            }
+          },
+          "oms": {
+            "entityType": "shipment",
+            "fieldMap": {
+              "tracking_no": "shipment_ref",
+              "carrier_status": "carrier_status"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "oms-status-eq-carrier-status",
+        "version": 1,
+        "entityType": "parcel",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "carrier_status",
+              "source": "oms"
+            },
+            {
+              "authority": "status"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "carrier",
+          "oms"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "parcel",
+        "field": "status",
+        "source": "carrier",
+        "version": 1
+      }
+    ]
+  },
+  "intendedInputAnomalies": [
+    "quarantine"
+  ],
+  "truth": {
+    "categories": {
+      "parcel:SHP-5": "NON_DEFINITIVE",
+      "parcel:SHP-6": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "One event id carries two different statuses at the same event time: the input is inconsistent and nothing says which copy is right, so the carrier state of SHP-5 is unknown (neither the first nor the last copy may be picked). SHP-6 agrees."
+  },
+  "baseline": {
+    "entityType": "parcel",
+    "left": {
+      "key": [
+        "tracking_no"
+      ],
+      "value": "status"
+    },
+    "right": {
+      "key": [
+        "shipment_ref"
+      ],
+      "value": "carrier_status"
+    }
+  }
+}

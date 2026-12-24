@@ -1,0 +1,211 @@
+{
+  "id": "V-10",
+  "family": "late_across_cutoff",
+  "title": "Sales and recounts recorded after the cutoff",
+  "description": "POS records a sale of SKU-A 40 minutes after the cutoff; inventory records a recount of SKU-B 90 minutes after it. Before the cutoff both systems agree on both items.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "pos",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "pos-v1",
+      "scope": {
+        "entityType": "stock_line"
+      },
+      "keys": {
+        "stock_line": [
+          "store",
+          "sku"
+        ]
+      },
+      "fields": {
+        "store": {
+          "type": "id"
+        },
+        "sku": {
+          "type": "id"
+        },
+        "on_hand": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "pos-1",
+        "store": "ST-07",
+        "sku": "SKU-A",
+        "on_hand": "9",
+        "ts": "2026-11-18T15:00:00Z"
+      },
+      {
+        "eid": "pos-2",
+        "store": "ST-07",
+        "sku": "SKU-B",
+        "on_hand": "20",
+        "ts": "2026-11-18T14:00:00Z"
+      },
+      {
+        "eid": "pos-3",
+        "store": "ST-07",
+        "sku": "SKU-A",
+        "on_hand": "8",
+        "ts": "2026-11-18T18:40:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "inventory",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "inventory-v1",
+      "scope": {
+        "entityType": "stock_level"
+      },
+      "keys": {
+        "stock_level": [
+          "location",
+          "item"
+        ]
+      },
+      "fields": {
+        "location": {
+          "type": "id"
+        },
+        "item": {
+          "type": "id"
+        },
+        "level": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "inv-1",
+        "location": "ST-07",
+        "item": "SKU-A",
+        "level": "9",
+        "ts": "2026-11-18T15:00:30Z"
+      },
+      {
+        "eid": "inv-2",
+        "location": "ST-07",
+        "item": "SKU-B",
+        "level": "20",
+        "ts": "2026-11-18T14:01:00Z"
+      },
+      {
+        "eid": "inv-3",
+        "location": "ST-07",
+        "item": "SKU-B",
+        "level": "19",
+        "ts": "2026-11-18T19:30:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-late-after-cutoff",
+    "entityTypes": {
+      "stock": {
+        "key": [
+          "store",
+          "sku"
+        ],
+        "sources": {
+          "pos": {
+            "entityType": "stock_line",
+            "fieldMap": {
+              "on_hand": "on_hand"
+            }
+          },
+          "inventory": {
+            "entityType": "stock_level",
+            "fieldMap": {
+              "store": "location",
+              "sku": "item",
+              "level": "level"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "inventory-level-eq-pos-on-hand",
+        "version": 1,
+        "entityType": "stock",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "level",
+              "source": "inventory"
+            },
+            {
+              "authority": "on_hand"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "pos",
+          "inventory"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "stock",
+        "field": "on_hand",
+        "source": "pos",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "stock:ST-07|SKU-A": "MATCHED",
+      "stock:ST-07|SKU-B": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "At the cutoff SKU-A is 9 in both systems and SKU-B is 20 in both; the later records have event times after the cutoff (no clock uncertainty declared) and describe a later state. Comparing the latest rows would report two false differences."
+  },
+  "baseline": {
+    "entityType": "stock",
+    "left": {
+      "key": [
+        "store",
+        "sku"
+      ],
+      "value": "on_hand"
+    },
+    "right": {
+      "key": [
+        "location",
+        "item"
+      ],
+      "value": "level"
+    }
+  }
+}

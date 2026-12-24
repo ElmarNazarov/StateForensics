@@ -1,0 +1,216 @@
+{
+  "id": "V-28",
+  "family": "offset_out_of_order",
+  "title": "Key moved to another partition; cross-partition order inside the clock uncertainty",
+  "description": "After a producer repartition DEV-5 appears in partition 0 (ECO, 11:00:00.0Z) and in partition 1 (AWAY, 11:00:00.5Z) with 2 s declared uncertainty. DEV-6 changes twice inside partition 1, half an hour apart.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "devices",
+      "adapter": "kafka-v1",
+      "schemaVersion": "devices-v1",
+      "scope": {
+        "entityType": "device_state",
+        "topics": [
+          "device.config"
+        ]
+      },
+      "keys": {
+        "device_state": [
+          "device_id"
+        ]
+      },
+      "fields": {
+        "device_id": {
+          "type": "id"
+        },
+        "mode": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60,
+        "clockUncertaintyMs": 2000
+      }
+    },
+    "records": [
+      {
+        "topic": "device.config",
+        "partition": 0,
+        "offset": 0,
+        "value": {
+          "eid": "dv-50",
+          "device_id": "DEV-5",
+          "mode": "ECO",
+          "ts": "2026-11-18T11:00:00Z"
+        }
+      },
+      {
+        "topic": "device.config",
+        "partition": 1,
+        "offset": 0,
+        "value": {
+          "eid": "dv-51",
+          "device_id": "DEV-5",
+          "mode": "AWAY",
+          "ts": "2026-11-18T11:00:00.5Z"
+        }
+      },
+      {
+        "topic": "device.config",
+        "partition": 1,
+        "offset": 1,
+        "value": {
+          "eid": "dv-60",
+          "device_id": "DEV-6",
+          "mode": "COMFORT",
+          "ts": "2026-11-18T09:00:00Z"
+        }
+      },
+      {
+        "topic": "device.config",
+        "partition": 1,
+        "offset": 2,
+        "value": {
+          "eid": "dv-61",
+          "device_id": "DEV-6",
+          "mode": "ECO",
+          "ts": "2026-11-18T09:30:00Z"
+        }
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "fleet",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "fleet-v1",
+      "scope": {
+        "entityType": "fleet_device"
+      },
+      "keys": {
+        "fleet_device": [
+          "serial"
+        ]
+      },
+      "fields": {
+        "serial": {
+          "type": "id"
+        },
+        "configured_mode": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "flt-5",
+        "serial": "DEV-5",
+        "configured_mode": "ECO",
+        "ts": "2026-11-18T13:00:00Z"
+      },
+      {
+        "eid": "flt-6",
+        "serial": "DEV-6",
+        "configured_mode": "ECO",
+        "ts": "2026-11-18T13:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-offset-partitions",
+    "entityTypes": {
+      "device": {
+        "key": [
+          "device_id"
+        ],
+        "sources": {
+          "devices": {
+            "entityType": "device_state",
+            "fieldMap": {
+              "mode": "mode"
+            }
+          },
+          "fleet": {
+            "entityType": "fleet_device",
+            "fieldMap": {
+              "device_id": "serial",
+              "configured_mode": "configured_mode"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "fleet-mode-eq-device-mode",
+        "version": 1,
+        "entityType": "device",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "configured_mode",
+              "source": "fleet"
+            },
+            {
+              "authority": "mode"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "devices",
+          "fleet"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "device",
+        "field": "mode",
+        "source": "devices",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "device:DEV-5": "NON_DEFINITIVE",
+      "device:DEV-6": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "Offsets are not comparable across partitions and the two DEV-5 timestamps are 0.5 s apart within the 2 s uncertainty, so whether ECO or AWAY is current is not observable. DEV-6 has a single partition order: ECO, as the fleet registry has."
+  },
+  "baseline": {
+    "entityType": "device",
+    "left": {
+      "key": [
+        "device_id"
+      ],
+      "value": "mode"
+    },
+    "right": {
+      "key": [
+        "serial"
+      ],
+      "value": "configured_mode"
+    }
+  }
+}
