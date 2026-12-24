@@ -272,10 +272,11 @@ func TestDebeziumLiveChangeEvents(t *testing.T) {
 		}
 		t.Fatalf("transaction refs %s / %s", str(tableRecs[2].TransactionRef), str(tableRecs[3].TransactionRef))
 	}
-	seenEnd := false
-	for _, b := range boundaries {
-		seenEnd = seenEnd || (strings.HasPrefix(b, "tx-end:"+*txRef+"@") && strings.HasSuffix(b, ";events=2"))
+	isEnd := func(b string) bool {
+		id, _, ok := strings.Cut(strings.TrimPrefix(b, "tx-end:"), "@")
+		return strings.HasPrefix(b, "tx-end:") && ok && (id == *txRef || strings.HasPrefix(id, *txRef+":")) && strings.HasSuffix(b, ";events=2")
 	}
+	seenEnd := slices.ContainsFunc(boundaries, isEnd)
 	if !seenEnd {
 		// Boundaries keep the latest marker per partition and page; read the markers alone.
 		c, _ := Open(domain.SourceSpec{SourceID: "erp-cdc", Adapter: "debezium-postgres-v1", Location: spec.Location, Scope: domain.SourceScope{Topics: []string{txTopic}, EntityType: "order"}}, env)
@@ -286,7 +287,7 @@ func TestDebeziumLiveChangeEvents(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, b := range pg.Boundary {
-				seenEnd = seenEnd || (strings.HasPrefix(b, "tx-end:"+*txRef+"@") && strings.HasSuffix(b, ";events=2"))
+				seenEnd = seenEnd || isEnd(b)
 			}
 			cur = pg.Next
 		}

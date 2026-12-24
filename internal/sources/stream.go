@@ -507,8 +507,9 @@ func (c *streamConnector) decode(m stream, pk, off string, now time.Time) (rec R
 			}
 		}
 	}
-	// The transaction block names the transaction as the metadata topic does (BEGIN/END ids).
-	if tx, ok := doc["transaction"].(map[string]any); ok && tx["id"] != nil {
+	// Without a source transaction id, the transaction block names the transaction as the
+	// metadata topic does (BEGIN/END ids; for PostgreSQL "<txId>:<lsn>").
+	if tx, ok := doc["transaction"].(map[string]any); ok && tx["id"] != nil && rec.TransactionRef == nil {
 		rec.TransactionRef = sp(fmt.Sprint(tx["id"]))
 	}
 	if rec.EventID == nil {
