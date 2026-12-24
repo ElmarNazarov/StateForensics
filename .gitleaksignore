@@ -1,0 +1,4 @@
+# Reviewed findings: synthetic test values, not secrets (fingerprint = commit:file:rule:line).
+13b1404232d3a724e45446936ea46a4b7f3fba5d:cmd/labsvc/main_cli_test.go:generic-api-key:16
+13b1404232d3a724e45446936ea46a4b7f3fba5d:cmd/labsvc/main_cli_test.go:generic-api-key:25
+7e452811a9c29aba466aa00dfe8ad7b4f6b4792b:internal/service/authz_hardening_test.go:generic-api-key:332
