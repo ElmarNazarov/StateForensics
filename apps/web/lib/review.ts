@@ -126,6 +126,11 @@ export function attestBody(f: { evidence: string; note?: string; lossFrom: strin
 
 // ---- identity: match candidates (ambiguity queue) ----------------------------------------
 
+/** A source's composite external id joins its key parts with U+001F; shown as "a · b". */
+export function externalIdText(id: string): string {
+  return id.split(String.fromCharCode(31)).join(" · ");
+}
+
 export interface CandidateLike {
   id: string;
   record_ref: string;

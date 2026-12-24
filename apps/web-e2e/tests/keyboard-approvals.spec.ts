@@ -13,8 +13,9 @@ import { ADMIN, api, apiJob, confirmDialog, expectAccessible, nav, openDialog, o
 
 const CUTOFF = "2026-12-19T12:00:00Z";
 const base = JSON.parse(readFileSync(fileURLToPath(new URL("../../../examples/ambiguous/rules.json", import.meta.url)), "utf8"));
-// Without the upper-case normalisation "so-501" matches no key; fuzzy matching (blocked by
-// line) proposes candidates for review, never a decision.
+// Warehouse records are identified through the crosswalk only and the crosswalk is empty, so
+// none of them matches; fuzzy matching (blocked by line) proposes the ERP order lines as
+// candidates for review, never as a decision.
 const rules = {
   ...base,
   name: "identity-review",
@@ -23,7 +24,7 @@ const rules = {
       ...base.entityTypes.order_line,
       sources: {
         erp: base.entityTypes.order_line.sources.erp,
-        warehouse: { entityType: "reservation", fieldMap: { order_no: "external_order_id", line: "line_no", reserved: "reserved_qty" } },
+        warehouse: { entityType: "reservation", fieldMap: { order_no: "external_order_id", line: "line_no", reserved: "reserved_qty" }, useCrosswalk: true },
       },
     },
   },
@@ -101,16 +102,17 @@ test("keyboard-only approvals: identity queue, schedule, spec revision, accepted
   await openProject(page, name);
   await nav(page, t.rules);
   const queue = page.getByRole("region", { name: t.identityReview });
-  const group = queue.getByRole("table", { name: /so-501/ });
+  // The lower-case record that no key matched (case-sensitive: "SO-501" is another record).
+  const group = queue.getByRole("table").filter({ has: page.locator("caption code", { hasText: /^so-501/ }) });
   await expect(group).toBeVisible();
   await expectAccessible(page, "identity review queue");
-  const right = group.getByRole("row").filter({ hasText: "SO-501" });
-  const wrong = group.getByRole("row").filter({ hasText: "SO-502" });
+  const right = group.getByRole("row").filter({ hasText: /SO-501\|/ });
+  const wrong = group.getByRole("row").filter({ hasText: /SO-502\|/ });
   await confirmDialog(page, right.getByRole("button", { name: t.acceptCandidate }), t.acceptCandidate);
   await confirmDialog(page, wrong.getByRole("button", { name: t.rejectCandidate }), t.rejectCandidate);
   const decided = queue.getByRole("table", { name: t.decidedCandidates });
-  await expect(decided.getByRole("row").filter({ hasText: "SO-501" })).toContainText("accepted");
-  await expect(decided.getByRole("row").filter({ hasText: "SO-502" })).toContainText("rejected");
+  await expect(decided.getByRole("row").filter({ hasText: /SO-501\|/ })).toContainText("accepted");
+  await expect(decided.getByRole("row").filter({ hasText: /SO-502\|/ })).toContainText("rejected");
   await expect(decided).toContainText("reviewer");
   await expect(group).toBeHidden();
   await expectAccessible(page, "identity review decided");

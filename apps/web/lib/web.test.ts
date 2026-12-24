@@ -12,6 +12,7 @@ import { aiToggleBody } from "./ai.ts";
 import {
   attestBody,
   candidateGroups,
+  externalIdText,
   DISPOSITIONS,
   experimentAllowed,
   experimentApprovalBody,
@@ -403,6 +404,11 @@ test("match candidates: pending ones grouped per unresolved record, best score f
       ["warehouse", "so-501", ["m2", "m1"]],
     ],
   );
+});
+
+test("composite external ids are shown with a visible separator", () => {
+  assert.equal(externalIdText("so-501" + String.fromCharCode(31) + "1"), "so-501 · 1");
+  assert.equal(externalIdText("X-1"), "X-1");
 });
 
 test("finding review: the API's dispositions; experiments only for mismatches", () => {
