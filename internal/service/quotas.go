@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -184,10 +185,14 @@ func (s *Service) quotaLimitsOf(pr domain.Project) quotaLimits {
 	return out
 }
 
-func (s *Service) projectQuotaLimits(ctx context.Context, project string) quotaLimits {
+// A store failure is returned, never read as "no project override": that would silently
+// replace a project's lower quota by the deployment maximum (fail open).
+func (s *Service) projectQuotaLimits(ctx context.Context, project string) (quotaLimits, error) {
 	var pr domain.Project
-	_ = s.Store.Get(ctx, storage.KProject, project, project, &pr)
-	return s.quotaLimitsOf(pr)
+	if err := s.Store.Get(ctx, storage.KProject, project, project, &pr); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return nil, err
+	}
+	return s.quotaLimitsOf(pr), nil
 }
 
 // quotaUsage is a project's current use of each ingest quota.
@@ -265,11 +270,14 @@ type quotaState struct {
 
 // loadQuotaState returns the project's quota limits and, when any quota applies, its usage.
 func (s *Service) loadQuotaState(ctx context.Context, project string) (quotaState, error) {
-	st := quotaState{limits: s.projectQuotaLimits(ctx, project)}
+	lim, err := s.projectQuotaLimits(ctx, project)
+	if err != nil {
+		return quotaState{}, err
+	}
+	st := quotaState{limits: lim}
 	if !st.limits.any() {
 		return st, nil
 	}
-	var err error
 	st.usage, err = s.measureQuotaUsage(ctx, project)
 	return st, err
 }

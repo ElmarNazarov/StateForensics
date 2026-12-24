@@ -58,7 +58,10 @@ func (s *Service) eventBudget(ctx context.Context, project string) int {
 func (s *Service) limitsView(ctx context.Context, project string) (ProjectLimitsView, error) {
 	b := s.eventBudget(ctx, project)
 	v := ProjectLimitsView{ReconcileEventBudget: b, ReconcileEventBudgetMax: s.Cfg.MaxEvents, ReconcileEventBudgetDefault: b == s.Cfg.MaxEvents}
-	lim := s.projectQuotaLimits(ctx, project)
+	lim, err := s.projectQuotaLimits(ctx, project)
+	if err != nil {
+		return v, err
+	}
 	u, err := s.measureQuotaUsage(ctx, project)
 	if err != nil {
 		return v, err
