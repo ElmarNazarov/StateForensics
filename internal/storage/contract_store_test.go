@@ -11,8 +11,8 @@ import (
 	"github.com/stateforensics/stateforensics/internal/domain"
 )
 
-// storeErrInjected is the error a storeFaultStore returns from the call it was told to fail.
-var storeErrInjected = errors.New("injected store failure")
+// errStoreInjected is the error a storeFaultStore returns from the call it was told to fail.
+var errStoreInjected = errors.New("injected store failure")
 
 // storeFaultStore wraps a Store, numbers every call the contract makes and fails one of them.
 type storeFaultStore struct {
@@ -30,35 +30,35 @@ func (f *storeFaultStore) hit(name string) bool {
 
 func (f *storeFaultStore) Create(ctx context.Context, kind, project, id string, v any) error {
 	if f.hit("Create") {
-		return storeErrInjected
+		return errStoreInjected
 	}
 	return f.Store.Create(ctx, kind, project, id, v)
 }
 
 func (f *storeFaultStore) Put(ctx context.Context, kind, project, id string, v any) error {
 	if f.hit("Put") {
-		return storeErrInjected
+		return errStoreInjected
 	}
 	return f.Store.Put(ctx, kind, project, id, v)
 }
 
 func (f *storeFaultStore) Update(ctx context.Context, kind, project, id string, out any, fn func() error) error {
 	if f.hit("Update") {
-		return storeErrInjected
+		return errStoreInjected
 	}
 	return f.Store.Update(ctx, kind, project, id, out, fn)
 }
 
 func (f *storeFaultStore) Get(ctx context.Context, kind, project, id string, out any) error {
 	if f.hit("Get") {
-		return storeErrInjected
+		return errStoreInjected
 	}
 	return f.Store.Get(ctx, kind, project, id, out)
 }
 
 func (f *storeFaultStore) List(ctx context.Context, kind, project string, q ListQuery, out any) (string, error) {
 	if f.hit("List") {
-		return "", storeErrInjected
+		return "", errStoreInjected
 	}
 	next, err := f.Store.List(ctx, kind, project, q, out)
 	if f.listForever && project == "*" {
@@ -69,77 +69,77 @@ func (f *storeFaultStore) List(ctx context.Context, kind, project string, q List
 
 func (f *storeFaultStore) AppendEvents(ctx context.Context, project string, evs []domain.LedgerEvent) (LedgerResult, error) {
 	if f.hit("AppendEvents") {
-		return LedgerResult{}, storeErrInjected
+		return LedgerResult{}, errStoreInjected
 	}
 	return f.Store.AppendEvents(ctx, project, evs)
 }
 
 func (f *storeFaultStore) ListEvents(ctx context.Context, project string, flt EventFilter) ([]domain.LedgerEvent, error) {
 	if f.hit("ListEvents") {
-		return nil, storeErrInjected
+		return nil, errStoreInjected
 	}
 	return f.Store.ListEvents(ctx, project, flt)
 }
 
 func (f *storeFaultStore) PurgeEvents(ctx context.Context, project, source string, seqs []int64) (int, error) {
 	if f.hit("PurgeEvents") {
-		return 0, storeErrInjected
+		return 0, errStoreInjected
 	}
 	return f.Store.PurgeEvents(ctx, project, source, seqs)
 }
 
 func (f *storeFaultStore) CommitCheckpoint(ctx context.Context, project string, cp domain.Checkpoint, expectedSeq int64) error {
 	if f.hit("CommitCheckpoint") {
-		return storeErrInjected
+		return errStoreInjected
 	}
 	return f.Store.CommitCheckpoint(ctx, project, cp, expectedSeq)
 }
 
 func (f *storeFaultStore) AcquireLease(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
 	if f.hit("AcquireLease") {
-		return false, storeErrInjected
+		return false, errStoreInjected
 	}
 	return f.Store.AcquireLease(ctx, name, owner, ttl)
 }
 
 func (f *storeFaultStore) ReleaseLease(ctx context.Context, name, owner string) error {
 	if f.hit("ReleaseLease") {
-		return storeErrInjected
+		return errStoreInjected
 	}
 	return f.Store.ReleaseLease(ctx, name, owner)
 }
 
 func (f *storeFaultStore) AppendAudit(ctx context.Context, e domain.AuditEvent) (domain.AuditEvent, error) {
 	if f.hit("AppendAudit") {
-		return domain.AuditEvent{}, storeErrInjected
+		return domain.AuditEvent{}, errStoreInjected
 	}
 	return f.Store.AppendAudit(ctx, e)
 }
 
 func (f *storeFaultStore) ListAudit(ctx context.Context, project string, afterSeq int64, limit int) ([]domain.AuditEvent, error) {
 	if f.hit("ListAudit") {
-		return nil, storeErrInjected
+		return nil, errStoreInjected
 	}
 	return f.Store.ListAudit(ctx, project, afterSeq, limit)
 }
 
 func (f *storeFaultStore) ClaimIdempotency(ctx context.Context, scope, key, inputHash, jobID string) (string, error) {
 	if f.hit("ClaimIdempotency") {
-		return "", storeErrInjected
+		return "", errStoreInjected
 	}
 	return f.Store.ClaimIdempotency(ctx, scope, key, inputHash, jobID)
 }
 
 func (f *storeFaultStore) Backup(ctx context.Context, w io.Writer) error {
 	if f.hit("Backup") {
-		return storeErrInjected
+		return errStoreInjected
 	}
 	return f.Store.Backup(ctx, w)
 }
 
 func (f *storeFaultStore) Restore(ctx context.Context, r io.Reader) error {
 	if f.hit("Restore") {
-		return storeErrInjected
+		return errStoreInjected
 	}
 	return f.Store.Restore(ctx, r)
 }
