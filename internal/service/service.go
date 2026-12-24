@@ -683,6 +683,29 @@ func (s *Service) putArtifact(ctx context.Context, project, kind, class string, 
 	return a, nil
 }
 
+// putArtifactFile is putArtifact of a file's content: streamed into the CAS when it supports
+// it, so a large artifact is never held in memory (SF-NFR-01).
+func (s *Service) putArtifactFile(ctx context.Context, project, kind, class, path string, ttl time.Duration) (domain.Artifact, error) {
+	fp, ok := s.CAS.(cas.FilePutter)
+	if !ok {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return domain.Artifact{}, err
+		}
+		return s.putArtifact(ctx, project, kind, class, b, ttl)
+	}
+	d, n, err := fp.PutFile(ctx, class, path)
+	if err != nil {
+		return domain.Artifact{}, err
+	}
+	a := domain.Artifact{ID: domain.NewID("art"), ProjectID: project, Digest: d, Classification: class, Bytes: int(n), Kind: kind, CreatedAt: s.Now(), ExpiresAt: s.Now().Add(ttl)}
+	if err := s.Store.Create(ctx, storage.KArtifact, project, a.ID, a); err != nil {
+		return a, err
+	}
+	s.Metrics.Add(telemetry.MArtifactBytes, float64(n), class)
+	return a, nil
+}
+
 func (s *Service) tempDir() (string, error) {
 	base := filepath.Join(s.Cfg.DataDir, "tmp")
 	if err := os.MkdirAll(base, 0o700); err != nil {

@@ -102,9 +102,15 @@
 
 - `benchmarks/sfperf` with `just bench-scale`, `just bench-latency`, `just bench-api`; results and
   method in `benchmarks/README.md`, artifacts in `benchmarks/results/nfr*.json|md`.
-- SF-NFR-01: scaling points 100k (30.4 s) and 500k rows per side (150.9 s) measured; the 1M run
-  ingested both sides but its reconciliation ran out of memory on the 15.6 GiB benchmark host
-  (reference: 32 GiB) — measured-missed on this host, not measured on the reference machine.
+- SF-NFR-01: 1M rows per side measured at 197.2 s parse + exact match + compare with a peak of
+  7.1 GiB (service and engine together) in a container limited to 8 CPUs and 12 GiB on a
+  15.6 GiB host, smaller than the 8 vCPU / 32 GiB reference; scaling points 100k (17.4 s,
+  0.7 GiB), 250k (46.1 s, 1.8 GiB) and 500k (99.6 s, 3.6 GiB). Memory is linear in rows: the
+  file store keeps event bodies on disk, findings are streamed to the CAS, and the engine
+  reconciles entity by entity with streamed digests (results pinned by
+  `crates/engine/tests/pipeline_golden.rs` and `internal/service/reconcile_golden_test.go`).
+  Re-measured after the engine correctness fixes were merged: 173.6 s with a peak of 7.2 GiB
+  (`nfr01-scale-1000000-20261224T153549Z`). Not measured on the reference machine itself.
 - SF-NFR-04: local profile only (100k lines per side, lag window 0): p95 8.5 s under normal
   host load, 12.7 s under heavy contention. The team reference load is not measured.
 - File store: object, lease and idempotency writes are appended to `objects.log` and compacted

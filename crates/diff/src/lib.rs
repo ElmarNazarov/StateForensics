@@ -5,6 +5,6 @@ pub mod project;
 pub mod reconcile;
 pub mod rules;
 
-pub use project::{EvidenceRef, SourceState, project_events};
-pub use reconcile::{Category, Completeness, EntityView, Finding, ReconcileInput, ReconcileOutput, reconcile};
+pub use project::{EvidenceRef, SourceState, project_events, project_group};
+pub use reconcile::{Category, Completeness, EntityView, Finding, ReconcileInput, ReconcileOutput, Reconciler, reconcile};
 pub use rules::{Authority, Invariant, RuleSpec};
