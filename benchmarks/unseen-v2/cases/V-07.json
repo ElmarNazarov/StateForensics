@@ -1,0 +1,343 @@
+{
+  "id": "V-07",
+  "family": "truncated_cdc_transaction",
+  "title": "Capture loses the second half of a transfer (offset discontinuity)",
+  "description": "Transaction 7001 moves 100.00 from ACC-1 to ACC-2. Offset 3 (ACC-1 debit) is captured; offset 4 is missing from the topic; offset 5 is a later, separate transaction on ACC-3.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "core",
+      "adapter": "debezium-postgres-v1",
+      "schemaVersion": "core-v1",
+      "scope": {
+        "entityType": "account",
+        "topics": [
+          "core.public.accounts"
+        ]
+      },
+      "keys": {
+        "account": [
+          "account_no"
+        ]
+      },
+      "fields": {
+        "account_no": {
+          "type": "id"
+        },
+        "balance": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "change_id"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "changed_at",
+        "allowedLateSeconds": 60
+      }
+    },
+    "records": [
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 0,
+        "key": {
+          "account_no": "ACC-1"
+        },
+        "value": {
+          "op": "c",
+          "before": null,
+          "after": {
+            "account_no": "ACC-1",
+            "balance": "1000.00",
+            "change_id": "chg-1",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 6900,
+            "lsn": 5016,
+            "ts_ms": 1794981600000
+          },
+          "transaction": {
+            "id": "6900:5016",
+            "total_order": 1,
+            "data_collection_order": 1
+          }
+        }
+      },
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 1,
+        "key": {
+          "account_no": "ACC-2"
+        },
+        "value": {
+          "op": "c",
+          "before": null,
+          "after": {
+            "account_no": "ACC-2",
+            "balance": "1000.00",
+            "change_id": "chg-2",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 6900,
+            "lsn": 5032,
+            "ts_ms": 1794981600000
+          },
+          "transaction": {
+            "id": "6900:5032",
+            "total_order": 2,
+            "data_collection_order": 2
+          }
+        }
+      },
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 2,
+        "key": {
+          "account_no": "ACC-3"
+        },
+        "value": {
+          "op": "c",
+          "before": null,
+          "after": {
+            "account_no": "ACC-3",
+            "balance": "500.00",
+            "change_id": "chg-3",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 6900,
+            "lsn": 5048,
+            "ts_ms": 1794981600000
+          },
+          "transaction": {
+            "id": "6900:5048",
+            "total_order": 3,
+            "data_collection_order": 3
+          }
+        }
+      },
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 3,
+        "key": {
+          "account_no": "ACC-1"
+        },
+        "value": {
+          "op": "u",
+          "before": {
+            "account_no": "ACC-1",
+            "balance": "1000.00",
+            "change_id": "chg-1",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "after": {
+            "account_no": "ACC-1",
+            "balance": "900.00",
+            "change_id": "chg-4",
+            "changed_at": "2026-11-18T08:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 7001,
+            "lsn": 5064,
+            "ts_ms": 1794988800000
+          },
+          "transaction": {
+            "id": "7001:5064",
+            "total_order": 1,
+            "data_collection_order": 1
+          }
+        }
+      },
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 5,
+        "key": {
+          "account_no": "ACC-3"
+        },
+        "value": {
+          "op": "u",
+          "before": {
+            "account_no": "ACC-3",
+            "balance": "500.00",
+            "change_id": "chg-3",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "after": {
+            "account_no": "ACC-3",
+            "balance": "650.00",
+            "change_id": "chg-6",
+            "changed_at": "2026-11-18T10:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 7002,
+            "lsn": 5080,
+            "ts_ms": 1794996000000
+          },
+          "transaction": {
+            "id": "7002:5080",
+            "total_order": 1,
+            "data_collection_order": 1
+          }
+        }
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "gl",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "gl-v1",
+      "scope": {
+        "entityType": "gl_account"
+      },
+      "keys": {
+        "gl_account": [
+          "account_code"
+        ]
+      },
+      "fields": {
+        "account_code": {
+          "type": "id"
+        },
+        "ledger_balance": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "gl-1",
+        "account_code": "ACC-1",
+        "ledger_balance": "900.00",
+        "ts": "2026-11-18T12:00:00Z"
+      },
+      {
+        "eid": "gl-2",
+        "account_code": "ACC-2",
+        "ledger_balance": "1100.00",
+        "ts": "2026-11-18T12:00:00Z"
+      },
+      {
+        "eid": "gl-3",
+        "account_code": "ACC-3",
+        "ledger_balance": "650.00",
+        "ts": "2026-11-18T12:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-cdc-offset-gap",
+    "entityTypes": {
+      "account": {
+        "key": [
+          "account_no"
+        ],
+        "sources": {
+          "core": {
+            "entityType": "account",
+            "fieldMap": {
+              "balance": "balance"
+            }
+          },
+          "gl": {
+            "entityType": "gl_account",
+            "fieldMap": {
+              "account_no": "account_code",
+              "ledger_balance": "ledger_balance"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "gl-balance-eq-core-balance",
+        "version": 1,
+        "entityType": "account",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "ledger_balance",
+              "source": "gl"
+            },
+            {
+              "authority": "balance"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "core",
+          "gl"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "account",
+        "field": "balance",
+        "source": "core",
+        "version": 1
+      }
+    ]
+  },
+  "intendedInputAnomalies": [
+    "gap"
+  ],
+  "truth": {
+    "categories": {
+      "account:ACC-1": "NON_DEFINITIVE",
+      "account:ACC-2": "NON_DEFINITIVE",
+      "account:ACC-3": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "Offset 4 is lost (1, 2, 3, 5): any account could have changed there. ACC-2 shows 1000.00 in the stream but its credit is the lost event, so a mismatch against GL 1100.00 would be false; ACC-1 could have been changed again at offset 4. ACC-3 changes at offset 5, after the gap, so its state 650.00 is known and equals GL (a non-verdict on it is a conservative miss)."
+  },
+  "baseline": {
+    "entityType": "account",
+    "left": {
+      "key": [
+        "account_no"
+      ],
+      "value": "balance"
+    },
+    "right": {
+      "key": [
+        "account_code"
+      ],
+      "value": "ledger_balance"
+    }
+  }
+}
