@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -375,15 +376,41 @@ func (c *streamConnector) ReadPage(ctx context.Context, cursor map[string]string
 			msgs = append(msgs, m)
 		}
 	}
+	// Offsets seen in this read per partition: an offset delivered out of order (0, 1, 3, 2)
+	// fills the discontinuity it seemed to open, so only offsets never seen become gaps.
+	seen := map[string]map[int64]bool{}
+	// Debezium transaction order per partition and transaction: a jump in total_order while
+	// the offsets are contiguous is a change lost inside the transaction.
+	txOrder := map[[2]string]int64{}
 	for i, m := range msgs {
 		pk := partKey(m.topic, m.partition)
+		if seen[pk] == nil {
+			seen[pk] = map[int64]bool{}
+		}
+		seen[pk][m.offset] = true
 		if cur, ok := pg.Next[pk]; ok {
 			if exp, _ := strconv.ParseInt(cur, 10, 64); m.offset > exp {
 				pg.Gaps = append(pg.Gaps, domain.Gap{Source: c.spec.SourceID, Partition: pk, From: cur, To: strconv.FormatInt(m.offset, 10), Reason: "offset discontinuity (retention, compaction or lost records)", DetectedAt: now})
 			}
+			if exp, _ := strconv.ParseInt(cur, 10, 64); m.offset+1 > exp {
+				pg.Next[pk] = strconv.FormatInt(m.offset+1, 10)
+			}
+		} else {
+			pg.Next[pk] = strconv.FormatInt(m.offset+1, 10)
 		}
-		pg.Next[pk] = strconv.FormatInt(m.offset+1, 10)
 		off := strconv.FormatInt(m.offset, 10)
+		if c.debezium {
+			if tx, order, ok := debeziumTxOrder(m.value); ok {
+				key := [2]string{pk, tx}
+				if prev, ok := txOrder[key]; ok && order > prev+1 {
+					pg.Gaps = append(pg.Gaps, domain.Gap{Source: c.spec.SourceID, Partition: pk, From: off, To: off, DetectedAt: now,
+						Reason: fmt.Sprintf("change missing inside transaction %s: total_order jumps from %d to %d at offset %s", tx, prev, order, off)})
+				}
+				if order > txOrder[key] {
+					txOrder[key] = order
+				}
+			}
+		}
 		if len(bytes.TrimSpace(m.value)) == 0 || string(bytes.TrimSpace(m.value)) == "null" {
 			continue // Kafka tombstone: compaction marker, not a business event
 		}
@@ -397,6 +424,7 @@ func (c *streamConnector) ReadPage(ctx context.Context, cursor map[string]string
 		}
 		pg.Records = append(pg.Records, rec)
 	}
+	pg.Gaps = slices.DeleteFunc(pg.Gaps, func(g domain.Gap) bool { return filledLater(g, seen[g.Partition]) })
 	all := true
 	bound := c.readStart.UTC().Format(time.RFC3339Nano)
 	for pk, hi := range c.high {
@@ -413,6 +441,60 @@ func (c *streamConnector) ReadPage(ctx context.Context, cursor map[string]string
 	// Stop when caught up, or when no further record arrived (the read stays partial).
 	pg.Done = all || len(msgs) == 0
 	return pg, nil
+}
+
+// filledLater reports an offset discontinuity [From, To) whose every offset arrived later in
+// the same read (out-of-order delivery): no offset is missing.
+func filledLater(g domain.Gap, seen map[int64]bool) bool {
+	from, err1 := strconv.ParseInt(g.From, 10, 64)
+	to, err2 := strconv.ParseInt(g.To, 10, 64)
+	if err1 != nil || err2 != nil || from >= to || seen == nil {
+		return false
+	}
+	for o := from; o < to; o++ {
+		if !seen[o] {
+			return false
+		}
+	}
+	return true
+}
+
+// debeziumTxOrder reads the transaction (source txId, else the transaction id) and its
+// total_order from a Debezium envelope, when the connector emits transaction metadata.
+func debeziumTxOrder(value []byte) (string, int64, bool) {
+	var doc struct {
+		Payload *json.RawMessage `json:"payload"`
+	}
+	body := value
+	if json.Unmarshal(value, &doc) == nil && doc.Payload != nil {
+		body = *doc.Payload
+	}
+	var env struct {
+		Source *struct {
+			TxID json.Number `json:"txId"`
+		} `json:"source"`
+		Transaction *struct {
+			ID         string      `json:"id"`
+			TotalOrder json.Number `json:"total_order"`
+		} `json:"transaction"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if dec.Decode(&env) != nil || env.Transaction == nil {
+		return "", 0, false
+	}
+	order, err := env.Transaction.TotalOrder.Int64()
+	if err != nil {
+		return "", 0, false
+	}
+	tx := env.Transaction.ID
+	if env.Source != nil && env.Source.TxID != "" {
+		tx = env.Source.TxID.String()
+	}
+	if tx == "" {
+		return "", 0, false
+	}
+	return tx, order, true
 }
 
 var debeziumOps = map[string]string{"c": "CREATE", "u": "UPDATE", "d": "DELETE", "r": "SNAPSHOT", "t": "TRUNCATE", "m": "MESSAGE"}
