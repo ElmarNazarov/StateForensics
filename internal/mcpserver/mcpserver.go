@@ -356,5 +356,6 @@ func NewWithOptions(c *client.Client, o Options) *mcp.Server {
 			return result(v)
 		})
 	addResources(s, c, o.PageSize)
+	addSurfaceResources(s, c)
 	return s
 }

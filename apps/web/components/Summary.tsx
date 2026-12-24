@@ -22,6 +22,12 @@ export interface Rec {
   created_at: string;
   finished_at?: string;
   error?: string;
+  created_by?: string;
+  resumed_from?: string;
+  review?: string;
+  reviewed_by?: string;
+  reviewed_at?: string;
+  review_comment?: string;
 }
 
 /** Proportional bar of categories; the hatched segment marks gaps, so it reads without colour too. */

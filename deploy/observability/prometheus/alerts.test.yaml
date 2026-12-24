@@ -121,6 +121,95 @@ tests:
               summary: "Project prj_01jabcdefghjkmnpqrstvwxyz0 uses 95% of its queued quota"
               description: "At the queued quota new submissions are refused with HTTP 429; at the running quota jobs wait in the queue."
 
+  # Ingest quotas: usage near and at the limit, refusals and backpressure per project and quota.
+  - interval: 1m
+    input_series:
+      - series: 'sf_project_ingest_quota_usage_ratio{instance="api-0",project="prj_01jabcdefghjkmnpqrstvwxyz0",quota="storage_bytes"}'
+        values: '0.95x40'
+      - series: 'sf_project_ingest_quota_usage_ratio{instance="api-0",project="prj_01jabcdefghjkmnpqrstvwxyz0",quota="ingest_bytes"}'
+        values: '1x40'
+      - series: 'sf_project_ingest_quota_usage_ratio{instance="api-0",project="prj_01jabcdefghjkmnpqrstvwxyz0",quota="quarantine_records"}'
+        values: '0.5x40'
+      - series: 'sf_ingest_quota_refused_total{instance="worker-0",kind="pull",project="prj_01jabcdefghjkmnpqrstvwxyz0",quota="storage_bytes"}'
+        values: '0x5 2x20'
+      - series: 'sf_ingest_quota_refused_total{instance="worker-0",kind="push",project="prj_01jabcdefghjkmnpqrstvwxyz0",quota="ingest_bytes"}'
+        values: '0x25'
+      - series: 'sf_ingest_backpressure_total{instance="worker-0",project="prj_01jabcdefghjkmnpqrstvwxyz0",quota="ingest_bytes"}'
+        values: '0x5 1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: StateForensicsIngestQuotaNearLimit
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: StateForensicsIngestQuotaNearLimit
+        exp_alerts:
+          - exp_labels: { project: prj_01jabcdefghjkmnpqrstvwxyz0, quota: ingest_bytes, severity: info, topic: resource-limits }
+            exp_annotations:
+              summary: "Project prj_01jabcdefghjkmnpqrstvwxyz0 uses 100% of its ingest_bytes ingest quota"
+              description: "At the quota new reads are refused (HTTP 429) and running reads stop at the next page with a quota gap. Reprocess or let quarantined records expire, shorten retention, or raise the limit (PUT /v1/projects/{project}/limits, SF_QUOTA_*)."
+          - exp_labels: { project: prj_01jabcdefghjkmnpqrstvwxyz0, quota: storage_bytes, severity: info, topic: resource-limits }
+            exp_annotations:
+              summary: "Project prj_01jabcdefghjkmnpqrstvwxyz0 uses 95% of its storage_bytes ingest quota"
+              description: "At the quota new reads are refused (HTTP 429) and running reads stop at the next page with a quota gap. Reprocess or let quarantined records expire, shorten retention, or raise the limit (PUT /v1/projects/{project}/limits, SF_QUOTA_*)."
+      - eval_time: 3m
+        alertname: StateForensicsIngestQuotaReached
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: StateForensicsIngestQuotaReached
+        exp_alerts:
+          - exp_labels: { project: prj_01jabcdefghjkmnpqrstvwxyz0, quota: ingest_bytes, severity: warning, topic: resource-limits }
+            exp_annotations:
+              summary: "Project prj_01jabcdefghjkmnpqrstvwxyz0 has reached its ingest_bytes ingest quota"
+              description: "Reads of its sources are refused and leave quota gaps, so its sources are not complete and findings that need absence stay unconfirmed until there is room and a full read closes the gaps."
+      - eval_time: 4m
+        alertname: StateForensicsIngestQuotaRefusals
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: StateForensicsIngestQuotaRefusals
+        exp_alerts:
+          - exp_labels: { project: prj_01jabcdefghjkmnpqrstvwxyz0, quota: storage_bytes, severity: warning, topic: resource-limits }
+            exp_annotations:
+              summary: "Ingest refused by the storage_bytes quota of project prj_01jabcdefghjkmnpqrstvwxyz0"
+              description: "Ingest operations (reads, webhook pushes, reprocess runs) got HTTP 429 RESOURCE_LIMIT 2 time(s) in 15 minutes. Refused pulls record a quota gap; refused pushes are not acknowledged and are retried by the sender."
+      - eval_time: 25m
+        alertname: StateForensicsIngestQuotaRefusals
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: StateForensicsIngestBackpressure
+        exp_alerts:
+          - exp_labels: { project: prj_01jabcdefghjkmnpqrstvwxyz0, quota: ingest_bytes, severity: warning, topic: resource-limits }
+            exp_annotations:
+              summary: "Reads of project prj_01jabcdefghjkmnpqrstvwxyz0 stopped early at the ingest_bytes quota"
+              description: "Reads stopped at a page boundary 1 time(s) in 15 minutes; the unread remainder stays at the source behind the checkpoint and the read is partial with a quota gap."
+      - eval_time: 25m
+        alertname: StateForensicsIngestBackpressure
+        exp_alerts: []
+
+  # Invariant drift: open confirmed mismatches that rose within the hour and stay raised for 30
+  # minutes alert; a steady count and a rise that is resolved within minutes do not.
+  - interval: 1m
+    input_series:
+      - series: 'sf_open_confirmed_mismatches{instance="api-0",project="prj_01jabcdefghjkmnpqrstvwxyz0"}'
+        values: '2x60 5x120'
+      - series: 'sf_open_confirmed_mismatches{instance="api-0",project="prj_01jbcdefghjkmnpqrstvwxyz01"}'
+        values: '4x180'
+      - series: 'sf_open_confirmed_mismatches{instance="api-0",project="prj_01jcdefghjkmnpqrstvwxyz012"}'
+        values: '2x60 5x15 2x105'
+    alert_rule_test:
+      - eval_time: 75m
+        alertname: StateForensicsInvariantDrift
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: StateForensicsInvariantDrift
+        exp_alerts:
+          - exp_labels: { project: prj_01jabcdefghjkmnpqrstvwxyz0, severity: warning, topic: invariant-drift }
+            exp_annotations:
+              summary: "Open confirmed mismatches keep rising in project prj_01jabcdefghjkmnpqrstvwxyz0"
+              description: "More open CONFIRMED_MISMATCH findings than an hour ago, sustained for 30 minutes: the systems drift apart. Review the newest findings and their evidence."
+      - eval_time: 150m
+        alertname: StateForensicsInvariantDrift
+        exp_alerts: []
+
   # Sources: stale watermark and open gaps; a fresh source without gaps stays quiet.
   - interval: 1m
     input_series:

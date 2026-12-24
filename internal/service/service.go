@@ -218,6 +218,13 @@ type Config struct {
 	// AuditAnchorInterval is how often workers sign the audit chain head
 	// (SF_AUDIT_ANCHOR_INTERVAL; default 15m).
 	AuditAnchorInterval time.Duration
+	// IngestQuotas are the deployment's per-project ingest quotas (defaults and maximums;
+	// 0 = unlimited): SF_QUOTA_QUARANTINE_RECORDS, SF_QUOTA_STORAGE_BYTES,
+	// SF_QUOTA_INGEST_BYTES and SF_QUOTA_INGEST_PERIOD (see quotas.go).
+	IngestQuotas IngestQuotas
+	// IngestPageRecords is the number of records requested per source page (default 5000);
+	// quota backpressure stops a read at a page boundary.
+	IngestPageRecords int
 }
 
 type Service struct {
@@ -287,6 +294,12 @@ func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service
 	cfg.TokenDefaultTTL = min(cfg.TokenDefaultTTL, cfg.TokenMaxTTL)
 	if cfg.SessionTTL <= 0 {
 		cfg.SessionTTL = 8 * time.Hour
+	}
+	if cfg.IngestQuotas.IngestPeriod <= 0 {
+		cfg.IngestQuotas.IngestPeriod = DefaultIngestPeriod
+	}
+	if cfg.IngestPageRecords <= 0 {
+		cfg.IngestPageRecords = 5000
 	}
 	s := &Service{Store: st, CAS: c, Engine: eng, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }, Metrics: telemetry.NewMetrics(), labSlots: make(chan struct{}, cfg.MaxLabs),
 		replaySlots: make(chan struct{}, MaxConcurrentReplays)}

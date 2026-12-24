@@ -114,6 +114,11 @@ export function useInvalidate(): (path: string) => Promise<void> {
   return useCallback((path: string) => qc.invalidateQueries({ queryKey: queryKeyOf(path) }), [qc]);
 }
 
+/** The signed-in subject (from /v1/whoami, cached), used to hint at four-eyes refusals. */
+export function useSubject(): string | undefined {
+  return useGet<{ subject: string }>("/v1/whoami").data?.subject;
+}
+
 export interface Job {
   id: string;
   kind: string;

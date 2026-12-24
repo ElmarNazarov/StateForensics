@@ -3,7 +3,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApiError, call, idempotencyKey, waitJob, type Job, type Loaded, TERMINAL, enc } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { meta, short } from "@/lib/status";
+import { meta, short, type Tone } from "@/lib/status";
+import { refusal } from "@/lib/review";
 
 export function Status({ kind, value, quiet }: { kind: "category" | "evidence" | "verdict"; value?: string; quiet?: boolean }) {
   const { t } = useI18n();
@@ -34,6 +35,7 @@ export function Id({ v, keep }: { v?: string; keep?: number }) {
 
 export function ErrorNote({ error, onRetry }: { error: ApiError; onRetry?: () => void }) {
   const { t } = useI18n();
+  const why = refusal(error);
   return (
     <div className="note note-error" role="alert">
       <p>
@@ -42,6 +44,11 @@ export function ErrorNote({ error, onRetry }: { error: ApiError; onRetry?: () =>
         </strong>{" "}
         {error.detail}
       </p>
+      {why ? (
+        <p className="refusal">
+          <strong>{t(why === "four_eyes" ? "fourEyesRefusal" : why === "conflict" ? "conflictRefusal" : "unsupportedRefusal")}</strong>
+        </p>
+      ) : null}
       {Object.keys(error.fields).length > 0 ? (
         <ul>
           {Object.entries(error.fields).map(([f, m]) => (
@@ -109,7 +116,15 @@ export function ConfirmAction({
   const [err, setErr] = useState<ApiError | null>(null);
   return (
     <>
-      <button type="button" className={danger ? "btn btn-danger" : "btn"} disabled={disabled} onClick={() => ref.current?.showModal()}>
+      <button
+        type="button"
+        className={danger ? "btn btn-danger" : "btn"}
+        disabled={disabled}
+        onClick={() => {
+          setErr(null);
+          ref.current?.showModal();
+        }}
+      >
         {label}
       </button>
       <dialog ref={ref} className="dialog" aria-labelledby={titleId}>
@@ -144,6 +159,70 @@ export function ConfirmAction({
         </form>
       </dialog>
     </>
+  );
+}
+
+/**
+ * A review decision in a confirmation dialog with a free-text comment (or reason) sent with it.
+ * Used for approvals and rejections whose API takes a comment, and for other recorded
+ * decisions of the same shape (a run review, a plan cancellation with a reason). `hint` is
+ * shown above the comment, e.g. that the signed-in person is the author (four eyes).
+ */
+export function DecisionAction({
+  label,
+  explain,
+  run,
+  danger,
+  disabled,
+  hint,
+  commentLabel,
+  commentRequired,
+}: {
+  label: string;
+  explain: ReactNode;
+  run: (comment: string) => Promise<unknown>;
+  danger?: boolean;
+  disabled?: boolean;
+  hint?: ReactNode;
+  commentLabel?: string;
+  commentRequired?: boolean;
+}) {
+  const { t } = useI18n();
+  const id = useId();
+  const [comment, setComment] = useState("");
+  return (
+    <ConfirmAction
+      label={label}
+      danger={danger}
+      disabled={disabled}
+      explain={
+        <>
+          {explain}
+          {hint ? <p className="note note-warn">{hint}</p> : null}
+        </>
+      }
+      run={async () => {
+        await run(comment);
+        setComment("");
+      }}
+    >
+      <div className="field field-wide">
+        <label htmlFor={id}>{commentLabel ?? t("comment")}</label>
+        <textarea id={id} rows={3} value={comment} required={commentRequired} onChange={(e) => setComment(e.target.value)} />
+      </div>
+    </ConfirmAction>
+  );
+}
+
+/** A review state as glyph + text (never colour alone). */
+export function StateBadge({ tone, glyph, text }: { tone: Tone; glyph: string; text: string }) {
+  return (
+    <span className={`status tone-${tone}`}>
+      <span className="glyph" aria-hidden="true">
+        {glyph}
+      </span>
+      <span className="status-text">{text}</span>
+    </span>
   );
 }
 

@@ -207,3 +207,61 @@ test("finding export approval, Parquet replay fields and detokenize", async () =
   assert.equal(r.table_digest_match, true);
   assert.deepEqual(r.tables_read, ["events.parquet", "views.parquet"]);
 });
+
+test("entity views escape the logical id; resume and review reconciliations", async () => {
+  const { f, calls } = fake({
+    "GET /v1/projects/p/entities/order_line%3A10482%2F1/views?reconciliation=rec_1": () =>
+      json({ logical_id: "order_line:10482/1", entity_type: "order_line", identity: "resolved", reconciliation_id: "rec_1", cutoff: "c", ruleset_id: "rs_1",
+        rule_hash: "h", crosswalk_revision: 0, views: [{ source: "erp", present: true, fields: { qty: 2 }, evidence: [] }] }),
+    "POST /v1/projects/p/reconciliations/rec_f/resume": () => json({ id: "job_r", state: "QUEUED", kind: "reconcile" }, 202),
+    "POST /v1/projects/p/reconciliations/rec_1/review": () => json({ code: "POLICY_DENIED", detail: "reviewer must differ" }, 403),
+    "POST /v1/projects/p/reconciliations/rec_2/review": (c) => json({ id: "rec_2", state: "COMPLETED", review: JSON.parse(String(c.init.body)).decision + "ed" }),
+  });
+  const c = new Client("http://sf", "t", { fetch: f });
+  const v = await c.entityViews("p", "order_line:10482/1", "rec_1");
+  assert.equal(v.views[0].source, "erp");
+  await assert.rejects(c.entityViews("p", "order_line:missing"), (e: unknown) => e instanceof APIError && e.code === "NOT_FOUND");
+  assert.ok(calls[1].url.endsWith("/v1/projects/p/entities/order_line%3Amissing/views"));
+  const job = await c.resumeReconciliation("p", "rec_f", "k-resume");
+  assert.equal(job.id, "job_r");
+  assert.equal((calls[2].init.headers as Record<string, string>)["Idempotency-Key"], "k-resume");
+  await assert.rejects(c.resumeReconciliation("p", "rec_missing"), (e: unknown) => e instanceof APIError && e.code === "NOT_FOUND");
+  await assert.rejects(c.reviewReconciliation("p", "rec_1", "accept"), (e: unknown) => e instanceof APIError && e.code === "POLICY_DENIED");
+  const r = await c.reviewReconciliation("p", "rec_2", "reject", "totals differ");
+  assert.equal(r.review, "rejected");
+  assert.deepEqual(JSON.parse(String(calls.at(-1)!.init.body)), { decision: "reject", comment: "totals differ" });
+  assert.throws(() => c.reviewReconciliation("p", "rec_2", "approve" as "accept"));
+});
+
+test("rule components page with the opaque cursor; propose, approve; plans can be cancelled", async () => {
+  const { f, calls } = fake({
+    "GET /v1/projects/p/mappings?ruleset=erp%20rules&limit=1": () => json({ items: [{ id: "rs_1", component: "mappings" }], next: "c1_m+/" }),
+    "GET /v1/projects/p/mappings?ruleset=erp%20rules&limit=1&cursor=c1_m%2B%2F": () => json({ items: [{ id: "rs_2", component: "mappings" }] }),
+    "GET /v1/projects/p/invariants": () => json({ items: [{ id: "rs_1" }], next: "c1_i" }),
+    "GET /v1/projects/p/invariants?cursor=c1_i": () => json({ items: [{ id: "rs_2" }] }),
+    "GET /v1/projects/p/authorities/rs_1": () => json({ id: "rs_1", component: "authorities", spec: {} }),
+    "POST /v1/projects/p/invariants": () => json({ id: "rs_3", component: "invariants", status: "draft" }, 201),
+    "POST /v1/projects/p/mappings/rs_3/approve": () => json({ id: "rs_3", component: "mappings", status: "approved" }),
+    "POST /v1/projects/p/recovery-plans/plan_1/cancel": (c) => json({ id: "plan_1", state: "CANCELLED", cancel_reason: JSON.parse(String(c.init.body)).reason ?? "" }),
+  });
+  const c = new Client("http://sf", "t", { fetch: f });
+  const p1 = await c.ruleComponentsPage("p", "mappings", { ruleset: "erp rules", limit: 1 });
+  assert.deepEqual(p1.items.map((x) => x.id), ["rs_1"]);
+  const p2 = await c.ruleComponentsPage("p", "mappings", { ruleset: "erp rules", limit: 1, cursor: p1.next });
+  assert.deepEqual(p2.items.map((x) => x.id), ["rs_2"]);
+  assert.equal(p2.next, undefined);
+  const inv: string[] = [];
+  for await (const x of c.invariants("p")) inv.push(x.id);
+  assert.deepEqual(inv, ["rs_1", "rs_2"]);
+  assert.equal((await c.ruleComponent("p", "authorities", "rs_1")).component, "authorities");
+  const draft = await c.proposeRuleComponent("p", "invariants", { ruleset: "erp", spec: [{ id: "qty" }], base_version: 2 });
+  assert.equal(draft.status, "draft");
+  assert.deepEqual(JSON.parse(String(calls.at(-1)!.init.body)), { ruleset: "erp", spec: [{ id: "qty" }], base_version: 2 });
+  await assert.rejects(c.proposeRuleComponent("p", "mappings", { ruleset: "nope", spec: {} }), (e: unknown) => e instanceof APIError && e.code === "NOT_FOUND");
+  assert.equal((await c.approveRuleComponent("p", "mappings", "rs_3")).status, "approved");
+  assert.throws(() => c.ruleComponentsPage("p", "rulesets" as "mappings"));
+  const plan = await c.cancelPlan("p", "plan_1", "superseded");
+  assert.equal(plan.state, "CANCELLED");
+  assert.equal(plan.cancel_reason, "superseded");
+  await assert.rejects(c.cancelPlan("p", "plan_missing"), (e: unknown) => e instanceof APIError && e.code === "NOT_FOUND");
+});
