@@ -9,5 +9,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] Page-level PostgreSQL ledger append
 - [x] Optional ClickHouse index with rebuild and tenant scoping
 - [x] Compose team overlay, Helm lab worker / quotas / ClickHouse values, deploy-check
+- [x] Helm lab worker secret scope and NetworkPolicy, placement and topology spread values
+- [x] Multi-node kind check with Calico: spread, isolation probes, secret scope, node loss
 - [x] SF-NFR-03 measurement harness and a measured single-host artifact
 - [ ] SF-NFR-03 on a real 3-node reference cluster
