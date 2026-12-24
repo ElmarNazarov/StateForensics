@@ -196,3 +196,51 @@ func TestAPIAdminTokenForMemberNeedsReason(t *testing.T) {
 		t.Fatalf("whoami: %d %v", code, who)
 	}
 }
+
+// SF-FR-39 / §17.2: the console setup an operator follows (and the keyboard review runs):
+// an administrator provisions personal tokens before the subjects become project members;
+// the members then open console sessions and read the evidence their role allows. Once a
+// subject is a member, an administrator-issued token is break-glass impersonation instead:
+// it needs a reason and never opens a console session.
+func TestProvisionedPersonalTokensOpenConsoleSessionsAfterMembership(t *testing.T) {
+	_, base, mint := setup(t)
+	admin := client{t: t, base: base, token: mint("root", true)}
+	personal := []string{"read", "write", "ingest", "reconcile", "lab", "export"}
+	code, ownerTok, _ := admin.do("POST", "/v1/tokens", map[string]any{"subject": "owner", "scopes": personal, "ttl_hours": 1}, nil)
+	if code != 201 {
+		t.Fatalf("owner token: %d %v", code, ownerTok)
+	}
+	owner := client{t: t, base: base, token: ownerTok["token"].(string)}
+	_, prj, _ := owner.do("POST", "/v1/projects", map[string]any{"name": "console"}, nil)
+	pid := prj["id"].(string)
+	code, revTok, _ := admin.do("POST", "/v1/tokens", map[string]any{"subject": "reviewer", "scopes": personal, "projects": []string{pid}, "ttl_hours": 1}, nil)
+	if code != 201 {
+		t.Fatalf("provisioning a non-member: %d %v", code, revTok)
+	}
+	if code, body, _ := owner.do("POST", "/v1/projects/"+pid+"/members", map[string]any{"subject": "reviewer", "role": "reviewer"}, nil); code != 201 && code != 200 {
+		t.Fatalf("add member: %d %v", code, body)
+	}
+	reviewer := client{t: t, base: base, token: revTok["token"].(string)}
+	if code, body, _ := reviewer.do("GET", "/v1/projects/"+pid+"/sources", nil, nil); code != 200 {
+		t.Fatalf("member read: %d %v", code, body)
+	}
+	if r, body := raw(t, "POST", base+"/v1/sessions", reviewer.token, nil, map[string]any{}, nil); r.StatusCode != 201 {
+		t.Fatalf("member session: %d %v", r.StatusCode, body)
+	}
+	if code, body, _ := admin.do("POST", "/v1/tokens", map[string]any{"subject": "reviewer", "scopes": personal, "projects": []string{pid}, "ttl_hours": 1}, nil); code != 400 || body["code"] != "INVALID_INPUT" {
+		t.Fatalf("admin token for a member without a reason: %d %v", code, body)
+	}
+	code, imp, _ := admin.do("POST", "/v1/tokens", map[string]any{"subject": "reviewer", "projects": []string{pid}, "ttl_hours": 1, "reason": "support case: console access check"}, nil)
+	if code != 201 || fmt.Sprint(imp["scopes"]) != "[read]" {
+		t.Fatalf("impersonation token: %d %v", code, imp)
+	}
+	if _, who, _ := (client{t: t, base: base, token: imp["token"].(string)}).do("GET", "/v1/whoami", nil, nil); who["impersonated"] != true {
+		t.Fatalf("impersonation whoami: %v", who)
+	}
+	if _, who, _ := reviewer.do("GET", "/v1/whoami", nil, nil); who["impersonated"] == true {
+		t.Fatalf("provisioned token reads as impersonation: %v", who)
+	}
+	if r, _ := raw(t, "POST", base+"/v1/sessions", imp["token"].(string), nil, map[string]any{}, nil); r.StatusCode != 403 {
+		t.Fatalf("impersonation session: %d", r.StatusCode)
+	}
+}
