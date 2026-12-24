@@ -4,6 +4,8 @@
 
 - `apps/web/lib/web.test.ts`
 - `apps/web-e2e/tests/keyboard-review.spec.ts` (Playwright, keyboard only, axe-core)
+- `apps/web-e2e/tests/keyboard-approvals.spec.ts` (review and approval flows, keyboard only, axe-core)
+- `internal/api/webcsp_test.go` (Content-Security-Policy of the web UI and the API)
 - `internal/api/routes_test.go`
 - `internal/api/pagination_test.go`
 - `internal/mcpserver/mcpserver_test.go`
@@ -37,9 +39,29 @@
   (plain HTTP by host name has no `crypto.randomUUID`).
 - End-to-end: `just web-e2e` (`scripts/dev/web-e2e.sh`) builds the release image, starts the
   API (file store, bootstrap admin) and the lab fixture on an `--internal` Docker network
-  with the synthetic `examples/erp-demo` files mounted read-only, and runs Playwright in
+  with the synthetic `examples/` files (erp-demo, ambiguous) mounted read-only as the import
+  root, and runs Playwright in
   `mcr.microsoft.com/playwright:v1.66.1-noble` on the same network. CI job `web-e2e` runs
-  the same script.
+  the same script. Both specs fail on any Content-Security-Policy violation in the page.
+- Review and approval parity (§9, §17.1 "all user surfaces consistent"): every review or
+  approval flow of the REST API and CLI has a keyboard-operable control in the console, built
+  on the same API endpoints: match-candidate accept/reject (Rules), gap accepted-loss
+  attestation request and approval and gap close (Sources), source spec revision approval
+  (Sources), schedule create/approve/revoke (Reconciliations), finding disposition review and
+  cause-injection experiment approve/reject/run (case). Which controls are offered and how a
+  refusal is explained is framework-free logic in `apps/web/lib/review.ts`; the server decides
+  every approval. A four-eyes refusal is shown in the dialog with its own explanation; an
+  accepted loss is shown as still incomplete and a lab reproduction as not proof of the
+  production cause (no false green). `DecisionAction` (`apps/web/components/ui.tsx`) is the
+  pattern for further recorded decisions with a comment or reason (e.g. a run review or a
+  plan cancellation).
+- Content-Security-Policy (`internal/api/webcsp.go`): API and non-HTML responses get
+  `default-src 'none'`; each exported HTML page gets `script-src 'self'` plus the SHA-256
+  hashes of exactly its own inline scripts (computed once per file version, cached by size and
+  modification time), with `object-src 'none'`, `base-uri 'none'` and `frame-ancestors 'none'`.
+  `style-src 'self'` without `'unsafe-inline'`: the exported screens have no style attribute or
+  `<style>` element and React applies style props through the CSSOM; only the framework's
+  built-in error and not-found fallbacks lose their inline styling (decision note in webcsp.go).
 
 ## List pagination (SF-FR-34/35, SF-NFR-16)
 
@@ -80,6 +102,18 @@
   client/transport pairs see the same server name, the exact tool list and resource templates.
 - CLI additions used by the scenario: `finding FINDING_ID`, `cancel JOB_ID`,
   `reconcile run --no-wait`.
+
+## Section 9 resources (entity views, resume/review, rule components, plan cancel)
+
+- Service: `internal/service/surface.go`; REST: `internal/api/surface.go`; Go client:
+  `internal/client/surface.go`; CLI: `cmd/cli/surface.go`; OpenAPI route table:
+  `scripts/spec/gen_openapi.py`.
+- Entity views reuse the case rebuild of investigations (`caseInputs` plus a focused engine
+  `pipeline` call with `include_views`), so they show exactly what the run saw.
+- Rule components are projections of rule-set versions, not a second store: one review and
+  approval path, one hash chain of versions, no migration.
+- Tests: `internal/service/surface_test.go`, `internal/api/surface_test.go`,
+  `cmd/cli/surface_test.go`; cross-surface parity cases in `tests/parity/scenario.json`.
 
 ## Decisions
 

@@ -12,6 +12,24 @@ A rule set ([schema](../../schemas/rule/rule-spec.v1.schema.json)) has four part
 4. Optional **conversions** (approved unit and currency rates), **matching** policy and the
    recovery action **catalog**.
 
+## Changing one part: mappings, authorities and invariants
+
+Each of the three main parts is also a resource of its own, so a reviewer can see and
+approve exactly one kind of change. They are stored as rule-set versions: proposing new
+invariants creates the next draft version of the named rule set with only its invariants
+replaced (mappings and authorities are copied unchanged), validated like any rule set. The
+draft runs nothing until a reviewer other than its author approves it.
+
+```sh
+stateforensics rules invariants list --ruleset erp-warehouse
+stateforensics rules invariants propose --ruleset erp-warehouse --spec invariants.yaml --base-version 3
+stateforensics rules invariants approve rs_...        # by a different reviewer
+```
+
+The REST routes are `GET|POST /v1/projects/{project}/mappings` (likewise `authorities`
+and `invariants`), `GET .../mappings/{ruleset}` and `POST .../mappings/{ruleset}/approve`.
+`base_version` refuses the proposal (409) when someone else created a newer version first.
+
 ## Validation rules for a rule set
 
 Every object of a rule set is closed: a field the schema does not define (for example a

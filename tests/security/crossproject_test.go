@@ -106,15 +106,6 @@ func bundleTokens(t *testing.T, owner harness.Client, project, bundle string) []
 	return out
 }
 
-// SF-T-33 (cross-project lab attack), SF-T-01, SF-NFR-14: a user of project B walks every
-// route of the API that names a project, a job, a token or a bundle, with project A's real
-// (leaked) ids in every path parameter and every id swapped for every other (guessed ids of
-// the wrong kind), on A's paths and on B's own, with and without a body that carries A's ids.
-// Every request on A's paths is refused as not found (or exactly as for a project that does
-// not exist), no response anywhere carries an A id
-// or A's data, and A's objects, jobs and ledger are byte-for-byte unchanged afterwards. The
-// route list comes from the router itself, so a new route is attacked without editing this
-// test.
 func TestCrossProjectAttackOnEveryRoute(t *testing.T) {
 	w := harness.New(t)
 	alice, bob, carol := w.Client(t, "alice"), w.Client(t, "bob"), w.Client(t, "carol")
@@ -142,7 +133,7 @@ func TestCrossProjectAttackOnEveryRoute(t *testing.T) {
 		"source": a.Sources, "finding": {a.Finding}, "plan": {a.Plan}, "bundle": a.Bundles, "rec": {a.Reconciliation},
 		"ruleset": {a.RuleSet}, "job": a.Jobs, "gap": a.Gaps, "candidate": a.Candidates, "schedule": {a.Schedule},
 		"token": tokenIDs, "subject": {"alice", "bob", "carol"}, "revision": {"1"}, "version": {"0", "1"}, "record": {"1"},
-		"action": {"pause", "resume"}, "plugin": {"x"},
+		"action": {"pause", "resume"}, "plugin": {"x"}, "entity": {"order_line:10482|1"},
 	}
 	all := append(a.IDs(), tokenIDs...)
 	// Data only project A holds: its ids, and the clear business keys of the example.
@@ -158,6 +149,9 @@ func TestCrossProjectAttackOnEveryRoute(t *testing.T) {
 		"/members":               map[string]any{"subject": "mallory", "role": "owner"},
 		"/snapshot":              map[string]any{"max_pages": 0},
 		"/break-glass":           map[string]any{"reason": "x"},
+		"/review":                map[string]any{"decision": "accept"},
+		"/cancel":                map[string]any{"reason": "x"},
+		"/mappings":              map[string]any{"ruleset": "erp-warehouse", "spec": map[string]any{}},
 	}
 
 	before := projectState(t, w.Store, a.Project)

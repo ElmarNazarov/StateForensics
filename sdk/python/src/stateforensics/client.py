@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED"}
+RULE_COMPONENTS = ("mappings", "authorities", "invariants")
 
 
 class APIError(Exception):
@@ -233,6 +234,71 @@ class Client:
     def investigate(self, project: str, finding: str, use_ai: bool = False) -> dict[str, Any]:
         return self.request("POST", self._p(project, "findings", finding, "investigate"), {"use_ai": use_ai})
 
+    def resume_reconciliation(self, project: str, rec: str, idempotency_key: str = "") -> Job:
+        """Re-run a FAILED or CANCELLED reconciliation (same rule set, cutoff and knowledge time) as a new job."""
+        h = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
+        return Job.from_json(self.request("POST", self._p(project, "reconciliations", rec, "resume"), None, h))
+
+    def review_reconciliation(self, project: str, rec: str, decision: str, comment: str = "") -> dict[str, Any]:
+        """Reviewer sign-off of a COMPLETED reconciliation: decision "accept" or "reject" (not by whoever ran it)."""
+        if decision not in ("accept", "reject"):
+            raise ValueError("decision must be 'accept' or 'reject'")
+        body: dict[str, Any] = {"decision": decision}
+        if comment:
+            body["comment"] = comment
+        return self.request("POST", self._p(project, "reconciliations", rec, "review"), body)
+
+    # -- entity views ------------------------------------------------------------------
+    def entity_views(self, project: str, logical_id: str, reconciliation: str = "") -> dict[str, Any]:
+        """State of one logical entity ("<entityType>:<key>") in every source of a completed reconciliation
+        (default: the latest completed run declaring the entity type), with evidence references."""
+        q = f"?reconciliation={_q(reconciliation)}" if reconciliation else ""
+        return self.request("GET", self._p(project, "entities", logical_id, "views") + q)
+
+    # -- rule components (mappings, authorities, invariants) ---------------------------
+    @staticmethod
+    def _component(component: str) -> str:
+        if component not in RULE_COMPONENTS:
+            raise ValueError(f"component must be one of {', '.join(RULE_COMPONENTS)}")
+        return component
+
+    def _component_path(self, project: str, component: str, ruleset: str) -> str:
+        q = f"?ruleset={_q(ruleset)}" if ruleset else ""
+        return self._p(project, self._component(component)) + q
+
+    def rule_components(self, project: str, component: str, ruleset: str = "") -> Iterator[dict[str, Any]]:
+        """One component of every rule-set version (optionally of one rule set name), all pages."""
+        return self.paginate(self._component_path(project, component, ruleset))
+
+    def rule_components_page(
+        self, project: str, component: str, ruleset: str = "", limit: int = 0, cursor: str = ""
+    ) -> dict[str, Any]:
+        return self.page(self._component_path(project, component, ruleset), limit=limit, cursor=cursor)
+
+    def rule_component(self, project: str, component: str, ruleset_id: str) -> dict[str, Any]:
+        return self.request("GET", self._p(project, self._component(component), ruleset_id))
+
+    def propose_rule_component(
+        self, project: str, component: str, ruleset: str, spec: Any, base_version: int = 0
+    ) -> dict[str, Any]:
+        """New draft version of the named rule set with only this component replaced (a different reviewer approves)."""
+        body: dict[str, Any] = {"ruleset": ruleset, "spec": spec}
+        if base_version:
+            body["base_version"] = base_version
+        return self.request("POST", self._p(project, self._component(component)), body)
+
+    def approve_rule_component(self, project: str, component: str, ruleset_id: str) -> dict[str, Any]:
+        return self.request("POST", self._p(project, self._component(component), ruleset_id, "approve"))
+
+    def mappings(self, project: str, ruleset: str = "") -> Iterator[dict[str, Any]]:
+        return self.rule_components(project, "mappings", ruleset)
+
+    def authorities(self, project: str, ruleset: str = "") -> Iterator[dict[str, Any]]:
+        return self.rule_components(project, "authorities", ruleset)
+
+    def invariants(self, project: str, ruleset: str = "") -> Iterator[dict[str, Any]]:
+        return self.rule_components(project, "invariants", ruleset)
+
     # -- recovery (lab only) -------------------------------------------------------------
     def propose_plan(self, project: str, finding: str) -> dict[str, Any]:
         return self.request("POST", self._p(project, "findings", finding, "recovery-plans"))
@@ -259,6 +325,12 @@ class Client:
 
     def trials(self, project: str, plan: str) -> list[dict[str, Any]]:
         return list(self.paginate(self._p(project, "recovery-plans", plan, "trials")))
+
+    def cancel_plan(self, project: str, plan: str, reason: str = "") -> dict[str, Any]:
+        """Withdraw a recovery plan (terminal CANCELLED, idempotent); queued rehearsals of it are cancelled."""
+        return self.request(
+            "POST", self._p(project, "recovery-plans", plan, "cancel"), {"reason": reason} if reason else {}
+        )
 
     def verify_current_state(self, project: str, plan: str) -> dict[str, Any]:
         return self.request("POST", self._p(project, "recovery-plans", plan, "verify-current-state"))

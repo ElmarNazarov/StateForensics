@@ -40,6 +40,7 @@ export interface RecoveryPlan {
   id: string; project_id?: string; finding_ids: string[]; case_digest?: string; precondition_hash?: string; evidence_hash?: string; verdict: string; state: string; selected?: string;
   candidates?: unknown[] | null; rejected?: unknown[] | null; model_result?: Record<string, unknown>; approved_by?: string; approval_id?: string;
   expires_at?: string; created_by?: string; created_at?: string; live_state_warning?: string;
+  cancelled_by?: string; cancelled_at?: string; cancel_reason?: string;
 }
 /**
  * VERIFIED_CURRENT_STATE: every target invariant passes and no other invariant of the case
@@ -92,6 +93,32 @@ export interface ReplayResult {
 }
 /** Identifier tokens (idt_...) of the project's bundles reversed with the project key. */
 export interface DetokenizeResult { identifiers: Record<string, string>; unresolved: string[] }
+
+/** A rule component resource: each one is a key of the rule document, stored as rule-set versions. */
+export type RuleComponentKind = "mappings" | "authorities" | "invariants";
+export const RULE_COMPONENTS: readonly RuleComponentKind[] = ["mappings", "authorities", "invariants"];
+/** One component of one rule-set version (mappings = entityTypes, authorities, invariants of the rule document). */
+export interface RuleComponent {
+  id: string; component: RuleComponentKind; ruleset: string; version: number; status: string; spec: unknown; hash: string; ruleset_hash: string;
+  created_by: string; created_at: string; approved_by?: string; approved_at?: string; errors?: string[] | null; warnings?: string[] | null;
+}
+export interface RuleComponentRequest { ruleset: string; spec: unknown; base_version?: number }
+/** Evidence reference of a source view: a ledger event the state was projected from. */
+export interface ViewEvidence { source: string; event_id: string; partition: string; offset?: number; digest: string }
+/** What one source says about an entity at the reconciliation's cutoff. */
+export interface EntitySourceView {
+  source: string; present: boolean; fields: Record<string, unknown>; last_change?: string; order_basis?: string; completeness?: unknown; evidence: ViewEvidence[];
+}
+/** The state of one logical entity in every source of a completed reconciliation, with the provenance to reproduce it. */
+export interface EntityViews {
+  logical_id: string; entity_type: string; identity: "resolved" | "ambiguous" | "unmatched" | string; parent?: string; reconciliation_id: string; cutoff: string;
+  known_at?: string; ruleset_id: string; rule_hash: string; crosswalk_revision: number; events_digest?: string; views: EntitySourceView[];
+}
+/** A reconciliation run; review fields are set once a reviewer accepted or rejected a completed run. */
+export interface Reconciliation {
+  id: string; project_id?: string; state: string; ruleset_id?: string; cutoff?: string; known_at?: string; resumed_from?: string;
+  review?: "accepted" | "rejected" | ""; reviewed_by?: string; reviewed_at?: string; review_comment?: string; [k: string]: unknown;
+}
 
 export class APIError extends Error {
   constructor(public status: number, public code: ErrorCode, public detail: string, public requestId = "", public fields: Record<string, string> = {}) {
@@ -206,6 +233,45 @@ export class Client {
     return this.request<Job>("POST", this.p(project, "reconciliations"), { ruleset_id: rulesetId, cutoff }, this.idem(idempotencyKey));
   }
   reconciliation(project: string, id: string) { return this.request<Record<string, unknown>>("GET", this.p(project, "reconciliations", id)); }
+  /** Re-run a FAILED or CANCELLED reconciliation (same rule set, cutoff and knowledge time) as a new job. */
+  resumeReconciliation(project: string, id: string, idempotencyKey?: string) {
+    return this.request<Job>("POST", this.p(project, "reconciliations", id, "resume"), undefined, this.idem(idempotencyKey));
+  }
+  /** Reviewer sign-off of a COMPLETED reconciliation (four-eyes: not by whoever ran it). */
+  reviewReconciliation(project: string, id: string, decision: "accept" | "reject", comment?: string) {
+    if (decision !== "accept" && decision !== "reject") throw new Error("decision must be accept or reject");
+    return this.request<Reconciliation>("POST", this.p(project, "reconciliations", id, "review"), comment ? { decision, comment } : { decision });
+  }
+  /** State of one logical entity (`<entityType>:<key>`) in every source of a completed reconciliation (default: the latest one declaring the type). */
+  entityViews(project: string, logicalId: string, reconciliation?: string) {
+    return this.request<EntityViews>("GET", this.p(project, "entities", logicalId, "views") + (reconciliation ? `?reconciliation=${enc(reconciliation)}` : ""));
+  }
+  private componentPath(project: string, component: RuleComponentKind, ruleset?: string): string {
+    if (!RULE_COMPONENTS.includes(component)) throw new Error(`component must be one of ${RULE_COMPONENTS.join(", ")}`);
+    return this.p(project, component) + (ruleset ? `?ruleset=${enc(ruleset)}` : "");
+  }
+  /** One component of every rule-set version (optionally of one rule set name), following every page. */
+  ruleComponents(project: string, component: RuleComponentKind, ruleset?: string) {
+    return this.paginate<RuleComponent>(this.componentPath(project, component, ruleset));
+  }
+  ruleComponentsPage(project: string, component: RuleComponentKind, opts: PageOptions & { ruleset?: string } = {}) {
+    return this.page<RuleComponent>(this.componentPath(project, component, opts.ruleset), opts);
+  }
+  ruleComponent(project: string, component: RuleComponentKind, rulesetId: string) {
+    return this.request<RuleComponent>("GET", this.componentPath(project, component) + "/" + enc(rulesetId));
+  }
+  /** New draft version of the named rule set with only this component replaced; a different reviewer approves it. */
+  proposeRuleComponent(project: string, component: RuleComponentKind, req: RuleComponentRequest) {
+    const body: RuleComponentRequest = { ruleset: req.ruleset, spec: req.spec };
+    if (req.base_version) body.base_version = req.base_version;
+    return this.request<RuleComponent>("POST", this.componentPath(project, component), body);
+  }
+  approveRuleComponent(project: string, component: RuleComponentKind, rulesetId: string) {
+    return this.request<RuleComponent>("POST", this.componentPath(project, component) + "/" + enc(rulesetId) + "/approve");
+  }
+  mappings(project: string, ruleset?: string) { return this.ruleComponents(project, "mappings", ruleset); }
+  authorities(project: string, ruleset?: string) { return this.ruleComponents(project, "authorities", ruleset); }
+  invariants(project: string, ruleset?: string) { return this.ruleComponents(project, "invariants", ruleset); }
   findings(project: string, category?: Category) {
     return this.paginate<Finding>(this.p(project, "findings") + (category ? `?category=${enc(category)}` : ""));
   }
@@ -222,6 +288,10 @@ export class Client {
     return this.request<Job>("POST", this.p(project, "recovery-plans", plan, "lab-rehearse"), profile ? { profile } : {}, this.idem(idempotencyKey));
   }
   trials(project: string, plan: string) { return this.all<Record<string, unknown>>(this.p(project, "recovery-plans", plan, "trials")); }
+  /** Withdraw a recovery plan (terminal CANCELLED, idempotent); queued rehearsals of it are cancelled. */
+  cancelPlan(project: string, plan: string, reason?: string) {
+    return this.request<RecoveryPlan>("POST", this.p(project, "recovery-plans", plan, "cancel"), reason ? { reason } : {});
+  }
   verifyCurrentState(project: string, plan: string) {
     return this.request<VerificationResult>("POST", this.p(project, "recovery-plans", plan, "verify-current-state"));
   }

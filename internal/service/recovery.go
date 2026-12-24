@@ -464,6 +464,9 @@ func (s *Service) ApprovePlan(ctx context.Context, project, planID string, req A
 	if err := s.Store.Get(ctx, storage.KPlan, project, planID, &plan); err != nil {
 		return domain.Approval{}, err
 	}
+	if plan.State == PlanCancelled {
+		return domain.Approval{}, Conflict("the plan was cancelled; create a new plan")
+	}
 	self := plan.CreatedBy == p.Subject
 	selfOK, pol, err := s.selfApproval(ctx, project)
 	if err != nil {
@@ -568,6 +571,8 @@ func (s *Service) rehearsable(ctx context.Context, project string, plan domain.R
 		return &Error{Code: CodeApprovalRequired, Status: 403, Message: "the plan was rejected by a reviewer"}
 	case "STALE":
 		return Conflict("precondition changed since the plan was created; re-plan")
+	case PlanCancelled:
+		return Conflict("the plan was cancelled; create a new plan")
 	}
 	if !s.validApproval(ctx, project, plan, "lab_rehearsal") {
 		return &Error{Code: CodeApprovalRequired, Status: 403, Message: "lab rehearsal requires a valid reviewer approval of this plan"}
@@ -715,6 +720,9 @@ func (s *Service) runRehearsal(ctx context.Context, job *domain.Job, req Rehears
 	err = s.Store.Update(ctx, storage.KPlan, project, plan.ID, &plan, func() error {
 		if plan.State == "REJECTED" || plan.State == "STALE" {
 			return &Error{Code: CodeApprovalRequired, Status: 403, Message: "the plan was rejected or became stale during the rehearsal"}
+		}
+		if plan.State == PlanCancelled {
+			return Conflict("the plan was cancelled during the rehearsal")
 		}
 		plan.Verdict = v.Verdict
 		plan.State = "REHEARSED"

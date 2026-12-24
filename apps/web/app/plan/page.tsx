@@ -5,7 +5,8 @@ import { Suspense, useState } from "react";
 import { ApiError, call, download, proj, useGet, useInvalidate } from "@/lib/api";
 import { fmtTime, useI18n } from "@/lib/i18n";
 import { ProjectPage, qs } from "@/components/ProjectPage";
-import { ConfirmAction, Empty, ErrorNote, Id, JobButton, KV, Load, Section, Status } from "@/components/ui";
+import { ConfirmAction, DecisionAction, Empty, ErrorNote, Id, JobButton, KV, Load, Section, Status } from "@/components/ui";
+import { planActions } from "@/lib/review";
 
 interface Action {
   kind: string;
@@ -37,6 +38,9 @@ interface Plan {
   created_at: string;
   expires_at: string;
   live_state_warning: string;
+  cancelled_by?: string;
+  cancelled_at?: string;
+  cancel_reason?: string;
 }
 interface Check {
   name: string;
@@ -186,6 +190,7 @@ function PlanView({ p, id }: { p: string; id: string }) {
     <Load q={q}>
       {(pl) => {
         const sel = pl.candidates.find((c) => c.id === pl.selected);
+        const can = planActions(pl);
         return (
           <>
             <p>
@@ -199,6 +204,15 @@ function PlanView({ p, id }: { p: string; id: string }) {
               <h1 style={{ fontSize: "var(--t-xl)", marginTop: 10 }}>{t("plan")}</h1>
             </div>
             <p className="note note-lab">{t("labOnly")}</p>
+            {!can.cancel ? (
+              <p className="note note-warn" role="status">
+                <strong>{t("planCancelled")}</strong>{" "}
+                <span className="dim">
+                  {t("cancelledBy")} <code className="mono">{pl.cancelled_by}</code> · {fmtTime(pl.cancelled_at, lang)}
+                  {pl.cancel_reason ? ` · ${pl.cancel_reason}` : ""}
+                </span>
+              </p>
+            ) : null}
             {pl.live_state_warning ? (
               <p className="note note-warn">
                 <strong>{t("liveWarning")}:</strong> {pl.live_state_warning}
@@ -238,7 +252,7 @@ function PlanView({ p, id }: { p: string; id: string }) {
             ) : null}
             <Section title={t("actions")} id="act">
               <div className="row">
-                {!pl.approved_by ? (
+                {can.approve ? (
                   <>
                     <ConfirmAction
                       label={t("approveForLab")}
@@ -263,9 +277,20 @@ function PlanView({ p, id }: { p: string; id: string }) {
                       }}
                     />
                   </>
-                ) : (
-                  <JobButton label={t("rehearse")} path={proj(p, "recovery-plans", id, "lab-rehearse")} onDone={refresh} />
-                )}
+                ) : null}
+                {can.rehearse ? <JobButton label={t("rehearse")} path={proj(p, "recovery-plans", id, "lab-rehearse")} onDone={refresh} /> : null}
+                {can.cancel ? (
+                  <DecisionAction
+                    danger
+                    label={t("cancelPlan")}
+                    commentLabel={t("reason")}
+                    explain={<p>{t("cancelPlanHelp")}</p>}
+                    run={async (reason) => {
+                      await call("POST", proj(p, "recovery-plans", id, "cancel"), { reason: reason.trim() || undefined });
+                      refresh();
+                    }}
+                  />
+                ) : null}
                 <button
                   type="button"
                   className="btn btn-quiet"
