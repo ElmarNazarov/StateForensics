@@ -39,13 +39,13 @@ func TestCLIExitCodesFromServerOutcomes(t *testing.T) {
 			"GET /v1/jobs/job_r":             cliJob("job_r", "BLOCKED", "POLICY_DENIED", nil),
 		}, []string{"reconcile", "run", "--ruleset", "rs_1"}, 2, "POLICY_DENIED", nil},
 		{"reconcile possible mismatch gate", map[string]any{
-			"POST " + P + "/reconciliations":   map[string]any{"id": "job_r"},
-			"GET /v1/jobs/job_r":               cliJob("job_r", "SUCCEEDED", "", map[string]any{"reconciliation_id": "rec_1"}),
+			"POST " + P + "/reconciliations":      map[string]any{"id": "job_r"},
+			"GET /v1/jobs/job_r":                  cliJob("job_r", "SUCCEEDED", "", map[string]any{"reconciliation_id": "rec_1"}),
 			"GET " + P + "/reconciliations/rec_1": map[string]any{"id": "rec_1", "state": "COMPLETED", "summary": map[string]any{"by_category": map[string]any{"POSSIBLE_MISMATCH": 2, "MATCHED": 5}}},
 		}, []string{"reconcile", "run", "--ruleset", "rs_1", "--fail-on", "possible"}, 3, "", []string{"POSSIBLE_MISMATCH", "MATCHED"}},
 		{"reconcile consistent", map[string]any{
-			"POST " + P + "/reconciliations":   map[string]any{"id": "job_r"},
-			"GET /v1/jobs/job_r":               cliJob("job_r", "SUCCEEDED", "", map[string]any{"reconciliation_id": "rec_1"}),
+			"POST " + P + "/reconciliations":      map[string]any{"id": "job_r"},
+			"GET /v1/jobs/job_r":                  cliJob("job_r", "SUCCEEDED", "", map[string]any{"reconciliation_id": "rec_1"}),
 			"GET " + P + "/reconciliations/rec_1": map[string]any{"id": "rec_1", "state": "COMPLETED", "summary": map[string]any{"by_category": map[string]any{"MATCHED": 5}}},
 		}, []string{"reconcile", "run", "--ruleset", "rs_1"}, 0, "", []string{"rec_1", "MATCHED"}},
 		{"reconcile reads its result", map[string]any{
@@ -63,16 +63,16 @@ func TestCLIExitCodesFromServerOutcomes(t *testing.T) {
 		}, []string{"plan", "f_1"}, 4, "", nil},
 		{"rehearse FAILED", map[string]any{
 			"POST " + P + "/recovery-plans/plan_1/lab-rehearse": map[string]any{"id": "job_l"},
-			"GET /v1/jobs/job_l":                                cliJob("job_l", "SUCCEEDED", "", map[string]any{"trial_id": "trl_1", "verdict": "FAILED"}),
-			"GET " + P + "/recovery-plans/plan_1/trials":        map[string]any{"items": []any{map[string]any{"id": "trl_1", "profile": "compose-demo@1", "checks": []any{map[string]any{"name": "target_invariants_pass", "passed": false, "detail": "still 8"}}}}},
+			"GET /v1/jobs/job_l":                         cliJob("job_l", "SUCCEEDED", "", map[string]any{"trial_id": "trl_1", "verdict": "FAILED"}),
+			"GET " + P + "/recovery-plans/plan_1/trials": map[string]any{"items": []any{map[string]any{"id": "trl_1", "profile": "compose-demo@1", "checks": []any{map[string]any{"name": "target_invariants_pass", "passed": false, "detail": "still 8"}}}}},
 		}, []string{"rehearse", "plan_1"}, 3, "", []string{"FAIL", "target_invariants_pass", "still 8"}},
 		{"rehearse job cancelled", map[string]any{
 			"POST " + P + "/recovery-plans/plan_1/lab-rehearse": map[string]any{"id": "job_l"},
-			"GET /v1/jobs/job_l":                                cliJob("job_l", "CANCELLED", "", nil),
+			"GET /v1/jobs/job_l": cliJob("job_l", "CANCELLED", "", nil),
 		}, []string{"rehearse", "plan_1"}, 5, "INTERNAL_ERROR", nil},
 		{"rehearse trials unavailable", map[string]any{
 			"POST " + P + "/recovery-plans/plan_1/lab-rehearse": map[string]any{"id": "job_l"},
-			"GET /v1/jobs/job_l":                                cliJob("job_l", "SUCCEEDED", "", map[string]any{"trial_id": "trl_1", "verdict": "LAB_VERIFIED"}),
+			"GET /v1/jobs/job_l": cliJob("job_l", "SUCCEEDED", "", map[string]any{"trial_id": "trl_1", "verdict": "LAB_VERIFIED"}),
 		}, []string{"rehearse", "plan_1"}, 2, "CONFLICT", nil},
 		{"verify verified", map[string]any{
 			"POST " + P + "/recovery-plans/plan_1/verify-current-state": map[string]any{"status": "VERIFIED_CURRENT_STATE", "snapshot_digest": "sha256:x", "note": "n"},
