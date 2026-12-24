@@ -104,6 +104,32 @@ groups:
         annotations:
           summary: "Project {{ $labels.project }} uses {{ $value | humanizePercentage }} of its {{ $labels.quota }} quota"
           description: "At the queued quota new submissions are refused with HTTP 429; at the running quota jobs wait in the queue."
+      - alert: StateForensicsIngestQuotaNearLimit
+        expr: max by (project, quota) (sf_project_ingest_quota_usage_ratio) >= 0.9
+        for: 15m
+        labels: { severity: info, topic: resource-limits }
+        annotations:
+          summary: "Project {{ $labels.project }} uses {{ $value | humanizePercentage }} of its {{ $labels.quota }} ingest quota"
+          description: "At the quota new reads are refused (HTTP 429) and running reads stop at the next page with a quota gap. Reprocess or let quarantined records expire, shorten retention, or raise the limit (PUT /v1/projects/{project}/limits, SF_QUOTA_*)."
+      - alert: StateForensicsIngestQuotaReached
+        expr: max by (project, quota) (sf_project_ingest_quota_usage_ratio) >= 1
+        for: 5m
+        labels: { severity: warning, topic: resource-limits }
+        annotations:
+          summary: "Project {{ $labels.project }} has reached its {{ $labels.quota }} ingest quota"
+          description: "Reads of its sources are refused and leave quota gaps, so its sources are not complete and findings that need absence stay unconfirmed until there is room and a full read closes the gaps."
+      - alert: StateForensicsIngestQuotaRefusals
+        expr: sum by (project, quota) (increase(sf_ingest_quota_refused_total[15m])) > 0
+        labels: { severity: warning, topic: resource-limits }
+        annotations:
+          summary: "Ingest refused by the {{ $labels.quota }} quota of project {{ $labels.project }}"
+          description: "Ingest operations (reads, webhook pushes, reprocess runs) got HTTP 429 RESOURCE_LIMIT {{ $value }} time(s) in 15 minutes. Refused pulls record a quota gap; refused pushes are not acknowledged and are retried by the sender."
+      - alert: StateForensicsIngestBackpressure
+        expr: sum by (project, quota) (increase(sf_ingest_backpressure_total[15m])) > 0
+        labels: { severity: warning, topic: resource-limits }
+        annotations:
+          summary: "Reads of project {{ $labels.project }} stopped early at the {{ $labels.quota }} quota"
+          description: "Reads stopped at a page boundary {{ $value }} time(s) in 15 minutes; the unread remainder stays at the source behind the checkpoint and the read is partial with a quota gap."
 
   - name: stateforensics.sources
     rules:
@@ -141,6 +167,16 @@ groups:
         annotations:
           summary: "{{ $value }} match candidates await identity review in {{ $labels.project }}"
           description: "Ambiguous identities keep findings AMBIGUOUS_IDENTITY until reviewed."
+
+  - name: stateforensics.reconciliation
+    rules:
+      - alert: StateForensicsInvariantDrift
+        expr: max by (project) (delta(sf_open_confirmed_mismatches[1h])) > 0
+        for: 30m
+        labels: { severity: warning, topic: invariant-drift }
+        annotations:
+          summary: "Open confirmed mismatches keep rising in project {{ $labels.project }}"
+          description: "More open CONFIRMED_MISMATCH findings than an hour ago, sustained for 30 minutes: the systems drift apart. Review the newest findings and their evidence."
 
   - name: stateforensics.lab-and-ai
     rules:
