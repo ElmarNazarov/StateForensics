@@ -60,7 +60,7 @@ func TestSrcStreamFixtureFormsAndDiscover(t *testing.T) {
 		t.Fatalf("pii preview / scopes: %v %v", d.PIIPreview, d.ReadScopes)
 	}
 	recs, rejects, _, last := readAll(t, mustOpenSrc(t, spec, dir), 10)
-	if len(recs) != 4 || len(rejects) != 1 || rejects[0].Reason != "malformed JSON message" {
+	if len(recs) != 4 || len(rejects) != 1 || !strings.HasPrefix(rejects[0].Reason, "malformed JSON message") {
 		t.Fatalf("records %d rejects %+v", len(recs), rejects)
 	}
 	if last.Next["wms:1"] != "2" || last.Next["fixture:0"] != "3" {
@@ -79,7 +79,7 @@ func mustOpenSrc(t *testing.T, spec domain.SourceSpec, dir string) Connector {
 }
 
 // Debezium decoding: TRUNCATE without state is kept, events without state are rejected,
-// MySQL binlog positions and GTIDs become event ids and transaction refs, and an event with
+// MySQL binlog positions and GTIDs become (digest) event ids and transaction refs, and an event with
 // no source block falls back to the partition offset.
 func TestSrcDebeziumDecodeVariants(t *testing.T) {
 	dir := t.TempDir()
@@ -95,11 +95,11 @@ func TestSrcDebeziumDecodeVariants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pg.Records) != 3 || len(pg.Rejects) != 2 || pg.Rejects[0].Reason != "debezium event without before/after state" || pg.Rejects[1].Reason != "malformed JSON message" {
+	if len(pg.Records) != 3 || len(pg.Rejects) != 2 || pg.Rejects[0].Reason != "debezium event without before/after state" || !strings.HasPrefix(pg.Rejects[1].Reason, "malformed JSON message") {
 		t.Fatalf("records %d rejects %+v", len(pg.Records), pg.Rejects)
 	}
 	r0, r1, r2 := pg.Records[0], pg.Records[1], pg.Records[2]
-	if *r0.TransactionRef != "uuid:7" || !strings.HasPrefix(*r0.EventID, "dbz:pos=154;file=binlog.000003;") || *r0.Op != "CREATE" {
+	if *r0.TransactionRef != "uuid:7" || !strings.HasPrefix(*r0.EventID, "dbz:") || len(*r0.EventID) != 36 || *r0.Op != "CREATE" {
 		t.Fatalf("binlog record: %v %v %v", *r0.TransactionRef, *r0.EventID, *r0.Op)
 	}
 	if pg.Boundary["erp.orders:0"] != "" && !strings.HasPrefix(pg.Boundary["erp.orders:0"], "snapshot-") {
@@ -412,7 +412,7 @@ func TestSrcWebhookEdgeCases(t *testing.T) {
 		t.Fatalf("no replay store: %v", err)
 	}
 	bad := []byte("{not json")
-	if _, err := VerifyWebhook(ctx, spec, secret, SignWebhook(secret, now, bad), "", bad, now, &MemNonces{}); err == nil || err.Error() != "malformed JSON body" {
+	if _, err := VerifyWebhook(ctx, spec, secret, SignWebhook(secret, now, bad), "", bad, now, &MemNonces{}); err == nil || !strings.HasPrefix(err.Error(), "malformed webhook body") {
 		t.Fatalf("malformed body: %v", err)
 	}
 	fn := &srcFailNonces{}
