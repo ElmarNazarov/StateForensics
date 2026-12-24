@@ -124,3 +124,40 @@ fn effect_diff_and_state_digests_recorded() {
         assert!(o.state_digests.get(k).is_some_and(|d| d.starts_with("sha256:")), "digest {k}: {:?}", o.state_digests.get(k));
     }
 }
+
+/// SF-FR-29 / SF-FR-30 / SF-T-28: LAB_VERIFIED needs every planned action acknowledged by the
+/// lab in the main run. A refused action (409 "nothing to compensate", a stale pin) or an
+/// action the lab never acknowledged makes the verdict UNKNOWN even when the target matches,
+/// and a missing acknowledgement ledger never counts as passed.
+#[test]
+fn refused_or_unacknowledged_actions_block_lab_verified() {
+    let base = VerifyInput { actions_planned: Some(2), actions_acknowledged: Some(2), ..lab_input() };
+    assert_eq!(verify(&base).verdict, Verdict::LabVerified, "{:#?}", verify(&base).checks);
+    assert!(check(&verify(&base), "all_actions_acknowledged").passed);
+
+    let refused = VerifyInput { actions_acknowledged: Some(1), main_rejections: vec!["action 1: warehouse.compensate-overallocation@1 refused: nothing to compensate".into()], ..base.clone() };
+    let o = verify(&refused);
+    assert_eq!(o.verdict, Verdict::Unknown, "{:#?}", o.checks);
+    assert!(check(&o, "target_invariants_pass").passed, "the target matched; only the refusal blocks the verdict");
+    let c = check(&o, "all_actions_acknowledged");
+    assert!(c.executed && !c.passed && c.detail.contains("nothing to compensate"), "{c:#?}");
+
+    // A refusal recorded even though the count looks complete still blocks.
+    let o = verify(&VerifyInput { main_rejections: vec!["action 0: refused".into()], ..base.clone() });
+    assert_eq!(o.verdict, Verdict::Unknown);
+
+    // Fewer acknowledgements than planned actions, without a recorded refusal.
+    let o = verify(&VerifyInput { actions_acknowledged: Some(1), ..base.clone() });
+    assert_eq!(o.verdict, Verdict::Unknown);
+    assert!(check(&o, "all_actions_acknowledged").detail.contains("1 of 2"));
+
+    // An empty plan or a missing ledger is never verified.
+    assert_eq!(verify(&VerifyInput { actions_planned: Some(0), actions_acknowledged: Some(0), ..base.clone() }).verdict, Verdict::Unknown);
+    let o = verify(&VerifyInput { actions_planned: None, actions_acknowledged: None, ..base.clone() });
+    assert_eq!(o.verdict, Verdict::Unknown);
+    assert!(!check(&o, "all_actions_acknowledged").executed);
+
+    // A model run is unaffected: it is never LAB_VERIFIED anyway.
+    let model = VerifyInput { mode: "model".into(), lab_profile: None, actions_planned: None, actions_acknowledged: None, ..base };
+    assert_eq!(verify(&model).verdict, Verdict::ModelOnly, "{:#?}", verify(&model).checks);
+}

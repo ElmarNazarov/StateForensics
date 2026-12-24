@@ -89,6 +89,16 @@ pub struct VerifyInput {
     pub conflict_after: Option<Vec<EntityView>>,
     #[serde(default)]
     pub conflict_rejections: Vec<String>,
+    /// Refusals (409: stale, out of order or a state conflict) of the plan's own actions in
+    /// the main run. A refused action never ran, so the plan was not verified as written.
+    #[serde(default)]
+    pub main_rejections: Vec<String>,
+    /// Number of plan actions the caller sent in the main run (counted by the caller from
+    /// the plan, never by the lab) and how many of them the lab acknowledged (2xx).
+    #[serde(default)]
+    pub actions_planned: Option<u32>,
+    #[serde(default)]
+    pub actions_acknowledged: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -456,6 +466,28 @@ pub fn verify(input: &VerifyInput) -> VerifyOutput {
             );
         }
         _ => add("newer_version_conflict_safe", false, false, "lab", "not executed".into()),
+    }
+    // Every planned action must have been acknowledged by the lab in the main run, and none
+    // refused: a plan whose action the lab refused ("nothing to compensate", a stale pin) can
+    // reach the target state by accident, but it was not verified as written.
+    match (input.actions_planned, input.actions_acknowledged) {
+        (Some(planned), Some(acked)) => {
+            let ok = planned > 0 && acked == planned && input.main_rejections.is_empty();
+            add(
+                "all_actions_acknowledged",
+                ok,
+                true,
+                "lab",
+                if ok {
+                    format!("all {planned} plan actions were acknowledged by the lab")
+                } else if input.main_rejections.is_empty() {
+                    format!("the lab acknowledged {acked} of {planned} plan actions")
+                } else {
+                    format!("the lab acknowledged {acked} of {planned} plan actions; refused: {}", input.main_rejections.join("; "))
+                },
+            );
+        }
+        _ => add("all_actions_acknowledged", false, false, "lab", "the acknowledgement ledger of the main run was not recorded".into()),
     }
     let lab = lab_mode && input.lab_profile.is_some();
     add("actual_lab_adapter", lab, true, "lab", input.lab_profile.clone().unwrap_or_else(|| "model only".into()));

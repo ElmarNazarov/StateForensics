@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/stateforensics/stateforensics/internal/lab/sdk"
 	"github.com/stateforensics/stateforensics/internal/service"
@@ -21,15 +22,61 @@ import (
 // over HTTP. Each profile is an isolated fixture deployment; the runner refuses hosts that are
 // neither loopback nor on the explicit lab allowlist, never follows redirects, requires the
 // endpoint to declare an isolated network before any action is sent, and signs every call
-// for its project and trial (Secret, SF_LAB_SECRET).
+// for its project and trial (Secret, SF_LAB_SECRET). Lab traffic never goes through an
+// HTTP(S) proxy, and every connection is made to an address that was resolved and checked
+// against the allowlist in the same step (no DNS rebinding).
 type Runner struct {
 	Profiles_ map[string]string // profile → base URL
-	HTTP      *http.Client
-	// AllowHosts lists lab hostnames (exact, case-insensitive; SF_LAB_ALLOW_HOSTS) accepted
-	// besides loopback.
+	// HTTP supplies the client timeout only: the runner always uses its own transport.
+	HTTP *http.Client
+	// AllowHosts lists lab hosts (SF_LAB_ALLOW_HOSTS) accepted besides loopback: hostnames
+	// (exact, case-insensitive), IP addresses or CIDR ranges. An allowlisted hostname must
+	// resolve to loopback or private addresses, or to an address an IP/CIDR entry allows.
 	AllowHosts []string
 	// Secret signs runner → lab calls per trial (HMAC); the lab refuses unsigned calls.
 	Secret []byte
+	// Wrap optionally wraps the guarded transport (tracing); it must not replace it.
+	Wrap func(http.RoundTripper) http.RoundTripper
+	// LookupIP resolves a lab hostname (default: the system resolver).
+	LookupIP func(ctx context.Context, host string) ([]net.IP, error)
+}
+
+// allowEntry reports whether entry (a hostname, IP or CIDR of AllowHosts) names host.
+func allowEntry(entry, host string) bool {
+	entry = strings.ToLower(strings.TrimSpace(entry))
+	if entry == "" {
+		return false
+	}
+	if entry == host {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if e := net.ParseIP(entry); e != nil {
+		return e.Equal(ip)
+	}
+	if _, n, err := net.ParseCIDR(entry); err == nil {
+		return n.Contains(ip)
+	}
+	return false
+}
+
+// allowedName reports whether the hostname (lower case) is loopback or on the allowlist.
+func (r *Runner) allowedName(h string) bool {
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	for _, a := range r.AllowHosts {
+		if allowEntry(a, h) {
+			return true
+		}
+	}
+	return false
 }
 
 // isolatedHost reports whether base targets loopback or an allowlisted lab host. It parses
@@ -39,19 +86,73 @@ func (r *Runner) isolatedHost(base string) bool {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Host == "" {
 		return false
 	}
-	h := strings.ToLower(u.Hostname())
-	if h == "localhost" {
+	return r.allowedName(strings.ToLower(u.Hostname()))
+}
+
+// allowedIP reports whether a connection to ip may be made for the lab host h: loopback
+// names must resolve to loopback; an allowlisted hostname to loopback, private addresses or
+// an address an IP/CIDR entry of the allowlist covers; an IP literal must itself be allowed.
+func (r *Runner) allowedIP(h string, ip net.IP) bool {
+	if !r.allowedName(h) {
+		return false
+	}
+	if ip.IsLoopback() {
 		return true
 	}
-	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
-		return true
+	if h == "localhost" {
+		return false
 	}
 	for _, a := range r.AllowHosts {
-		if a = strings.ToLower(strings.TrimSpace(a)); a != "" && a == h {
+		if allowEntry(a, ip.String()) {
 			return true
 		}
 	}
-	return false
+	return net.ParseIP(h) == nil && (ip.IsPrivate() || ip.IsLinkLocalUnicast())
+}
+
+// dial resolves the lab host once, checks every address and connects to a checked address,
+// so a DNS answer that changes between the check and the connection cannot redirect lab
+// traffic (DNS rebinding).
+func (r *Runner) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	h := strings.ToLower(host)
+	if !r.allowedName(h) {
+		return nil, fmt.Errorf("lab host %s is neither loopback nor allowlisted", host)
+	}
+	var ips []net.IP
+	if ip := net.ParseIP(h); ip != nil {
+		ips = []net.IP{ip}
+	} else {
+		lookup := r.LookupIP
+		if lookup == nil {
+			lookup = func(ctx context.Context, host string) ([]net.IP, error) {
+				return net.DefaultResolver.LookupIP(ctx, "ip", host)
+			}
+		}
+		if ips, err = lookup(ctx, host); err != nil {
+			return nil, err
+		}
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("lab host %s did not resolve", host)
+	}
+	for _, ip := range ips {
+		if !r.allowedIP(h, ip) {
+			return nil, fmt.Errorf("lab host %s resolved to %s, which is neither loopback, private nor allowlisted", host, ip)
+		}
+	}
+	d := net.Dialer{Timeout: 10 * time.Second}
+	return d.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+}
+
+// transport is the runner's own transport: no proxy (HTTP_PROXY / HTTPS_PROXY are ignored,
+// so a proxy never sees trial tokens or answers the handshake) and the checked dialer. Each
+// call gets a fresh connection (no keep-alive), so every connection passes the address check.
+func (r *Runner) transport() *http.Transport {
+	return &http.Transport{Proxy: nil, DialContext: r.dial, TLSHandshakeTimeout: 10 * time.Second, DisableKeepAlives: true}
 }
 
 // client returns the lab HTTP client with redirects disabled, so an allowlisted endpoint
@@ -59,8 +160,13 @@ func (r *Runner) isolatedHost(base string) bool {
 func (r *Runner) client() *http.Client {
 	c := http.Client{}
 	if r.HTTP != nil {
-		c = *r.HTTP
+		c.Timeout = r.HTTP.Timeout
 	}
+	var rt http.RoundTripper = r.transport()
+	if r.Wrap != nil {
+		rt = r.Wrap(rt)
+	}
+	c.Transport = rt
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &c
 }
@@ -173,7 +279,10 @@ func (r *Runner) open(ctx context.Context, profile, project, trial string) (*con
 	}
 	c := &conn{r: r, ctx: ctx, base: base}
 	code, _, err := c.call(http.MethodGet, "/v1/lab/profile", nil, &hs)
-	if err != nil || code != 200 || hs.Network != "isolated" || hs.Profile != profile {
+	if err != nil {
+		return nil, hs, service.Denied("lab endpoint for %q did not confirm an isolated lab profile: %v", profile, err)
+	}
+	if code != 200 || hs.Network != "isolated" || hs.Profile != profile {
 		return nil, hs, service.Denied("lab endpoint for %q did not confirm an isolated lab profile (HTTP %d, profile %q, network %q)", profile, code, hs.Profile, hs.Network)
 	}
 	if len(r.Secret) == 0 {
@@ -268,6 +377,7 @@ func (c *conn) cleanup(run string) {
 type applied struct {
 	denied    []string // 403: lab policy refused
 	conflicts []string // 409: stale, out of order or state conflict (refused, nothing applied)
+	acked     int      // actions the lab acknowledged (2xx)
 }
 
 // apply delivers actions (in the given order) pinned to the authority versions in digests.
@@ -294,6 +404,8 @@ func (c *conn) apply(run string, actions []proposed, order []int, digests map[st
 			out.conflicts = append(out.conflicts, fmt.Sprintf("action %d: %s refused: %s", i, a.Adapter, msg))
 		case code >= 300:
 			return out, fmt.Errorf("lab adapter %s returned %d %s", a.Adapter, code, msg)
+		default:
+			out.acked++
 		}
 	}
 	return out, nil
@@ -394,7 +506,7 @@ func (r *Runner) Rehearse(ctx context.Context, req service.LabRequest) (service.
 	if err != nil {
 		return res, err
 	}
-	res.PolicyRejections, res.Conflicts = ap.denied, ap.conflicts
+	res.PolicyRejections, res.Conflicts, res.Acknowledged = ap.denied, ap.conflicts, ap.acked
 	if st, err = c.get(runs["main"]); err != nil {
 		return res, err
 	}

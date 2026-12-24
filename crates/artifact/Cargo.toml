@@ -16,6 +16,7 @@ ed25519-dalek.workspace = true
 rand_core.workspace = true
 base64.workspace = true
 zip.workspace = true
+flate2.workspace = true
 thiserror.workspace = true
 parquet.workspace = true
 bytes.workspace = true
