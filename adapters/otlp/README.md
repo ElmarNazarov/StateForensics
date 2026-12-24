@@ -10,6 +10,7 @@ An OTLP JSON trace export file below the import root.
 
 - File rules as for CSV and JSON.
 - Trace and parent-span links are kept as explicit evidence edges, never inferred from timestamps.
+- An attribute that would overwrite a span field or another attribute, or whose value has more than one typed member, quarantines the span.
 
 ## Configuration (SourceSpec v1)
 
@@ -26,6 +27,7 @@ Schema: `schemas/source/source-spec.v1.schema.json`. Full reference: [sources gu
 ## Tests
 
 - `internal/sources/file_parsing_test.go::TestOTLPRefusesAmbiguousJSON`
+- `internal/sources/file_parsing_test.go::TestOTLPAttributeConflictIsQuarantined`
 - `internal/sources/sources_test.go::TestOTLPSpansKeepTraceLinks`
 
 ## Scope

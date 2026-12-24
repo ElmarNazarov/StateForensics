@@ -270,3 +270,27 @@ func TestXLSXExpandedSizeRefused(t *testing.T) {
 		t.Fatalf("over-limit expansion must be refused, got %v (file %d bytes)", err, buf.Len())
 	}
 }
+
+// SF-FR-03: an OTLP attribute never overwrites a span field or another attribute, and a value
+// with more than one typed member is ambiguous: the span is quarantined, not read in map order.
+func TestOTLPAttributeConflictIsQuarantined(t *testing.T) {
+	body := `{"resourceSpans":[{"scopeSpans":[{"spans":[
+		{"traceId":"t1","spanId":"s1","name":"ok","attributes":[{"key":"order_no","value":{"stringValue":"SO-1"}}]},
+		{"traceId":"t1","spanId":"s2","name":"forged","attributes":[{"key":"span_id","value":{"stringValue":"s9"}}]},
+		{"traceId":"t1","spanId":"s3","name":"twice","attributes":[{"key":"k","value":{"stringValue":"a"}},{"key":"k","value":{"stringValue":"b"}}]},
+		{"traceId":"t1","spanId":"s4","name":"ambiguous","attributes":[{"key":"k","value":{"stringValue":"a","intValue":"1"}}]}
+	]}]}]}`
+	c, err := openFile(t, "otlp-json-v1", "t.json", []byte(body), domain.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, rejects, _, _ := readAll(t, c, 10)
+	if len(recs) != 1 || *recs[0].SpanRef != "s1" || len(rejects) != 3 {
+		t.Fatalf("records %d rejects %+v", len(recs), rejects)
+	}
+	for _, r := range rejects {
+		if r.Reason != "otlp_attribute_conflict" || len(r.Raw) == 0 {
+			t.Fatalf("reject %+v", r)
+		}
+	}
+}
