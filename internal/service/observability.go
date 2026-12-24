@@ -95,6 +95,24 @@ func (s *Service) observeBatch(project, sourceID string, b domain.IngestBatch, g
 	}
 }
 
+// openConfirmedMismatches counts, per project, the open CONFIRMED_MISMATCH findings: chain
+// heads (not superseded) not dispositioned as false_positive or expected_difference. One
+// filtered listing of finding records across projects per refresh of the state gauges.
+func (s *Service) openConfirmedMismatches(ctx context.Context) (map[string]int, error) {
+	var fs []domain.FindingRecord
+	if err := listAll(ctx, s.Store, storage.KFinding, "*", map[string]any{"category": "CONFIRMED_MISMATCH", "superseded": false}, &fs); err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	for _, f := range fs {
+		if f.Category != "CONFIRMED_MISMATCH" || f.Superseded || f.Review == "false_positive" || f.Review == "expected_difference" {
+			continue
+		}
+		out[f.ProjectID]++
+	}
+	return out, nil
+}
+
 // ---------------------------------------------------------------- lab instrumentation
 
 // LabHealth is the result of contacting one lab profile endpoint.
@@ -334,6 +352,45 @@ func (s *Service) stateMetrics(ctx context.Context) []prometheus.Metric {
 	for p := range budget {
 		g(telemetry.MScheduleRunsUsed, float64(used[p]), p)
 		g(telemetry.MScheduleRunsBudget, float64(budget[p]), p)
+	}
+	// Project ingest quota usage (only quotas with a limit) and open confirmed mismatches per
+	// project (invariant drift: an alert fires when the count keeps rising).
+	var prjs []domain.Project
+	if err := listAll(ctx, s.Store, storage.KProject, "*", nil, &prjs); err != nil {
+		ok = false
+	}
+	confirmed := map[string]int{}
+	for _, pr := range prjs {
+		if pr.ID == "" || pr.ID == storage.GlobalProject {
+			continue
+		}
+		confirmed[pr.ID] = 0
+		lim := s.quotaLimitsOf(pr)
+		if !lim.any() {
+			continue
+		}
+		u, err := s.measureQuotaUsage(ctx, pr.ID)
+		if err != nil {
+			ok = false
+			continue
+		}
+		for _, n := range IngestQuotaNames {
+			if lim[n] > 0 {
+				g(telemetry.MIngestQuotaUsage, float64(u.of(n))/float64(lim[n]), pr.ID, n)
+			}
+		}
+	}
+	if n, err := s.openConfirmedMismatches(ctx); err != nil {
+		ok = false
+	} else {
+		for p, c := range n {
+			if _, known := confirmed[p]; known {
+				confirmed[p] = c
+			}
+		}
+		for p, c := range confirmed {
+			g(telemetry.MOpenConfirmed, float64(c), p)
+		}
 	}
 	if t, found := s.lastBackup(ctx); found {
 		g(telemetry.MBackupLastSuccess, float64(t.Unix()))

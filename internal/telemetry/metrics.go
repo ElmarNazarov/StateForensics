@@ -59,7 +59,11 @@ var (
 	CASClasses    = []string{"sanitized", "restricted", "bundles"}
 	AIProviders   = []string{"off", "local", "openai", "anthropic"}
 	PurgedObjects = []string{"quarantine", "artifacts", "events", "webhook_nonces"}
-	Components    = []string{"api", "worker", "connector", "cli", "mcp", "labsvc"}
+	// IngestQuotas are the per-project ingest quotas (service.IngestQuotaNames).
+	IngestQuotas = []string{"quarantine_records", "storage_bytes", "ingest_bytes"}
+	// IngestKinds are the ways data enters a project's ledger.
+	IngestKinds = []string{"pull", "push", "reprocess"}
+	Components  = []string{"api", "worker", "connector", "cli", "mcp", "labsvc"}
 )
 
 // MetricType is the Prometheus metric type of a catalogue entry.
@@ -106,6 +110,10 @@ const (
 	MQuotaDeferred         = "sf_quota_deferred_total"
 	MQuotaPoolUsage        = "sf_quota_pool_usage_ratio"
 	MQuotaProjectUsage     = "sf_quota_project_usage_ratio"
+	MIngestQuotaRefused    = "sf_ingest_quota_refused_total"
+	MIngestBackpressure    = "sf_ingest_backpressure_total"
+	MIngestQuotaUsage      = "sf_project_ingest_quota_usage_ratio"
+	MOpenConfirmed         = "sf_open_confirmed_mismatches"
 	MQueueDepth            = "sf_job_queue_depth"
 	MQueueOldest           = "sf_job_queue_oldest_age_seconds"
 	MLabRehearsals         = "sf_lab_rehearsals_total"
@@ -169,6 +177,14 @@ var Catalog = []MetricSpec{
 	{Name: MQuotaDeferred, Help: "Times a queued job was left queued because a running quota was full, by quota (counted per worker poll).", Type: Counter, Labels: []LabelRule{enum("quota", "pool_running", "project_running")}},
 	{Name: MQuotaPoolUsage, Help: "Running jobs of a pool divided by its running quota (only for pools with a quota).", Type: Gauge, Labels: []LabelRule{enum("pool", Pools...)}, State: true},
 	{Name: MQuotaProjectUsage, Help: "Running or queued jobs of a project divided by the per-project quota (only for configured quotas).", Type: Gauge, Labels: []LabelRule{ProjectLabel, enum("quota", "running", "queued")}, State: true},
+	{Name: MIngestQuotaRefused, Help: "Ingest operations refused because a project ingest quota was reached (HTTP 429 RESOURCE_LIMIT; pull reads also record a quota gap), by project, quota and kind (pull, push, reprocess).", Type: Counter,
+		Labels: []LabelRule{ProjectLabel, enum("quota", IngestQuotas...), enum("kind", IngestKinds...)}},
+	{Name: MIngestBackpressure, Help: "Pull reads stopped at a page boundary because they reached a project ingest quota (partial read with a quota gap), by project and quota.", Type: Counter,
+		Labels: []LabelRule{ProjectLabel, enum("quota", IngestQuotas...)}},
+	{Name: MIngestQuotaUsage, Help: "Project usage of an ingest quota (open quarantined records, stored bytes, ingest bytes this period) divided by its limit (only for quotas with a limit).", Type: Gauge,
+		Labels: []LabelRule{ProjectLabel, enum("quota", IngestQuotas...)}, State: true},
+	{Name: MOpenConfirmed, Help: "Open CONFIRMED_MISMATCH findings per project (chain heads not superseded, not dispositioned false_positive or expected_difference): invariant drift when it rises.", Type: Gauge,
+		Labels: []LabelRule{ProjectLabel}, State: true},
 	{Name: MQueueDepth, Help: "Jobs queued or running.", Type: Gauge, Labels: []LabelRule{enum("state", "QUEUED", "RUNNING")}, State: true},
 	{Name: MQueueOldest, Help: "Age in seconds of the oldest queued job (queue lag).", Type: Gauge, State: true},
 	{Name: MLabRehearsals, Help: "Lab rehearsals by profile and outcome;" + envLabelHelpSuffix, Type: Counter, Labels: []LabelRule{ProfileLabel, enum("outcome", "ok", "error"), labEnv}},
