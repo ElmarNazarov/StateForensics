@@ -1395,6 +1395,7 @@ requirements:
   tests:
   - apps/web/lib/web.test.ts
   - apps/web/lib/web.test.ts::finding-level export is offered only where an export approval can exist
+  - 'apps/web/lib/web.test.ts::evidence graph: event nodes declare their handles, so edges never wait for a DOM measurement'
   - apps/web-e2e/tests/keyboard-review.spec.ts
   note: Source, Mapping, Case and Recovery are reviewed keyboard-only against the real API, engine and lab fixture on an internal Docker network (CI job web-e2e).
 - id: SF-T-32
