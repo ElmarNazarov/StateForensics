@@ -170,3 +170,49 @@ Requirements: SF-FR-04, SF-T-04, SF-NFR-13.
   the SQLLive tests with `SF_REQUIRE_LIVE_TESTS=1`.
 - The CI job `sql-live` runs the same tests against service containers of the same images, so the
   READ ONLY transaction is checked on live PostgreSQL and MySQL for every pull request.
+
+## D-12 REST opaque delta tokens are sent back as declared
+
+Requirements: SF-FR-05, SF-T-05.
+
+- `spec.delta` (rest-v1 only) names the response field carrying the token (default
+  `delta_token`) and exactly one of `queryParam` or `header` for sending it back. Credential
+  and protocol headers are refused. Without the declaration the token is recorded, not sent.
+- `410 Gone`: the token expired; the collection is read again in full in the same pull and
+  the boundary records the reset. Another `4xx` refusal (not 401/403/429) is a gap: the
+  changes since the previous read are unknown; the next pull reads in full and closes it.
+- A `200` page without its collection array is a gap, never an empty finished collection;
+  elements that are not objects are rejects.
+
+## D-13 Mirror queues are declared, and stream input is decoded strictly
+
+Requirements: SF-FR-07, SF-T-07, SF-NFR-10.
+
+- `scope.mirrorOf` declares, in the approved spec, the business queue that `scope.queue`
+  mirrors; a queue name no longer makes a queue a mirror. A queue another consumer reads is
+  refused at open. Malformed messages keep their raw bytes in the reject before the ack.
+- Every JSON input path (files, REST/OData, Kafka/Debezium, RabbitMQ, webhooks) decodes one
+  value strictly: invalid UTF-8, trailing data and duplicate keys are rejects, and dotted-key
+  collisions are refused instead of resolved in map order.
+- Webhook bodies must be an object or a non-empty array of objects; a refused body is a bad
+  request and records no replay key.
+- `eventId.messageKeyField` keeps the Kafka record key in a declared field.
+
+## D-14 Debezium event identity and transaction markers
+
+Requirements: SF-FR-06, SF-FR-09, SF-T-06.
+
+- The event id is built from the source position (log position, transaction, table,
+  operation) and the row key, never from the envelope, so a change re-emitted after a
+  connector restart deduplicates and the same position with different content conflicts.
+- BEGIN/END events of the transaction metadata topic are boundary markers, not records.
+
+## D-15 Live stream tests; OTLP stays a file import
+
+Requirements: SF-FR-07, SF-FR-06, SF-T-07, SF-T-06.
+
+- `scripts/dev/stream-live.sh` (just go-test-rabbitmq, go-test-debezium; CI job
+  `stream-live`) runs the RabbitMQ mirror test against rabbitmq:4.0.9 and the Debezium test
+  against PostgreSQL 17, Debezium 3.3 on Kafka Connect and Redpanda.
+- The specification asks for OTel trace JSON import (support matrix, section 2), not a
+  receiver; `otlp-json-v1` reads exported OTLP JSON files and no OTLP receiver is added.
