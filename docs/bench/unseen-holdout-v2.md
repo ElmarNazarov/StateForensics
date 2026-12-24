@@ -138,6 +138,33 @@ Unexpected findings (not in the truth set, all non-verdicts): V-14 and V-17 repo
 `AMBIGUOUS_IDENTITY` for the retired or re-mapped accounts that no crosswalk entry resolves at
 the cutoff.
 
+## Post-fix run (not blind, measured 2026-12-24, `sfbench-unseen-v2-post-fix-20261224T125256Z`)
+
+The engine was changed after the blind run, with its own synthetic regression tests and
+without editing the locked corpus. This run is therefore **not blind**.
+
+| Metric | Blind | Post-fix (not blind) |
+|---|---|---|
+| Entities correct, all | 82/92 (89.1%) | 88/92 (95.7%) |
+| Entities correct, knowable | 81/90 (90.0%) | 87/90 (96.7%) |
+| CONFIRMED_MISMATCH precision / recall (all) | 0.762 / 0.941 | 0.941 / 0.941 |
+| MATCHED precision / recall (all) | 0.936 / 0.936 | 1.000 / 0.936 |
+| False definitive / verdicts, all | 8/68 (11.8%) | 1/61 (1.6%) |
+| False definitive / verdicts, knowable | 7/66 (10.6%) | 0/59 (0.0%) |
+| Verdict where truth is abstain, all | 6/28 | 0/28 |
+| Fully correct cases | 31/39 | 36/39 |
+
+- V-02, V-28: changes ordered only by time whose clock-uncertainty intervals overlap leave the
+  fields they disagree on unknown: `SOURCE_GAP`.
+- V-07, V-34: completeness is decided before a holding statement; an offset gap blocks the
+  entities whose last change precedes it (and only those).
+- V-08: a Debezium `total_order` jump inside a transaction is a gap.
+- V-13: file rows are ordered by event time, not row number.
+- V-27 (correct before only because of the completeness defect): offsets delivered out of order
+  within a read are no longer recorded as gaps.
+- The one remaining false definitive is V-06 (labelled not knowable): the engine keeps the
+  declared offset order in one partition, as §8.1 orders by explicit offset before time.
+
 ## Limits
 
 Synthetic, hand-authored fixtures written in-project by the maintainers, not by an independent

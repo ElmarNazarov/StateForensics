@@ -216,3 +216,12 @@ Requirements: SF-FR-07, SF-FR-06, SF-T-07, SF-T-06.
   against PostgreSQL 17, Debezium 3.3 on Kafka Connect and Redpanda.
 - The specification asks for OTel trace JSON import (support matrix, section 2), not a
   receiver; `otlp-json-v1` reads exported OTLP JSON files and no OTLP receiver is added.
+
+## D-16 Out-of-order offsets are no gap; a missing change inside a CDC transaction is
+
+Requirements: SF-FR-06, SF-FR-09, SF-T-06.
+
+An offset discontinuity whose every offset arrives later in the same read (out-of-order
+delivery) is not a gap, and the cursor never moves backwards. A Debezium change whose
+transaction `total_order` jumps (offsets contiguous) is a gap at that offset: a change of the
+transaction is missing.
