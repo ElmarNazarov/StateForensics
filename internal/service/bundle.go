@@ -1046,6 +1046,66 @@ func (s *Service) Replay(ctx context.Context, zip []byte, suppliedKeys []string)
 	return s.replayWith(ctx, s.Engine.Call, zip, suppliedKeys)
 }
 
+// MaxReplayUpload is the hard cap of an uploaded bundle; MaxConcurrentReplays bounds the
+// uploaded-bundle replays one process runs at a time (§17.1, §17.3 server-enforced limits).
+const (
+	MaxReplayUpload      = 128 << 20
+	MaxConcurrentReplays = 2
+)
+
+// ReplayUpload replays a bundle uploaded by the caller (POST /v1/bundles/replay). The upload
+// is not bound to a project, so the caller must be able to work with bundles somewhere: a
+// global administrator, or a member with bundle.export or evidence.read in at least one
+// project whose token (if scope-limited) carries the export scope; source-restricted
+// connector tokens are refused. The size is capped by MaxReplayBytes, at most
+// MaxConcurrentReplays run at once (RESOURCE_LIMIT otherwise), and every replay is audited.
+func (s *Service) ReplayUpload(ctx context.Context, zip []byte, suppliedKeys []string) (ReplayResult, error) {
+	p := auth.From(ctx)
+	if p == nil {
+		return ReplayResult{}, auth.ErrUnauthenticated
+	}
+	if len(p.Sources) > 0 {
+		return ReplayResult{}, Denied("a source-restricted token cannot replay bundles")
+	}
+	if !p.Admin {
+		if (p.Kind == "service" || len(p.Scopes) > 0) && !auth.ScopeAllows(p.Scopes, auth.BundleExport) {
+			return ReplayResult{}, Denied("replaying a bundle needs the export scope")
+		}
+		ids, err := s.memberProjects(ctx, p.Subject)
+		if err != nil {
+			return ReplayResult{}, err
+		}
+		allowed := false
+		for _, id := range ids {
+			if s.Authz.Authorize(ctx, p, id, auth.BundleExport) == nil || s.Authz.Authorize(ctx, p, id, auth.EvidenceRead) == nil {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return ReplayResult{}, Denied("replaying a bundle needs bundle.export or evidence.read in a project")
+		}
+	}
+	if int64(len(zip)) > s.Cfg.MaxReplayBytes {
+		return ReplayResult{}, &Error{Code: CodeResourceLimit, Status: 413, Message: "bundle too large: at most " + itoa(int(s.Cfg.MaxReplayBytes>>20)) + " MiB"}
+	}
+	select {
+	case s.replaySlots <- struct{}{}:
+		defer func() { <-s.replaySlots }()
+	default:
+		return ReplayResult{}, &Error{Code: CodeResourceLimit, Status: 429, Message: "too many bundle replays running; retry later"}
+	}
+	res, err := s.Replay(ctx, zip, suppliedKeys)
+	sum := sha256.Sum256(zip)
+	target := res.CaseID
+	if target == "" {
+		target = "upload"
+	}
+	s.audit(ctx, storage.GlobalProject, "bundle.replay", target, map[string]any{"bytes": len(zip), "sha256": hex.EncodeToString(sum[:]), "valid": res.Valid,
+		"trusted": res.Trusted, "supplied_keys": len(suppliedKeys), "failed": err != nil})
+	return res, err
+}
+
 func (s *Service) replayWith(ctx context.Context, call func(ctx context.Context, op string, req, out any) error, zip []byte, suppliedKeys []string) (ReplayResult, error) {
 	if auth.From(ctx) == nil {
 		return ReplayResult{}, auth.ErrUnauthenticated

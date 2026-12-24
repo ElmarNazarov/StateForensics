@@ -163,6 +163,9 @@ func (s *Service) ListSchemaVersions(ctx context.Context, project, id string) ([
 	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
 		return nil, err
 	}
+	if !sourceAllowed(ctx, id) {
+		return nil, storage.ErrNotFound
+	}
 	var src domain.Source
 	if err := s.Store.Get(ctx, storage.KSource, project, id, &src); err != nil {
 		return nil, err
@@ -304,6 +307,9 @@ func (s *Service) ListSourceRevisions(ctx context.Context, project, id string) (
 	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
 		return nil, err
 	}
+	if err := s.visibleSource(ctx, project, id); err != nil {
+		return nil, err
+	}
 	out := []domain.SourceRevision{}
 	if err := listAll(ctx, s.Store, storage.KSourceRevision, project, map[string]any{"source_id": id}, &out); err != nil {
 		return nil, err
@@ -349,7 +355,7 @@ func (s *Service) ApproveSourceRevision(ctx context.Context, project, id, revID 
 		if src.SpecHash != rev.BaseSpecHash {
 			return Conflict("the source spec changed since the revision was proposed; propose it again")
 		}
-		src.Spec, src.SpecHash, src.SpecRevision, src.AdapterVersion, src.UpdatedAt = rev.Spec, rev.SpecHash, rev.Revision, rev.Spec.Adapter, s.Now()
+		src.Spec, src.SpecHash, src.SpecRevision, src.AdapterVersion, src.UpdatedAt = rev.Spec, rev.SpecHash, rev.Revision, AdapterVersion(rev.Spec.Adapter), s.Now()
 		return nil
 	})
 	if err != nil {

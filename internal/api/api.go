@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
+	dto "github.com/prometheus/client_model/go"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -200,7 +202,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, 200, map[string]string{"status": "ready"})
 	})
-	r.Handle("/metrics", telemetry.MetricsHandler(s.MetricsToken, prometheus.Gatherers{s.reg, s.Svc.Metrics.Registry()}))
+	r.Handle("/metrics", s.metricsHandler())
 	// Signed webhook receiver: authenticated by HMAC signature, not bearer token.
 	r.Post("/v1/webhooks/{project}/{source}", s.webhook)
 	r.Group(func(r chi.Router) {
@@ -211,6 +213,58 @@ func (s *Server) Handler() http.Handler {
 		r.NotFound(s.web)
 	}
 	return r
+}
+
+// metricsHandler serves /metrics on the API listener. With SF_METRICS_TOKEN set, that token
+// is required and the whole catalogue is served. Without it, a caller presenting a global
+// administrator credential gets the whole catalogue; anyone else gets only the series
+// without a project label (process, HTTP, queue and engine metrics): project ids are tenant
+// identifiers and are not enumerable by whoever reaches the listener.
+func (s *Server) metricsHandler() http.Handler {
+	full := prometheus.Gatherers{s.reg, s.Svc.Metrics.Registry()}
+	if s.MetricsToken != "" {
+		return telemetry.MetricsHandler(s.MetricsToken, full)
+	}
+	fullH := telemetry.MetricsHandler("", full)
+	anonH := telemetry.MetricsHandler("", withoutLabel{g: full, label: telemetry.ProjectLabel.Name})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			p, err := s.principal(r)
+			if err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			if p.Admin {
+				fullH.ServeHTTP(w, r)
+				return
+			}
+		}
+		anonH.ServeHTTP(w, r)
+	})
+}
+
+// withoutLabel gathers g and drops every series that carries label (and families left empty).
+type withoutLabel struct {
+	g     prometheus.Gatherer
+	label string
+}
+
+func (x withoutLabel) Gather() ([]*dto.MetricFamily, error) {
+	mfs, err := x.g.Gather()
+	out := mfs[:0]
+	for _, mf := range mfs {
+		ms := mf.Metric[:0]
+		for _, m := range mf.Metric {
+			if !slices.ContainsFunc(m.GetLabel(), func(l *dto.LabelPair) bool { return l.GetName() == x.label }) {
+				ms = append(ms, m)
+			}
+		}
+		mf.Metric = ms
+		if len(ms) > 0 {
+			out = append(out, mf)
+		}
+	}
+	return out, err
 }
 
 // web serves the statically exported UI with SPA fallback (no credentials in the bundle).
@@ -235,6 +289,11 @@ func (s *Server) web(w http.ResponseWriter, r *http.Request) {
 func pp(r *http.Request, k string) string { return chi.URLParam(r, k) }
 
 func (s *Server) routes(r chi.Router) {
+	// Unknown /v1 routes and methods answer with problem+json like every other API error.
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) { s.fail(w, r, service.NotFound()) })
+	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		s.fail(w, r, &service.Error{Code: service.CodeUnsupported, Status: http.StatusMethodNotAllowed, Message: "method not allowed on this resource"})
+	})
 	r.Get("/capabilities", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Svc.Capabilities(r.Context())) })
 	r.Get("/whoami", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, auth.From(r.Context())) })
 	r.Post("/tokens", s.issueToken)

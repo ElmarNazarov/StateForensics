@@ -121,9 +121,20 @@ func TestLeaseRenewFailureIsCounted(t *testing.T) {
 	go func() { defer close(done); s.Jobs.execute(context.Background(), job.ID, "worker-a") }()
 	owner := <-running
 	bg := context.Background()
-	must(t, s.Store.ReleaseLease(bg, "job:"+job.ID, owner))
-	if ok, err := s.Store.AcquireLease(bg, "job:"+job.ID, "intruder#exe", time.Minute); err != nil || !ok {
-		t.Fatalf("setup: could not take the lease: %v", err)
+	// The worker's heartbeat re-acquires its lease, so it can win the gap between the release
+	// and the intruder's acquire (likelier with a coarse timer, as on Windows): retry until the
+	// intruder holds it.
+	taken := false
+	for i := 0; i < 50 && !taken; i++ {
+		must(t, s.Store.ReleaseLease(bg, "job:"+job.ID, owner))
+		ok, err := s.Store.AcquireLease(bg, "job:"+job.ID, "intruder#exe", time.Minute)
+		if err != nil {
+			t.Fatalf("setup: could not take the lease: %v", err)
+		}
+		taken = ok
+	}
+	if !taken {
+		t.Fatal("setup: the worker kept re-taking its lease")
 	}
 	select {
 	case <-done:
