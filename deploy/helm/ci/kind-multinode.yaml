@@ -1,0 +1,37 @@
+# kind cluster for the multi-node chart check (scripts/dev/helm-multinode.sh, CI job
+# helm-multinode): one control plane and three workers, the default CNI (kindnet) disabled so
+# that Calico can be installed and NetworkPolicy is enforced. Two workers are core nodes and
+# one is a lab node (spec §13 "separate lab nodes"). The script replaces __SHARED__ with a
+# host directory mounted on every node: it backs the ReadWriteMany /data volume and the
+# read-only /imports volume, which kind's default storage class cannot provide across nodes.
+# Throwaway CI cluster only.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+  podSubnet: 192.168.0.0/16
+kubeadmConfigPatches:
+  - |
+    kind: ClusterConfiguration
+    controllerManager:
+      extraArgs:
+        # A stopped node is marked NotReady (and its pods removed from Service endpoints)
+        # after 20 s instead of the default 40 s.
+        - name: node-monitor-grace-period
+          value: 20s
+nodes:
+  - role: control-plane
+    extraMounts:
+      - { hostPath: __SHARED__, containerPath: /var/local/sf-shared }
+  - role: worker
+    labels: { stateforensics.io/pool: core }
+    extraMounts:
+      - { hostPath: __SHARED__, containerPath: /var/local/sf-shared }
+  - role: worker
+    labels: { stateforensics.io/pool: core }
+    extraMounts:
+      - { hostPath: __SHARED__, containerPath: /var/local/sf-shared }
+  - role: worker
+    labels: { stateforensics.io/pool: lab }
+    extraMounts:
+      - { hostPath: __SHARED__, containerPath: /var/local/sf-shared }
