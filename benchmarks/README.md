@@ -132,16 +132,16 @@ recorded per run).
 
 | Recipe | Requirement | Measured | Verdict |
 |---|---|---|---|
-| `just bench-scale 100000` | SF-NFR-01 scaling point | 30.4 s parse+match+compare, exact-match coverage 1.0000 | scaling point |
-| `just bench-scale 500000` | SF-NFR-01 scaling point | 150.9 s (ingest 46.6 + 48.0 s, reconcile 56.4 s); peak RSS 4.5 GiB service + 7.0 GiB engine | scaling point |
-| `just bench-scale 1000000` | SF-NFR-01 | ingest finished (1m51 s + 1m49 s; with a 12 GiB cap 2m04 s + 2m20 s); the reconciliation did not complete: the container ran out of memory on this 15.6 GiB host (first attempt without a cap lost the container, second with `SF_BENCH_MEMORY=12g` was killed); no artifact could be written | **MEASURED_MISSED** on this host |
+| `just bench-scale 100000` | SF-NFR-01 scaling point | 17.4 s parse+match+compare (`nfr01-scale-100000-20261224T124711Z`; 30.4 s on 2026-12-21 before the memory work) | scaling point |
+| `just bench-scale 500000` | SF-NFR-01 scaling point | 99.6 s (`nfr01-scale-500000-20261224T124948Z`; 150.9 s on 2026-12-21) | scaling point |
+| `just bench-scale 1000000` (12 GiB container limit) | SF-NFR-01 | 173.6 s parse+match+compare, exact-match coverage 1.0000, 1,000/1,000 planted mismatches, peak RSS service + engine 7.3 GiB (`nfr01-scale-1000000-20261224T153549Z`; 197.2 s under higher host load, `…T125330Z`). On 2026-12-21, before the engine streamed entity by entity, the 1M reconciliation ran out of memory and wrote no artifact | **MEASURED_MET** on a host smaller than the 32 GiB reference |
 | `just bench-latency` (100k lines per side, 30 × 100 pairs) | SF-NFR-04 (local profile) | p95 8,520 ms (`nfr04-latency-100000-20261221T203346Z`, load 14); p95 12,668 ms in an earlier run under heavy host load (load 286, `…T201805Z`) | met on the local profile under normal load, not robust under contention; team reference load not measured |
 | same run | investigation latency (reported alongside) | p95 7,693 ms (8,922 ms under heavy load) | within 10 s |
 | `just bench-api` (50 clients, 60 s) | SF-NFR-16 | p95 92.0 ms, p99 194.7 ms, 128,733 requests, 0 errors | MEASURED_MET (local node, file store) |
 
-Scaling to 1M is roughly linear in time (100k → 500k: ×5 rows, ×5 time) and memory, which
-projects about 5 minutes but about 9 GiB service + 14 GiB engine peak at 1M rows per side:
-an estimate, not a measurement; it needs the 32 GiB reference machine to be measured.
+Scaling to 1M is roughly linear in time and memory (measured points from 100k to 1M on
+2026-12-24). The 2026-12-21 projection of about 9 GiB service + 14 GiB engine at 1M is
+superseded by the measured 7.3 GiB peak; the 32 GiB reference machine itself was not used.
 Fixes made while measuring (before these artifacts): the file store journals object writes
 instead of rewriting `objects.json` on every write (the store phase at 300k rows went from
 47 s to 4 s, ingest became linear), and the engine pipeline no longer keeps copies of its
