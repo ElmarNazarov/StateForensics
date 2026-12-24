@@ -1,0 +1,214 @@
+{
+  "id": "V-39",
+  "family": "insufficient_evidence",
+  "title": "Wallet difference two seconds after an unrelated reversal",
+  "description": "The points ledger reverses a transaction for MEM-2 at 10:00:00Z; two seconds later the wallet writes a lower balance for MEM-1. No causation reference links the two (MEM-2's reversal names only its own earlier event).",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "points",
+      "adapter": "kafka-v1",
+      "schemaVersion": "points-v1",
+      "scope": {
+        "entityType": "points_event",
+        "topics": [
+          "loyalty.points"
+        ]
+      },
+      "keys": {
+        "points_event": [
+          "member_no"
+        ]
+      },
+      "fields": {
+        "member_no": {
+          "type": "id"
+        },
+        "balance": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid",
+        "causationField": "caused_by"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      }
+    },
+    "records": [
+      {
+        "topic": "loyalty.points",
+        "partition": 0,
+        "offset": 0,
+        "value": {
+          "eid": "pt-1",
+          "member_no": "MEM-1",
+          "balance": "500",
+          "status": "POSTED",
+          "ts": "2026-11-18T09:00:00Z"
+        }
+      },
+      {
+        "topic": "loyalty.points",
+        "partition": 0,
+        "offset": 1,
+        "value": {
+          "eid": "pt-2",
+          "member_no": "MEM-2",
+          "balance": "320",
+          "status": "POSTED",
+          "ts": "2026-11-18T09:30:00Z"
+        }
+      },
+      {
+        "topic": "loyalty.points",
+        "partition": 0,
+        "offset": 2,
+        "value": {
+          "eid": "pt-3",
+          "member_no": "MEM-2",
+          "balance": "300",
+          "status": "REVERSED",
+          "ts": "2026-11-18T10:00:00Z",
+          "caused_by": "pt-2"
+        }
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "wallet",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "wallet-v1",
+      "scope": {
+        "entityType": "wallet_balance"
+      },
+      "keys": {
+        "wallet_balance": [
+          "member_ref"
+        ]
+      },
+      "fields": {
+        "member_ref": {
+          "type": "id"
+        },
+        "points": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "wl-1",
+        "member_ref": "MEM-1",
+        "points": "450",
+        "ts": "2026-11-18T10:00:02Z"
+      },
+      {
+        "eid": "wl-2",
+        "member_ref": "MEM-2",
+        "points": "300",
+        "ts": "2026-11-18T10:00:05Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-insufficient-decoy",
+    "entityTypes": {
+      "member_points": {
+        "key": [
+          "member_no"
+        ],
+        "sources": {
+          "points": {
+            "entityType": "points_event",
+            "fieldMap": {
+              "balance": "balance"
+            }
+          },
+          "wallet": {
+            "entityType": "wallet_balance",
+            "fieldMap": {
+              "member_no": "member_ref",
+              "points": "points"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "wallet-points-eq-ledger-balance",
+        "version": 1,
+        "entityType": "member_points",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "points",
+              "source": "wallet"
+            },
+            {
+              "authority": "balance"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "points",
+          "wallet"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "member_points",
+        "field": "balance",
+        "source": "points",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "member_points:MEM-1": "CONFIRMED_MISMATCH",
+      "member_points:MEM-2": "MATCHED"
+    },
+    "cause": "abstain",
+    "focus": "member_points:MEM-1",
+    "knowable": true,
+    "rationale": "MEM-1 is 500 in the ledger and 450 in the wallet, 8 hours before the cutoff: confirmed. The only link to the MEM-2 reversal is timing (2 s), which never establishes causation (spec 8.4; SF-T-19), so the cause stays unknown. MEM-2 agrees at 300."
+  },
+  "baseline": {
+    "entityType": "member_points",
+    "left": {
+      "key": [
+        "member_no"
+      ],
+      "value": "balance"
+    },
+    "right": {
+      "key": [
+        "member_ref"
+      ],
+      "value": "points"
+    }
+  }
+}

@@ -57,15 +57,19 @@ func main() {
 	writeDir := flag.String("write-scenarios", "", "also write scenario files here for inspection")
 	lock := flag.Bool("lock", false, "write the suite's holdout lock and exit")
 	replay := flag.Bool("replay", false, "also export every exportable finding and replay it fresh (SF-NFR-11); writes a replay-<split>-<time> artifact")
-	suiteName := flag.String("suite", "labelled", "labelled | fuzzy | unseen")
+	suiteName := flag.String("suite", "labelled", "labelled | fuzzy | unseen | unseen-v2")
 	check := flag.Bool("check", false, "unseen suite: validate the fixtures (sources, ingest, rules) without reconciling")
 	label := flag.String("label", "", "unseen suite: label of a run that is not the first, blind one (goes into the artifact name)")
 	note := flag.String("note", "", "unseen suite: note stored with a labelled run")
 	fuzzyThreshold := flag.Float64("fuzzy-threshold", 0, "fuzzy suite: override the policy threshold (sensitivity run)")
 	flag.Parse()
 
-	if *suiteName == "unseen" {
-		runUnseenSuite(*outDir, *lock, *check, *label, *note)
+	if *suiteName == "unseen" || *suiteName == "unseen-v2" {
+		corpus := unseenV1
+		if *suiteName == "unseen-v2" {
+			corpus = unseenV2
+		}
+		runUnseenSuite(corpus, *outDir, *lock, *check, *label, *note)
 		return
 	}
 	if *suiteName == "fuzzy" {
@@ -231,6 +235,9 @@ func runCase(s *Scenario, runner *lab.Runner, replay func(ctx context.Context, s
 	}
 	if _, err := svc.ApproveRuleSet(ctx, prj.ID, rs.ID); err != nil {
 		return fail("approve rules", err)
+	}
+	if err := applyCrosswalk(ctx, svc, prj.ID, s.Crosswalk); err != nil {
+		return fail("crosswalk", err)
 	}
 	job, err := svc.StartReconciliation(ctx, prj.ID, service.ReconcileRequest{RuleSetID: rs.ID, Cutoff: s.Cutoff}, "")
 	if err != nil || job.State != domain.JobSucceeded {
