@@ -2,7 +2,9 @@
 # StateForensics sends no outbound messages: scheduled runs append sanitized alert records
 # and export sf_schedule_alerts_total{project,severity}; your Prometheus scrapes /metrics
 # and your Alertmanager routes the notifications. Labels carry only the project id and the
-# severity, never business data.
+# severity, never business data. Project-labelled series are served only with
+# SF_METRICS_TOKEN set (scrape with that bearer token) or to a global administrator token;
+# anonymous scrapes of the API listener leave them out.
 groups:
   - name: stateforensics-schedules
     rules:

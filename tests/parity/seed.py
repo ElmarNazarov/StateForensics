@@ -64,8 +64,10 @@ def main() -> None:
     approved = call("POST", f"/v1/projects/{a}/rulesets", admin, rules)["id"]
     draft = call("POST", f"/v1/projects/{a}/rulesets", admin, dict(rules, name="erp-warehouse-draft"))["id"]
     # Rule approval needs a reviewer other than the author.
-    call("POST", f"/v1/projects/{a}/members", admin, {"subject": "parity-reviewer", "role": "reviewer"})
+    # An administrator provisions a personal token before the subject joins a project; once it
+    # is a member, an administrator's token for it is break-glass impersonation.
     reviewer = call("POST", "/v1/tokens", admin, {"subject": "parity-reviewer", "ttl_hours": 2})["token"]
+    call("POST", f"/v1/projects/{a}/members", admin, {"subject": "parity-reviewer", "role": "reviewer"})
     call("POST", f"/v1/projects/{a}/rulesets/{approved}/approve", reviewer)
     for p in (a, b):
         call("POST", f"/v1/projects/{p}/members", admin, {"subject": AGENT, "role": "service"})

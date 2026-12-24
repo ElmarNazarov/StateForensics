@@ -98,10 +98,13 @@ test("keyboard-only review: Source → Mapping → Case → Recovery", async ({ 
   const name = `keyboard-review-${Date.now()}`;
   const project = await api<{ id: string }>(request, owner, "POST", "/v1/projects", { name });
   const P = `/v1/projects/${encodeURIComponent(project.id)}`;
-  await api(request, owner, "POST", `${P}/members`, { subject: "reviewer", role: "reviewer" });
-  await api(request, owner, "POST", `${P}/members`, { subject: "developer", role: "developer" });
+  // Personal tokens are provisioned before the subjects become members: once a subject holds
+  // a membership, an administrator-issued token for it is break-glass impersonation (reason
+  // required, read-only scopes, no console session), which is not what a reviewer signs in with.
   const reviewer = (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject: "reviewer", scopes: personal, projects: [project.id], ttl_hours: 1 })).token;
   const developer = (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject: "developer", scopes: personal, projects: [project.id], ttl_hours: 1 })).token;
+  await api(request, owner, "POST", `${P}/members`, { subject: "reviewer", role: "reviewer" });
+  await api(request, owner, "POST", `${P}/members`, { subject: "developer", role: "developer" });
   // A developer registers the sources and drafts the rules: source approval is four-eyes, so
   // the owner who approves them in the console is not their registrant.
   await api(request, developer, "POST", `${P}/sources`, erpSource);
