@@ -38,3 +38,11 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] Quarantined identities pinned on the reconciliation and used by cases and lab re-checks
 - [x] Approved conversions applied to either operand (never inverted); tolerance in a lost unit is `UNKNOWN_RULE`
 - [x] Regression test: declared offset order wins over event time
+
+## Canonical bundle container (2026-12-24)
+
+- [x] SF-FR-17 / SF-T-16: bundle verification refuses any container that is not exactly what
+      the exporter writes. That covers local headers that differ from the central directory,
+      gaps, comments, extra fields, attributes and set deflate padding bits. As a result,
+      every single-byte change of a bundle is refused
+      (`crates/artifact/src/bundle.rs::every_byte_of_the_container_is_verified`).
