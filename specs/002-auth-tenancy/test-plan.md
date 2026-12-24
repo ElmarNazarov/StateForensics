@@ -33,3 +33,12 @@ refused read after rotation, then asserts that neither the canary nor its base64
 appear in any API response (bodies and headers), the debug-level logs, `/metrics`, the AI
 requests, the bundle (raw and every decompressed entry) or any file under the data
 directory. The secret reference itself is expected in responses; only the value is secret.
+
+## Authorization hardening (added tests)
+
+| Requirement | Tests |
+|---|---|
+| SF-FR-01 | `internal/service/authz_hardening_test.go::TestAdminTokensForMembersAreBreakGlassImpersonation`<br>`internal/service/authz_hardening_test.go::TestTokenMintingDoesNotRevealOtherProjectsSources`<br>`internal/service/authz_hardening_test.go::TestSourceRestrictedTokenCannotReadOtherSourcesMetadata`<br>`internal/service/authz_hardening_test.go::TestReconciliationSummariesNeedEvidenceRead`<br>`internal/service/authz_hardening_test.go::TestSourceErrorTextOnlyForEvidenceReaders`<br>`internal/api/hardening_test.go::TestAPIAdminTokenForMemberNeedsReason`<br>`internal/api/hardening_test.go::TestStreamsEndWhenTheTokenIsRevoked` |
+| SF-T-01 | `internal/service/authz_hardening_test.go::TestAdminTokensForMembersAreBreakGlassImpersonation`<br>`internal/service/authz_hardening_test.go::TestSourceRestrictedTokenCannotReadOtherSourcesMetadata` |
+| SF-NFR-14 | `internal/service/authz_hardening_test.go::TestSourceRestrictedTokenCannotReadOtherSourcesMetadata`<br>`internal/service/authz_hardening_test.go::TestSourceErrorTextOnlyForEvidenceReaders` |
+| SF-NFR-15 | `internal/service/authz_hardening_test.go::TestProjectRetentionBoundsAndLegalHold`<br>`internal/api/hardening_test.go::TestStreamsEndWhenTheTokenIsRevoked` |

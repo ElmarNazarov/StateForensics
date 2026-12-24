@@ -301,13 +301,30 @@ type TokenRequest struct {
 	Projects []string
 	Sources  []string
 	TTL      time.Duration
+	// Reason is required when a global administrator issues a token for a human subject that
+	// already holds project memberships (break-glass impersonation).
+	Reason string
 }
+
+// ImpersonationMaxTTL caps a break-glass impersonation token, like a break-glass membership.
+const ImpersonationMaxTTL = 24 * time.Hour
+
+// impersonationScopes are the only scopes an impersonation token may carry; evidence reads,
+// exports and approvals are refused to it by the authorizer whatever the scopes.
+var impersonationScopes = []string{"read", "write", "ingest", "reconcile", "lab"}
 
 // IssueTokenFor issues an API token. Restrictions only narrow: a non-admin caller's scopes,
 // projects, sources and lifetime bound the new token's; omitted ones are inherited. Tokens
 // for OIDC subjects ("oidc:...") are issued only to that same subject, since the identity
 // provider vouches for them; nobody else can impersonate an OIDC user. A token the caller
 // mints for itself is linked to the caller's token, so revoking that token revokes it too.
+//
+// A global administrator may issue tokens for service subjects ("svc:...") and provision the
+// first personal token of a human subject that is not yet a member of any project (it reaches
+// nothing until an owner adds it). A token for a human subject that already holds
+// memberships is break-glass impersonation: it needs a reason, lasts at most 24 hours,
+// carries only read/write/ingest/reconcile/lab scopes, never reads evidence, exports,
+// approves or changes policy, and is recorded in every project of the subject.
 func (s *Service) IssueTokenFor(ctx context.Context, req TokenRequest) (string, domain.APIToken, error) {
 	p := auth.From(ctx)
 	if p == nil {
@@ -319,6 +336,9 @@ func (s *Service) IssueTokenFor(ctx context.Context, req TokenRequest) (string, 
 	}
 	if subj != p.Subject && !p.Admin {
 		return "", domain.APIToken{}, Denied("only admins can issue tokens for other subjects")
+	}
+	if p.Impersonated {
+		return "", domain.APIToken{}, Denied("an impersonation token cannot issue tokens")
 	}
 	if subj != p.Subject && strings.HasPrefix(subj, auth.OIDCSubjectPrefix) {
 		return "", domain.APIToken{}, Denied("tokens for OIDC subjects are issued only to that subject (signed in through the identity provider)")
@@ -372,6 +392,36 @@ func (s *Service) IssueTokenFor(ctx context.Context, req TokenRequest) (string, 
 			}
 		}
 	}
+	impersonation, reason := false, strings.TrimSpace(req.Reason)
+	if subj != p.Subject && !strings.HasPrefix(subj, "svc:") {
+		ids, err := s.memberProjects(ctx, subj)
+		if err != nil {
+			return "", domain.APIToken{}, err
+		}
+		impersonation = len(ids) > 0
+	}
+	if impersonation {
+		if len(reason) < 10 || len(reason) > 500 {
+			return "", domain.APIToken{}, &Error{Code: CodeInvalidInput, Status: 400, Message: "a token for a project member issued by an administrator is break-glass impersonation: a reason of 10..500 characters is required",
+				Fields: map[string]string{"reason": "10..500 characters"}}
+		}
+		if len(scopes) == 0 {
+			scopes = []string{"read"}
+		}
+		for _, sc := range scopes {
+			if !slices.Contains(impersonationScopes, sc) {
+				return "", domain.APIToken{}, Denied("an impersonation token cannot carry scope %q", sc)
+			}
+		}
+		if ttl <= 0 {
+			ttl = 4 * time.Hour
+		}
+		if ttl > ImpersonationMaxTTL {
+			return "", domain.APIToken{}, &Error{Code: CodeInvalidInput, Status: 400, Message: "an impersonation token lasts at most 24 hours", Fields: map[string]string{"ttl_hours": "1..24"}}
+		}
+	} else {
+		reason = ""
+	}
 	if len(sources) > 0 {
 		if len(projects) == 0 {
 			return "", domain.APIToken{}, Invalid("a source-restricted token must also name its projects")
@@ -379,6 +429,12 @@ func (s *Service) IssueTokenFor(ctx context.Context, req TokenRequest) (string, 
 		for _, src := range sources {
 			found := false
 			for _, pr := range projects {
+				// A caller learns only about sources of projects it may read (or, for a global
+				// administrator, of any project): naming a source of someone else's project
+				// gives the same answer as naming a source that does not exist.
+				if !p.Admin && s.Authz.Authorize(ctx, p, pr, auth.ProjectRead) != nil {
+					continue
+				}
 				var x domain.Source
 				if s.Store.Get(ctx, storage.KSource, pr, src, &x) == nil {
 					found = true
@@ -405,7 +461,7 @@ func (s *Service) IssueTokenFor(ctx context.Context, req TokenRequest) (string, 
 		}
 		ttl = min(ttl, left)
 	}
-	spec := auth.TokenSpec{Subject: subj, Scopes: scopes, Projects: projects, Sources: sources, TTL: ttl, Origin: p.Via}
+	spec := auth.TokenSpec{Subject: subj, Scopes: scopes, Projects: projects, Sources: sources, TTL: ttl, Origin: p.Via, Impersonation: impersonation, Reason: reason}
 	if subj == p.Subject {
 		spec.ParentID = p.TokenID
 	} else {
@@ -413,14 +469,22 @@ func (s *Service) IssueTokenFor(ctx context.Context, req TokenRequest) (string, 
 	}
 	tok, t, err := auth.Mint(ctx, s.Store, spec)
 	if err == nil {
-		s.audit(ctx, storage.GlobalProject, "token.issue", t.ID, map[string]any{"subject": subj, "scopes": scopes, "projects": projects, "sources": sources, "expires_at": t.ExpiresAt,
-			"parent": p.TokenID, "issued_by": p.Subject})
+		detail := map[string]any{"subject": subj, "scopes": scopes, "projects": projects, "sources": sources, "expires_at": t.ExpiresAt,
+			"parent": p.TokenID, "issued_by": p.Subject}
+		if impersonation {
+			detail["impersonation"], detail["reason"] = true, reason
+		}
+		s.audit(ctx, storage.GlobalProject, "token.issue", t.ID, detail)
 		if subj != p.Subject {
 			// Visible to the owners of every project the subject belongs to: an administrator
 			// issuing a token for another subject is acting as that subject.
 			if ids, _ := s.memberProjects(ctx, subj); len(ids) > 0 {
+				action := "token.issue.for_member"
+				if impersonation {
+					action = "token.issue.impersonation"
+				}
 				for _, id := range ids {
-					s.audit(ctx, id, "token.issue.for_member", subj, map[string]any{"token_id": t.ID, "issued_by": p.Subject, "expires_at": t.ExpiresAt})
+					s.audit(ctx, id, action, subj, map[string]any{"token_id": t.ID, "issued_by": p.Subject, "expires_at": t.ExpiresAt, "scopes": scopes, "reason": reason})
 				}
 			}
 		}

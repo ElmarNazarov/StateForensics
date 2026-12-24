@@ -104,7 +104,8 @@ func TestApiclientErrorsCarryStableCodes(t *testing.T) {
 	}
 }
 
-// WithPage adds paging parameters to paths with or without a query; P escapes the project.
+// WithPage adds paging parameters to paths with or without a query; P escapes the project
+// and every part as one path segment.
 func TestApiclientPathHelpers(t *testing.T) {
 	for _, c := range []struct {
 		path   string
@@ -121,8 +122,11 @@ func TestApiclientPathHelpers(t *testing.T) {
 			t.Errorf("WithPage(%q, %d, %q) = %q, want %q", c.path, c.limit, c.cursor, got, c.want)
 		}
 	}
-	if got := P("a/b", "/sources", "x"); got != "/v1/projects/a%2Fb/sources/x" {
+	if got := P("a/b", "sources", "x"); got != "/v1/projects/a%2Fb/sources/x" {
 		t.Fatalf("P = %q", got)
+	}
+	if got := P("p", "sources", "x/../y"); got != "/v1/projects/p/sources/x%2F..%2Fy" {
+		t.Fatalf("P with a slash inside a part = %q", got)
 	}
 }
 

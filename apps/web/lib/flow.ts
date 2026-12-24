@@ -18,6 +18,18 @@ export const EDGE_STYLE: Record<Strength, { dash?: string; width: number; cls: s
 export const MARK = 24;
 export const LANE_H = 92;
 
+/**
+ * The handles of an event marker, declared instead of measured: @xyflow/react draws an edge
+ * only when both end nodes have handle bounds, and bounds it measured from the DOM are dropped
+ * when the node objects are replaced shortly after mounting (the hypotheses or a refetch
+ * arriving, a focus change), which left the graph without edges. The boxes match the rendered
+ * 1 px handles (`.tnode-handle`) centred on the marker's left and right edges.
+ */
+export const EVENT_HANDLES: readonly FlowHandle[] = Object.freeze([
+  { type: "target", position: "left", x: -0.5, y: MARK / 2 - 0.5, width: 1, height: 1 },
+  { type: "source", position: "right", x: MARK - 0.5, y: MARK / 2 - 0.5, width: 1, height: 1 },
+]);
+
 export interface EventData extends Record<string, unknown> {
   label: string;
   short: string;
@@ -39,6 +51,16 @@ export interface LaneData extends Record<string, unknown> {
   alt: boolean;
 }
 
+/** A handle box relative to the node's top-left corner (the `handles` of @xyflow/react). */
+export interface FlowHandle {
+  type: "source" | "target";
+  position: "left" | "right";
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface FlowNode<T extends string, D> {
   id: string;
   type: T;
@@ -51,6 +73,7 @@ export interface FlowNode<T extends string, D> {
   zIndex: number;
   width?: number;
   height?: number;
+  handles?: FlowHandle[];
   style?: Record<string, string | number>;
 }
 
@@ -116,6 +139,7 @@ export function toFlow(L: Layout, opts: { highlight: string[]; focus: string | n
       zIndex: 1,
       width: MARK,
       height: MARK,
+      handles: EVENT_HANDLES.map((h) => ({ ...h })),
     };
   });
   const edges: FlowEdge[] = L.edges.map((e) => {

@@ -581,7 +581,7 @@ paths:
     post:
       tags:
         - "bundles"
-      summary: "Verify and replay an uploaded case bundle (zip body); optional trusted_key query (accepts that signer for integrity only; trusted stays false unless the deployment key signed it)"
+      summary: "Verify and replay an uploaded case bundle (zip body); optional trusted_key query (accepts that signer for integrity only; trusted stays false unless the deployment key signed it). Needs bundle.export or evidence.read in a project (or a global administrator) and the export scope on scope-limited tokens; source-restricted tokens are refused; capped in size (413) and concurrency (429); audited as bundle.replay"
       operationId: "post_v1_bundles_replay"
       requestBody:
         required: true
@@ -7473,6 +7473,9 @@ components:
             - "token"
             - "oidc"
             - "session"
+        impersonated:
+          type: "boolean"
+          description: "break-glass token an administrator issued for a project member: no evidence, export, approvals or policy"
     TokenRequest:
       type: "object"
       properties:
@@ -7504,6 +7507,10 @@ components:
           minimum: 0
           maximum: 2160
           description: "0 = deployment default (7 days); the deployment maximum may be lower"
+        reason:
+          type: "string"
+          maxLength: 500
+          description: "required (10..500 characters) when a global administrator issues a token for a human subject that is already a project member: break-glass impersonation, at most 24 hours, scopes read/write/ingest/reconcile/lab only, never evidence, export, approvals or policy; recorded in the subject's projects"
     TokenIssued:
       type: "object"
       properties:
@@ -7584,6 +7591,10 @@ components:
           type: "string"
           format: "date-time"
         revoked_by:
+          type: "string"
+        impersonation:
+          type: "boolean"
+        reason:
           type: "string"
     TokenPage:
       type: "object"
@@ -7746,8 +7757,30 @@ components:
           type: "string"
           maxLength: 120
         retention:
-          type: "object"
-          additionalProperties: true
+          $ref: "#/components/schemas/RetentionRequest"
+    RetentionRequest:
+      type: "object"
+      description: "Per-project retention (§17.3); an omitted or zero value takes the default (30/7/90 days); values outside the bounds are refused (400), never clamped"
+      properties:
+        sanitized_days:
+          type: "integer"
+          minimum: 1
+          maximum: 3650
+        raw_days:
+          type: "integer"
+          minimum: 1
+          maximum: 365
+        audit_days:
+          type: "integer"
+          minimum: 30
+          maximum: 3650
+        legal_hold:
+          type: "boolean"
+        legal_hold_reason:
+          type: "string"
+          minLength: 10
+          maxLength: 500
+          description: "required with legal_hold; the hold is recorded as placed by the caller and audited (retention.legal_hold)"
     Project:
       type: "object"
       properties:

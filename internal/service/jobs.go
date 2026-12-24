@@ -107,7 +107,8 @@ func (j *Jobs) Submit(ctx context.Context, project, kind string, input any, idem
 	job := domain.Job{ID: domain.NewID("job"), ProjectID: project, Kind: kind, Pool: j.PoolOf(kind), State: domain.JobQueued, IdempotencyKey: idemKey, InputHash: h, Input: in,
 		CreatedBy: actor, CreatedAt: j.s.Now(), UpdatedAt: j.s.Now(), Traceparent: telemetry.Traceparent(ctx), RequestID: RequestID(ctx)}
 	if idemKey != "" {
-		got, err := j.s.Store.ClaimIdempotency(ctx, project+"|"+kind+"|"+actor, idemKey, h, job.ID)
+		scope := project + "|" + kind + "|" + actor
+		got, err := j.s.Store.ClaimIdempotency(ctx, scope, idemKey, h, job.ID)
 		if errors.Is(err, storage.ErrConflict) {
 			return domain.Job{}, Conflict("idempotency key reused with a different request")
 		}
@@ -124,6 +125,10 @@ func (j *Jobs) Submit(ctx context.Context, project, kind string, input any, idem
 	}
 	job.Events = []domain.JobEvent{{Seq: 1, Time: j.s.Now(), Type: "state", Message: domain.JobQueued}}
 	if err := j.s.Store.Create(ctx, storage.KJob, storage.GlobalProject, job.ID, job); err != nil {
+		if idemKey != "" {
+			// Release the claim: a retry with the same key must be able to create the job.
+			_, _ = j.s.Store.DeleteIdempotency(context.WithoutCancel(ctx), []string{job.ID})
+		}
 		return domain.Job{}, err
 	}
 	j.s.audit(ctx, project, "job.submit", job.ID, map[string]string{"kind": kind, "input_hash": h})

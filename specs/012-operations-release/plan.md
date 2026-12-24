@@ -52,7 +52,7 @@
   `sf_open_confirmed_mismatches`) with tests in
   `internal/service/ingest_quota_internal_test.go` and `internal/service/ingest_quota_test.go`;
   alerts `StateForensicsIngestQuota*`, `StateForensicsIngestBackpressure` and
-  `StateForensicsInvariantDrift` (behaviour in `specs/003-sources-ingest/decisions.md` D-16).
+  `StateForensicsInvariantDrift` (behaviour in `specs/003-sources-ingest/decisions.md` D-19).
 
 ## Contracts
 
