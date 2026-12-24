@@ -10,6 +10,7 @@ export interface FindingRec {
   revision: number;
   reconciliation_id: string;
   review?: string;
+  reviewed_by?: string;
   finding: {
     expected?: unknown;
     actual?: unknown;
