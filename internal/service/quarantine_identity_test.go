@@ -11,8 +11,9 @@ import (
 
 // A newer record of an entity that is quarantined (here for an undeclared column) leaves that
 // entity's state in the source unknown. The older record agrees with the ERP, but the result
-// must be SOURCE_GAP, not MATCHED. Entities without a quarantined record keep their result,
-// and a run with a knowledge time before the quarantine does not see it.
+// must be SOURCE_GAP, not MATCHED. The quarantine gap of the entity type keeps the other
+// entities of the type from a holding verdict too (completeness is decided before the
+// comparison), and a run with a knowledge time before the quarantine does not see it.
 func TestQuarantinedNewerRecordIsNeverMatched(t *testing.T) {
 	first := `{"event_id":"W-1","external_order_id":"10482","line_no":"1","reserved_qty":"10","ts":"2026-12-19T10:00:05Z"}
 {"event_id":"W-2","external_order_id":"10483","line_no":"1","reserved_qty":"5","ts":"2026-12-19T10:00:05Z"}
@@ -37,8 +38,8 @@ func TestQuarantinedNewerRecordIsNeverMatched(t *testing.T) {
 	if got["order_line:10482|1"] != "SOURCE_GAP" {
 		t.Fatalf("an entity with a quarantined newer record must be SOURCE_GAP: %v %v", got, w.lastCounts)
 	}
-	if c, ok := got["order_line:10483|1"]; ok || w.lastCounts["MATCHED"] != 1 {
-		t.Fatalf("the entity without a quarantined record stays MATCHED: %q %v", c, w.lastCounts)
+	if got["order_line:10483|1"] != "SOURCE_GAP" || w.lastCounts["MATCHED"] != 0 {
+		t.Fatalf("agreeing values under a type-wide quarantine gap are not MATCHED: %v %v", got, w.lastCounts)
 	}
 	// Known before the quarantining read: both entities were MATCHED then.
 	if before := w.reconcileKnown(t, "2026-12-19T10:30:00Z", rfc(30*time.Minute)); (before["order_line:10482|1"] != "" && before["order_line:10482|1"] != "MATCHED") || w.lastCounts["MATCHED"] != 2 {

@@ -125,15 +125,21 @@ func (s *Service) loadCase(ctx context.Context, project, findingID string, cutof
 	if err != nil {
 		return nil, err
 	}
+	// A failed lookup is an error, never an empty list: open gaps and sibling findings decide
+	// whether the impact scope may be reported as complete.
 	var gaps []domain.Gap
-	_ = listAll(ctx, s.Store, storage.KGap, project, map[string]any{"resolved": false}, &gaps)
+	if err := listAll(ctx, s.Store, storage.KGap, project, map[string]any{"resolved": false}, &gaps); err != nil {
+		return nil, err
+	}
 	gm := []map[string]string{}
 	for _, g := range gaps {
 		gm = append(gm, map[string]string{"source": g.Source, "partition": g.Partition, "from": g.From, "to": g.To, "reason": g.Reason})
 	}
 	// Siblings: what the same reconciliation reported (its immutable occurrences).
 	var occ []domain.FindingOccurrence
-	_ = listAll(ctx, s.Store, storage.KFindingOccurrence, project, map[string]any{"reconciliation_id": rec.ID}, &occ)
+	if err := listAll(ctx, s.Store, storage.KFindingOccurrence, project, map[string]any{"reconciliation_id": rec.ID}, &occ); err != nil {
+		return nil, err
+	}
 	sibs := []json.RawMessage{}
 	for _, x := range occ {
 		sibs = append(sibs, x.Finding)
@@ -250,7 +256,7 @@ func (s *Service) Investigate(ctx context.Context, project, findingID string, re
 		return domain.Investigation{}, err
 	}
 	experiments := s.experimentsFor(ctx, project, findingID)
-	var aiProps []json.RawMessage
+	var aiProps, aiRejected []json.RawMessage
 	aiUsed := false
 	if req.UseAI {
 		var pr domain.Project
@@ -258,7 +264,14 @@ func (s *Service) Investigate(ctx context.Context, project, findingID string, re
 		if !pr.AIEnabled || s.AI == nil || pr.AIProvider == "" || pr.AIProvider == "off" {
 			return domain.Investigation{}, Denied("AI assistance is disabled for this project (provider off by default)")
 		}
-		props, err := s.AI.Propose(ctx, AIRequest{Finding: c.Finding.Finding, Graph: g.Graph, Redacted: true, Provider: pr.AIProvider})
+		areq := AIRequest{Finding: c.Finding.Finding, Graph: g.Graph, Redacted: true, Provider: pr.AIProvider}
+		var props []json.RawMessage
+		var err error
+		if rr, ok := s.AI.(AIRejectionReporter); ok {
+			props, aiRejected, err = rr.ProposeWithRejections(ctx, areq)
+		} else {
+			props, err = s.AI.Propose(ctx, areq)
+		}
 		if err != nil {
 			return domain.Investigation{}, errf(CodeInconclusive, 502, "AI provider failed: %v", err)
 		}
@@ -275,12 +288,41 @@ func (s *Service) Investigate(ctx context.Context, project, findingID string, re
 		return domain.Investigation{}, err
 	}
 	inv := domain.Investigation{ID: domain.NewID("inv"), ProjectID: project, FindingID: findingID, Graph: g.Graph, Timeline: g.Timeline, Hypotheses: ex.Hypotheses,
-		RejectedAI: ex.RejectedAI, Impact: ex.Impact, Divergence: ex.Divergence, AIUsed: aiUsed, CreatedAt: s.Now()}
+		RejectedAI: mergeRejectedAI(ex.RejectedAI, aiRejected), Impact: ex.Impact, Divergence: ex.Divergence, AIUsed: aiUsed, CreatedAt: s.Now()}
 	if err := s.Store.Create(ctx, storage.KInvestigation, project, inv.ID, inv); err != nil {
 		return inv, err
 	}
 	s.audit(ctx, project, "finding.investigate", findingID, map[string]any{"investigation": inv.ID, "ai_used": aiUsed})
 	return inv, nil
+}
+
+// mergeRejectedAI appends the AI layer's own rejections ({id, reason}) to the engine's
+// grounding rejections ([id, reason]) so the audit trail holds both. An entry that is not of
+// that shape is kept as it is, never dropped.
+func mergeRejectedAI(engine json.RawMessage, provider []json.RawMessage) json.RawMessage {
+	if len(provider) == 0 {
+		return engine
+	}
+	var all []json.RawMessage
+	if len(engine) > 0 && string(engine) != "null" {
+		if err := json.Unmarshal(engine, &all); err != nil {
+			all = []json.RawMessage{engine}
+		}
+	}
+	for _, p := range provider {
+		var r struct {
+			ID     string `json:"id"`
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(p, &r) != nil || r.ID == "" {
+			all = append(all, p)
+			continue
+		}
+		b, _ := json.Marshal([]string{r.ID, r.Reason})
+		all = append(all, b)
+	}
+	out, _ := json.Marshal(all)
+	return out
 }
 
 func nonNil(v []json.RawMessage) []json.RawMessage {

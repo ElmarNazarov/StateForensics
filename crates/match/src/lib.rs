@@ -295,7 +295,8 @@ fn norm_key(v: &Value, how: Option<&str>) -> Option<String> {
     // A numeric key part is its number: a unit declared on one source's key column must not
     // split the logical id.
     let s = match v {
-        Value::Dec { v, .. } => v.to_string(),
+        // By value, not spelling: 7 and 7.00 are one number (trailing zeros dropped).
+        Value::Dec { v, .. } => v.normalize().to_string(),
         _ => v.to_string(),
     };
     Some(match how {
@@ -787,8 +788,9 @@ fn feature(a: &Value, b: &Value, kind: &str, param: Option<&str>) -> f64 {
         "jaro_winkler" => name_similarity(&a.to_string(), &b.to_string()),
         "decimal_close" => match (a.as_decimal(), b.as_decimal()) {
             (Some((x, ux)), Some((y, uy))) if ux == uy => {
-                let tol: rust_decimal::Decimal = param.and_then(|p| p.parse().ok()).unwrap_or_default();
-                ((x - y).abs() <= tol) as u8 as f64
+                let tol = param.and_then(sf_canonical::parse_decimal_exact).unwrap_or_default();
+                // Overflow of the difference: the values are far apart, never a panic.
+                x.checked_sub(y).is_some_and(|d| d.abs() <= tol) as u8 as f64
             }
             _ => 0.0,
         },
@@ -841,6 +843,27 @@ mod tests {
         assert_eq!(c.len(), 2, "{:?}", out.conflicts);
         assert_eq!(c.iter().map(|c| c.logical_id.as_str()).collect::<BTreeSet<_>>(), BTreeSet::from(["order:KND-4410", "order:\u{41a}ND-4410"]));
         assert_eq!(out.stats.confusable, 2);
+    }
+
+    /// SF-FR-11 / SF-FR-12: a numeric key part is its number. "7" declared as an integer in one
+    /// source and "7.00" declared as a decimal in another are one logical entity, not two
+    /// entities that each look missing from the other source.
+    #[test]
+    fn numeric_key_parts_ignore_trailing_zeros() {
+        let d = |s: &str| Value::dec(rust_decimal::Decimal::from_str_exact(s).unwrap(), None);
+        let out = run(&MatchInput {
+            entity_type: et(&[("erp", SourceMapping::default()), ("wms", SourceMapping::default())]),
+            records: vec![rec("e1", "erp", "7", &[("order_no", d("7"))]), rec("w1", "wms", "7.00", &[("order_no", d("7.00"))]), rec("w2", "wms", "70", &[("order_no", d("70"))])],
+            crosswalk: vec![],
+            fuzzy: None,
+            as_of: None,
+            parent_entity_type: None,
+        });
+        assert_eq!(out.entities.len(), 2, "{:?}", out.entities);
+        let seven = &out.entities["order:7"];
+        assert_eq!(seven.get("erp").map(Vec::len), Some(1), "{seven:?}");
+        assert_eq!(seven.get("wms").map(Vec::len), Some(1), "{seven:?}");
+        assert!(out.entities.contains_key("order:70"), "{:?}", out.entities);
     }
 
     /// Canonically equivalent keys (NFC and NFD) are reported as `canonically_equivalent_key`.

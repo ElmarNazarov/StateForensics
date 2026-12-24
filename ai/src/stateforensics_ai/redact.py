@@ -87,6 +87,9 @@ ID_KEYS = {
     "supporting_refs",
     "conflicting_refs",
 }
+# A plain evidence reference (schema._REF): anything else in an identifier (spaces, prose)
+# may be text planted in source data and is replaced by an opaque token.
+_PLAIN_REF = re.compile(r"^[A-Za-z0-9_.:|@/#=+-]{1,200}$")
 # Token digest alphabet: letters only, so a token never matches a digit-based pattern again.
 _LETTERS = str.maketrans("0123456789abcdef", "ghijklmnopabcdef")
 # Keys whose values are business data and must be replaced with typed placeholders.
@@ -127,6 +130,11 @@ class _Ids:
             out, n = pat.subn(repl, out)
             if n:
                 counts[name] += n
+        if not _PLAIN_REF.match(out):
+            # Free text inside an identifier (e.g. a causation ref or handler name carrying
+            # instructions) never reaches the provider; the whole id becomes a token.
+            counts["free_text_id"] += 1
+            out = self.token("ref", s)
         if out != s:
             self.reverse[out] = s
         return out

@@ -177,17 +177,81 @@ fn pipeline_results_are_pinned() {
     assert_eq!(got, golden());
 }
 
-/// Recorded from the pipeline before the memory changes; never edit these to make a change pass.
+/// Recorded from the pipeline before the memory changes, and re-recorded from main's pipeline
+/// (which has no streaming path) after the completeness-before-classification change: the earlier
+/// run's in-window agreements are PENDING_WINDOW instead of MATCHED, so the previous findings, their
+/// lineage and the revision numbers of this run's findings changed; categories and the result
+/// digest did not. Never edit these to make a change pass.
 fn golden() -> Value {
     json!({
         "by_category": {"AMBIGUOUS_IDENTITY": 120, "CONFIRMED_MISMATCH": 214, "MATCHED": 1074, "SOURCE_GAP": 212, "UNKNOWN_RULE": 40},
         "digest": "sha256:ed607023327baf15409583a6f76417b411d559568f75a13d34ae93ec8c05b61b",
         "findings": 1660,
-        "findings_sha256": "4e69024fda41fb15087ba6400153a4c09996bc81c0414b10b07006e5f6b96ec5",
-        "lineage_digest": "sha256:bf6b7bf14a2063eda343aef617e9f7a9ca0e39fe3b59cad70ffc75e8b75e5ab5",
+        "findings_sha256": "25baaa44ef8f467fbba26aafb6ff2a0d8e7314acf437096559d53fa83e6876e1",
+        "lineage_digest": "sha256:f22f0aea0a1212729f0d27778711f541f8cbf5467ba1b2fd05325ec2132daf1a",
         "matching_digests": ["sha256:f3a444dbcbdb020c4f7a459848e0cc9fc11acc2c5cc596f75f10d5402ea967e9"],
-        "previous_digest": "sha256:0fcec604720df14874a7f24ea0d060053cd9d004646cb9e2ca2da651fd730da2",
-        "response_sha256": "6907d0e6d54fc0ab147d0feda876704e99c91c96ced20025043ecf649224ba27",
+        "previous_digest": "sha256:2448f9ed6fba19d0970d775901e187d765d890a2751dc07e52516cb5e47eb000",
+        "response_sha256": "306d068eebded9d916639e670ad10377dbbe479e66e733f292ecc52ace1abaa3",
         "result_digest": "sha256:165d0616445fdcdcbc8cd56c3a6af336f233d1b3d7d433d6f2c4104c23233b1f"
     })
+}
+
+/// The per-entity (streaming) path and the path that keeps every view give the same
+/// reconciliation under the order and completeness semantics: time-ordered rows of a file whose
+/// clock-uncertainty intervals overlap (the latest value is unknown), an offset feed with a
+/// snapshot re-read (sampled history), and offset gaps that an entity's later change covers or
+/// does not.
+#[test]
+fn streaming_and_materialised_paths_agree_on_order_and_gap_semantics() {
+    let at = |p: &str, mut e: Value| {
+        e["partition"] = json!(p);
+        e
+    };
+    let erp =
+        |i: usize, id: &str, order: &str, qty: &str, t: &str| at("file:erp.csv", raw("erp", "order_line", i, id, "u", json!({"order_no": order, "line": "1", "qty": qty, "status": "APPROVED"}), t));
+    let wms = |i: usize, id: &str, op: &str, order: &str, qty: &str, t: &str| {
+        at("wp", raw("warehouse", "reservation", i, id, op, json!({"external_order_id": order, "line_no": "1", "reserved_qty": qty}), t))
+    };
+    let erp_rows = vec![
+        // SO1: two rows 400 ms apart with 1 s clock uncertainty: which quantity is latest is unknown
+        erp(1, "E1a", "SO1", "5", "2026-12-20T00:00:00Z"),
+        erp(2, "E1b", "SO1", "6", "2026-12-20T00:00:00.400Z"),
+        erp(3, "E2", "SO2", "4", "2026-12-20T00:00:00Z"),
+        erp(4, "E3", "SO3", "7", "2026-12-20T00:00:00Z"),
+        erp(5, "E4", "SO4", "8", "2026-12-20T00:00:00Z"),
+    ];
+    let wms_rows = vec![
+        wms(1, "W1", "u", "SO1", "6", "2026-12-20T00:00:01Z"),
+        // SO2: an update, then a snapshot re-read of the same entity (sampled history)
+        wms(2, "W2", "u", "SO2", "3", "2026-12-20T00:00:01Z"),
+        wms(7, "W2r", "r", "SO2", "4", "2026-12-20T00:00:02Z"),
+        // SO3: last change after the gap (offsets 3..5): the gap only hides older changes
+        wms(10, "W3", "u", "SO3", "7", "2026-12-20T00:00:01Z"),
+        // SO4: last change before the gap: its state may be hidden in the gap
+        wms(2, "W4", "u", "SO4", "8", "2026-12-20T00:00:01Z"),
+    ];
+    let (mut events, _) =
+        normalize("order_line", &["order_no", "line"], json!({"order_no": {"type": "id"}, "line": {"type": "id"}, "qty": {"type": "integer"}, "status": {"type": "string"}}), erp_rows);
+    events
+        .extend(normalize("reservation", &["external_order_id", "line_no"], json!({"external_order_id": {"type": "id"}, "line_no": {"type": "id"}, "reserved_qty": {"type": "integer"}}), wms_rows).0);
+    let (mut req, _) = dataset();
+    req["events"] = json!(events);
+    req["quarantined"] = json!([]);
+    req["snapshot_absent"] = json!([]);
+    req["completeness"] = json!({"erp": {"status": "complete"}, "crm": {"status": "complete"},
+        "warehouse": {"status": "gap", "note": "lost offsets", "offset_gaps": [{"partition": "wp", "from": "3", "to": "5"}], "beyond_gaps": {"status": "complete"}}});
+    let streamed = call(&req);
+    let mut views = req.clone();
+    views["include_views"] = json!(true);
+    let kept = call(&views);
+    assert_eq!(streamed["ok"]["reconcile"], kept["ok"]["reconcile"], "both paths reconcile alike");
+    assert_eq!(streamed["ok"]["digest"], kept["ok"]["digest"]);
+    let by: std::collections::BTreeMap<String, String> =
+        streamed["ok"]["reconcile"]["findings"].as_array().unwrap().iter().map(|f| (f["logical_id"].as_str().unwrap().to_string(), f["category"].as_str().unwrap().to_string())).collect();
+    let cat = |order: &str| by.iter().find(|(k, _)| k.contains(order)).map(|(_, c)| c.as_str()).unwrap_or("none").to_string();
+    assert_eq!(cat("SO1"), "SOURCE_GAP", "{by:?}");
+    assert_eq!(cat("SO3"), "MATCHED", "{by:?}");
+    assert_eq!(cat("SO4"), "SOURCE_GAP", "{by:?}");
+    let views = kept["ok"]["views"].as_array().map(Vec::len).unwrap_or(0);
+    assert!(views > 0, "the materialised run keeps its views");
 }
