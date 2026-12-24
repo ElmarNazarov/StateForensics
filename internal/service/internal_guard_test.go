@@ -301,7 +301,7 @@ func TestGuardUsablePlugin(t *testing.T) {
 	}
 	lab := domain.PluginManifest{Name: "labby", Version: "1.0.0", Kind: plugins.KindLabAdapter, Digest: digest, Approved: true, ConformanceDigest: "sha256:c", Actions: []string{"guard.retry@1"}}
 	put(lab)
-	if _, err := s.LabPlugin(ctx, "guard.retry@1"); guardCode(err) != CodeUnsupported {
+	if _, err := s.LabPlugin(ctx, "prj_a", "guard.retry@1"); guardCode(err) != CodeUnsupported {
 		t.Fatalf("lab plugin without a host: %v", err)
 	}
 }

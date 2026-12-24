@@ -37,7 +37,7 @@ export interface Finding {
 }
 export interface Hypothesis { id: string; kind: string; statement: string; evidence_class: string; origin: string; supporting_refs: string[]; missing_evidence: string[] }
 export interface RecoveryPlan {
-  id: string; project_id?: string; finding_ids: string[]; case_digest?: string; precondition_hash?: string; verdict: string; state: string; selected?: string;
+  id: string; project_id?: string; finding_ids: string[]; case_digest?: string; precondition_hash?: string; evidence_hash?: string; verdict: string; state: string; selected?: string;
   candidates?: unknown[] | null; rejected?: unknown[] | null; model_result?: Record<string, unknown>; approved_by?: string; approval_id?: string;
   expires_at?: string; created_by?: string; created_at?: string; live_state_warning?: string;
   cancelled_by?: string; cancelled_at?: string; cancel_reason?: string;

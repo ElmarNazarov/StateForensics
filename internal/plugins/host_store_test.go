@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/stateforensics/stateforensics/internal/domain"
+	"github.com/stateforensics/stateforensics/internal/lab/sdk"
 )
 
 // storeFakeRunner answers plugin requests in process, so the host's envelope, retry and
@@ -222,7 +223,14 @@ func TestStorePluginLoadRefusals(t *testing.T) {
 	if err := call(h, dirEntry); storeCode(err) != CodeArtifact || !strings.Contains(err.Error(), "regular file") {
 		t.Fatalf("directory entrypoint: %v", err)
 	}
-	if err := os.Symlink(filepath.Join(pd, "plugin.wasm"), filepath.Join(pd, "link.wasm")); err == nil {
+	// Creating the link needs privileges on some Windows hosts, and Wine cannot read back
+	// links it creates: the case runs wherever the link exists and is readable as a link.
+	link := filepath.Join(pd, "link.wasm")
+	if err := os.Symlink(filepath.Join(pd, "plugin.wasm"), link); err != nil {
+		t.Logf("symlink case skipped: %v", err)
+	} else if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Logf("symlink case skipped: the link cannot be read back here (%v)", err)
+	} else {
 		linked := m
 		linked.Entrypoint = "link.wasm"
 		if err := call(h, linked); storeCode(err) != CodeArtifact || !strings.Contains(err.Error(), "symlink") {
@@ -407,29 +415,46 @@ func TestStorePluginManifestPreflight(t *testing.T) {
 	}
 }
 
-func storeLabRequest(t *testing.T, p *LabProfile, method, path, body string) (int, map[string]any) {
+var storeLabSecret = []byte("synthetic-lab-secret-0123456789")
+
+// storeLabRequest calls the profile as the runner does: signed for project p1, trial t1
+// (run ids start with "t1-"), or unsigned when signed is false.
+func storeLabRequest(t *testing.T, p *LabProfile, method, path, body string, signed bool) (int, map[string]any) {
+	t.Helper()
+	return storeLabRequestAs(t, p, "p1", method, path, body, signed)
+}
+
+func storeLabRequestAs(t *testing.T, p *LabProfile, project, method, path, body string, signed bool) (int, map[string]any) {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	p.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if signed {
+		req.Header.Set(sdk.HeaderProject, project)
+		req.Header.Set(sdk.HeaderTrial, "t1")
+		req.Header.Set("Authorization", "Bearer "+sdk.Sign(storeLabSecret, project, "t1"))
+	}
+	p.ServeHTTP(rec, req)
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out
 }
 
 // The plugin-lab@1 profile validates every request and maps plugin outcomes to the lab
-// protocol's status codes; it never applies a direct state mutation (SF-FR-37).
+// protocol's status codes; it never applies a direct state mutation (SF-FR-37). Every call
+// but the handshake needs the per-trial signature, and a run is visible only to its project.
 func TestStorePluginLabProfileProtocol(t *testing.T) {
 	h, m, r := storeInstall(t, KindLabAdapter, nil)
-	p := &LabProfile{Host: h, MaxRuns: 1, Resolve: func(_ context.Context, adapter string) (domain.PluginManifest, error) {
+	p := &LabProfile{Host: h, MaxRuns: 1, Secret: storeLabSecret, Resolve: func(_ context.Context, _, adapter string) (domain.PluginManifest, error) {
 		if adapter != "set_status@1" {
 			return domain.PluginManifest{}, errors.New("unknown")
 		}
 		return m, nil
 	}}
 	req := func(method, path, body string) (int, map[string]any) {
-		return storeLabRequest(t, p, method, path, body)
+		return storeLabRequest(t, p, method, path, body, true)
 	}
-	if c, out := req("GET", "/v1/lab/profile", ""); c != 200 || out["profile"] != LabProfileName {
+	const ent = "order:lab-00000000000000a1"
+	if c, out := storeLabRequest(t, p, "GET", "/v1/lab/profile", "", false); c != 200 || out["profile"] != LabProfileName || out["auth"] != sdk.AuthScheme {
 		t.Fatalf("profile: %d %v", c, out)
 	}
 	for _, c := range []struct {
@@ -437,37 +462,48 @@ func TestStorePluginLabProfileProtocol(t *testing.T) {
 		status             int
 		code               string
 	}{
-		{"GET", "/v1/lab/unknown/path/here", "", 404, "NOT_FOUND"},
-		{"POST", "/v1/lab/" + strings.Repeat("r", 81) + "/reset", "{}", 404, "NOT_FOUND"},
+		{"GET", "/v1/lab/t1-unknown/path/here", "", 404, "NOT_FOUND"},
+		{"POST", "/v1/lab/t1-" + strings.Repeat("r", 118) + "/reset", "{}", 404, "NOT_FOUND"},
 		{"POST", "/v1/lab/bad.id/reset", "{}", 404, "NOT_FOUND"},
-		{"POST", "/v1/lab/run1/reset", "{", 400, "INVALID_INPUT"},
-		{"POST", "/v1/lab/run1/reset", `{"entities":[{"status":"X"}]}`, 400, "INVALID_INPUT"},
-		{"GET", "/v1/lab/run1/state", "", 404, "NOT_FOUND"},
+		{"POST", "/v1/lab/t1-run1/reset", "{", 400, "INVALID_INPUT"},
+		{"POST", "/v1/lab/t1-run1/reset", `{"entities":[{"status":"X"}]}`, 400, "INVALID_INPUT"},
+		{"POST", "/v1/lab/t1-run1/reset", `{"entities":[{"logical_id":"o1"}]}`, 400, "INVALID_INPUT"},
+		{"POST", "/v1/lab/other-run1/reset", `{"entities":[]}`, 401, "UNAUTHENTICATED"},
+		{"GET", "/v1/lab/t1-run1/state", "", 404, "NOT_FOUND"},
 	} {
 		if s, out := req(c.method, c.path, c.body); s != c.status || out["code"] != c.code {
 			t.Errorf("%s %s: %d %v", c.method, c.path, s, out)
 		}
 	}
-	if c, out := req("POST", "/v1/lab/run1/reset", `{"entities":[{"logical_id":"o1","status":"NEW"},{"logical_id":"o1","status":"NEW"}]}`); c != 200 || out["entities"] != float64(2) {
+	reset := `{"entities":[{"logical_id":"` + ent + `","status":"NEW"},{"logical_id":"` + ent + `","status":"NEW"}]}`
+	if c, out := storeLabRequest(t, p, "POST", "/v1/lab/t1-run1/reset", reset, false); c != 401 || out["code"] != "UNAUTHENTICATED" {
+		t.Fatalf("unsigned reset: %d %v", c, out)
+	}
+	if c, out := req("POST", "/v1/lab/t1-run1/reset", reset); c != 200 || out["entities"] != float64(2) {
 		t.Fatalf("reset: %d %v", c, out)
 	}
-	if c, out := req("POST", "/v1/lab/run2/reset", `{"entities":[]}`); c != 429 || out["code"] != "RESOURCE_LIMIT" {
+	if c, out := req("POST", "/v1/lab/t1-run2/reset", `{"entities":[]}`); c != 429 || out["code"] != "RESOURCE_LIMIT" {
 		t.Fatalf("run limit: %d %v", c, out)
 	}
-	act := `{"logical_id":"o1","params":{"status":"SHIPPED"},"idempotency_key":"k1"}`
+	if c, out := storeLabRequestAs(t, p, "p2", "GET", "/v1/lab/t1-run1/state", "", true); c != 404 || out["code"] != "NOT_FOUND" {
+		t.Fatalf("another project's run: %d %v", c, out)
+	}
+	act := `{"logical_id":"` + ent + `","params":{"status":"SHIPPED"},"idempotency_key":"k1"}`
 	for _, c := range []struct {
 		path, body string
 		status     int
 		code       string
 	}{
-		{"/v1/lab/run1/actions/set_status@1", "{", 400, "INVALID_INPUT"},
-		{"/v1/lab/run1/actions/direct_write@1", act, 403, "POLICY_DENIED"},
-		{"/v1/lab/run1/actions/other@1", act, 404, "UNSUPPORTED"},
-		{"/v1/lab/run9/actions/set_status@1", act, 404, "NOT_FOUND"},
-		{"/v1/lab/run1/actions/set_status@1", `{"logical_id":"o9"}`, 409, "CONFLICT"},
+		{"/v1/lab/t1-run1/actions/set_status@1", "{", 400, "INVALID_INPUT"},
+		{"/v1/lab/t1-run1/actions/direct_write@1", act, 403, "POLICY_DENIED"},
+		{"/v1/lab/t1-run1/actions/other@1", act, 404, "UNSUPPORTED"},
+		{"/v1/lab/t1-run9/actions/set_status@1", act, 404, "NOT_FOUND"},
+		{"/v1/lab/t1-run1/actions/set_status@1", `{"logical_id":"order:lab-00000000000000a9"}`, 409, "CONFLICT"},
+		{"/v1/lab/t1-run1/actions/set_status@1", `{"logical_id":"` + ent + `","after":["k0"]}`, 409, "CONFLICT"},
+		{"/v1/lab/t1-run1/actions/set_status@1", `{"logical_id":"` + ent + `","precondition_digest":"sha256:00"}`, 409, "CONFLICT"},
 	} {
 		if s, out := req("POST", c.path, c.body); s != c.status || out["code"] != c.code {
-			t.Errorf("POST %s: %d %v", c.path, s, out)
+			t.Errorf("POST %s %s: %d %v", c.path, c.body, s, out)
 		}
 	}
 	// Plugin outcomes.
@@ -485,22 +521,28 @@ func TestStorePluginLabProfileProtocol(t *testing.T) {
 		{"crash", nil, errors.New("sandbox failed"), 502, "PLUGIN_ERROR"},
 	} {
 		r.handle, r.err = c.handle, c.err
-		if s, out := req("POST", "/v1/lab/run1/actions/set_status@1", `{"logical_id":"o1"}`); s != c.status || out["code"] != c.code {
+		if s, out := req("POST", "/v1/lab/t1-run1/actions/set_status@1", `{"logical_id":"`+ent+`"}`); s != c.status || out["code"] != c.code {
 			t.Errorf("%s: %d %v", c.name, s, out)
 		}
 	}
 	r.handle, r.err = storeLabPlugin(m), nil
-	if c, out := req("POST", "/v1/lab/run1/actions/set_status@1", act); c != 200 || out["applied"] != true {
+	if c, out := req("POST", "/v1/lab/t1-run1/actions/set_status@1", act); c != 200 || out["applied"] != true {
 		t.Fatalf("apply: %d %v", c, out)
 	}
-	c, out := req("GET", "/v1/lab/run1/state", "")
+	c, out := req("GET", "/v1/lab/t1-run1/state", "")
 	if c != 200 || out["ledger"].(map[string]any)["k1"] != float64(1) || len(out["outbound"].([]any)) != 1 || len(out["entities"].([]any)) != 1 {
 		t.Fatalf("state: %d %v", c, out)
 	}
-	if c, _ := req("DELETE", "/v1/lab/run1", ""); c != 204 {
+	if c, _ := storeLabRequestAs(t, p, "p2", "DELETE", "/v1/lab/t1-run1", "", true); c != 204 {
+		t.Fatalf("delete by another project: %d", c)
+	}
+	if c, _ := req("GET", "/v1/lab/t1-run1/state", ""); c != 200 {
+		t.Fatalf("another project must not delete the run: %d", c)
+	}
+	if c, _ := req("DELETE", "/v1/lab/t1-run1", ""); c != 204 {
 		t.Fatalf("delete: %d", c)
 	}
-	if c, _ := req("GET", "/v1/lab/run1/state", ""); c != 404 {
+	if c, _ := req("GET", "/v1/lab/t1-run1/state", ""); c != 404 {
 		t.Fatalf("deleted run state: %d", c)
 	}
 }
