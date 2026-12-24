@@ -26,22 +26,27 @@ func main() {
 	slog.SetDefault(telemetry.NewJSONLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	rt, err := sfrt.Open(ctx, sfrt.Options{})
-	if err != nil {
+	if err := run(ctx); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
+	}
+}
+
+// run serves jobs until ctx is cancelled and the workers have drained.
+func run(ctx context.Context) error {
+	rt, err := sfrt.Open(ctx, sfrt.Options{})
+	if err != nil {
+		return err
 	}
 	defer rt.Close()
 	flush, err := daemon.Observe(ctx, "worker", rt.Svc, true)
 	if err != nil {
-		slog.Error("fatal", "err", err)
-		os.Exit(1)
+		return err
 	}
 	defer flush()
 	// Metrics (and /healthz) on SF_METRICS_LISTEN; SF_HEALTH_LISTEN keeps serving /healthz.
 	if err := daemon.ServeProcessMetrics(ctx, rt.Svc); err != nil {
-		slog.Error("fatal", "err", err)
-		os.Exit(1)
+		return err
 	}
 	if addr := os.Getenv("SF_HEALTH_LISTEN"); addr != "" {
 		mux := http.NewServeMux()
@@ -63,4 +68,5 @@ func main() {
 	}
 	daemon.Worker(ctx, rt.Svc, "worker-"+host, daemon.EnvInt("SF_WORKER_CONCURRENCY", 4))
 	slog.Info("worker drained")
+	return nil
 }
