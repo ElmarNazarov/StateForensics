@@ -42,6 +42,10 @@ pub struct Experiment {
     pub trial_id: String,
     pub reproduced: bool,
     pub profile: String,
+    /// Fixture version of the lab profile the experiment ran on: the result holds for that
+    /// fixture only.
+    #[serde(default)]
+    pub fixture_version: String,
 }
 
 /// How the divergence point relates to the other candidates.
@@ -91,6 +95,9 @@ pub struct Explanation {
 }
 
 const FAILURE_STATES: &[&str] = &["FAILED", "ERROR", "REJECTED", "DEAD_LETTER", "PARTIAL_FAILURE"];
+/// Hypothesis kinds that do not claim a mechanism for the difference (or argue against one):
+/// an experiment never raises them to EXPERIMENT_SUPPORTED.
+const NOT_MECHANISM_CLAIMS: &[&str] = &["redelivery", "late_or_pending", "rule_gap", "identity_ambiguity", "unknown_cause"];
 
 fn hyp(finding: &Finding, kind: &str, class: EvidenceClass, statement: String) -> Hypothesis {
     Hypothesis {
@@ -178,7 +185,10 @@ pub fn explain_case(finding: &Finding, g: &Graph, experiments: &[Experiment]) ->
                     && e.conflict_flags.is_empty()
                     && causal.contains(e.src.as_str())
                     && causal.contains(e.dst.as_str())
-                    && (failures.contains(&e.dst.as_str()) || failures.contains(&e.src.as_str()))
+                    // The failure is the effect of a non-failed upstream event. An edge leaving the
+                    // failure (a retry caused by the failed event) says nothing about its cause.
+                    && failures.contains(&e.dst.as_str())
+                    && !failures.contains(&e.src.as_str())
             })
             .collect();
         let (class, why) = if linked.is_empty() {
@@ -213,16 +223,24 @@ pub fn explain_case(finding: &Finding, g: &Graph, experiments: &[Experiment]) ->
         out.push(h);
     }
 
-    // 2. Duplicate processing: one upstream event with several downstream effects in a mismatched source.
+    // 2. Duplicate processing: one upstream event with several downstream effects in a
+    // mismatched source, over observed unflagged edges, where the effects repeat one effect
+    // (same operation, status and handler). Two different effects (RESERVED then SHIPPED) of
+    // one cause are a workflow, not a duplicate.
     let mut duplicate_effects: Vec<(String, String)> = Vec::new();
     if actual_high {
-        let mut fanout: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for e in g.edges.iter().filter(|e| e.edge_kind == EdgeKind::ExplicitCausation && e.confidence == "observed") {
+        let handler_of: BTreeMap<&str, &str> = g.edges.iter().filter(|e| e.edge_kind == EdgeKind::HandledBy).map(|e| (e.src.as_str(), e.dst.as_str())).collect();
+        let effect_key = |id: &str| {
+            let attr = |k: &str| nodes.get(id).and_then(|n| n.attrs.get(k)).cloned();
+            (attr("op"), attr("status"), handler_of.get(id).map(|h| h.to_string()))
+        };
+        let mut fanout: BTreeMap<(&str, _), Vec<&str>> = BTreeMap::new();
+        for e in g.edges.iter().filter(|e| e.edge_kind == EdgeKind::ExplicitCausation && e.confidence == "observed" && e.conflict_flags.is_empty() && !e.is_ambiguous()) {
             if entity_events.contains(e.dst.as_str()) && nodes.get(e.dst.as_str()).and_then(|n| n.source.as_ref()).is_some_and(|s| mismatched_sources.contains(s)) {
-                fanout.entry(e.src.as_str()).or_default().push(e.dst.as_str());
+                fanout.entry((e.src.as_str(), effect_key(&e.dst))).or_default().push(e.dst.as_str());
             }
         }
-        for (cause, effects) in fanout.iter().filter(|(_, v)| v.len() > 1) {
+        for ((cause, _), effects) in fanout.iter().filter(|(_, v)| v.len() > 1) {
             let mut h = hyp(
                 finding,
                 "duplicate_processing",
@@ -306,10 +324,31 @@ pub fn explain_case(finding: &Finding, g: &Graph, experiments: &[Experiment]) ->
         out.push(h);
     }
 
+    // A graph cut at its bound may miss conflicting evidence (a later recovery, another
+    // cause): no rule-based mechanism on it is definitive.
+    if g.truncated {
+        for h in out.iter_mut() {
+            if h.evidence_class == EvidenceClass::MechanismSupported {
+                h.evidence_class = EvidenceClass::Correlated;
+                h.statement.push_str(" [graph truncated at its bound: not definitive]");
+            }
+            h.missing_evidence.push("evidence beyond the truncated graph bound (raise the bound or narrow the focus)".into());
+        }
+    }
+
+    // A reproduced experiment supports only a hypothesis that claims the mechanism it tested.
+    // Hypotheses that argue the mechanism does not explain the difference (redelivery is
+    // deduplicated) or that state a fact about the data (pending, rule or identity gaps) are
+    // not upgraded; the trial is recorded against them as conflicting evidence instead.
     for x in experiments.iter().filter(|x| x.reproduced) {
+        let fixture = if x.fixture_version.is_empty() { String::new() } else { format!(", fixture {}", x.fixture_version) };
         for h in out.iter_mut().filter(|h| h.kind == x.hypothesis_kind) {
+            if NOT_MECHANISM_CLAIMS.contains(&h.kind.as_str()) {
+                h.conflicting_refs.push(format!("trial:{}", x.trial_id));
+                continue;
+            }
             h.evidence_class = EvidenceClass::ExperimentSupported;
-            h.statement = format!("{} — reproduced by controlled lab intervention {} on fixture profile {} (not a historical fact)", h.statement, x.trial_id, x.profile);
+            h.statement = format!("{} — reproduced by controlled lab intervention {} on fixture profile {}{fixture} (not a historical fact)", h.statement, x.trial_id, x.profile);
             h.supporting_refs.push(format!("trial:{}", x.trial_id));
         }
     }

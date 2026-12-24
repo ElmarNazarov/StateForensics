@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -130,6 +131,11 @@ func (s *Service) completenessAt(ctx context.Context, project string, names []st
 	return out, missing, nil
 }
 
+// hasWhole reports a gap of the whole source (not scoped to an entity type).
+func hasWhole(gaps []domain.Gap) bool {
+	return slices.ContainsFunc(gaps, func(g domain.Gap) bool { return g.EntityType == "" })
+}
+
 func (s *Service) sourceCompleteness(src domain.Source, hist []domain.CompletenessState, gaps []domain.Gap, c, k time.Time) map[string]any {
 	m := map[string]any{"clock_uncertainty_ms": src.Spec.Time.ClockUncertaintyMs}
 	if src.Spec.Time.AllowedLateSeconds > 0 {
@@ -167,6 +173,10 @@ func (s *Service) sourceCompleteness(src domain.Source, hist []domain.Completene
 	// Gaps known at k that affect the cutoff: the whole source, or one entity type.
 	whole := map[string]int{}
 	byType := map[string]map[string]int{}
+	// Whole-source gaps that are offset ranges of one partition (lost offsets, retention, a
+	// change missing inside a CDC transaction), and the remaining gaps.
+	var offsetGaps []map[string]string
+	var rest []domain.Gap
 	for _, g := range gaps {
 		e := gapEffect(g, c, k)
 		if e == "" {
@@ -174,8 +184,16 @@ func (s *Service) sourceCompleteness(src domain.Source, hist []domain.Completene
 		}
 		if g.EntityType == "" {
 			whole[e]++
+			if kind := gapKind(g); e == "gap" && g.Partition != "" && (kind == GapOffsetDiscontinuity || kind == GapRetention) {
+				if _, err := strconv.ParseInt(g.To, 10, 64); err == nil {
+					offsetGaps = append(offsetGaps, map[string]string{"partition": g.Partition, "from": g.From, "to": g.To})
+					continue
+				}
+			}
+			rest = append(rest, g)
 			continue
 		}
+		rest = append(rest, g)
 		if byType[g.EntityType] == nil {
 			byType[g.EntityType] = map[string]int{}
 		}
@@ -214,6 +232,18 @@ func (s *Service) sourceCompleteness(src domain.Source, hist []domain.Completene
 		m["status"], m["note"] = "unknown", "no read of the source was recorded by the knowledge time"
 	case len(whole) > 0:
 		m["status"], m["note"] = gapStatus(whole)
+		// Only offset gaps: the engine may read an entity whose last change follows every
+		// gap of its partition with the completeness the source has apart from them.
+		if len(offsetGaps) > 0 && whole["accepted_loss"] == 0 && !hasWhole(rest) {
+			beyond := s.sourceCompleteness(src, hist, rest, c, k)
+			b := map[string]any{"status": beyond["status"]}
+			for _, f := range []string{"watermark", "as_of"} {
+				if v, ok := beyond[f]; ok {
+					b[f] = v
+				}
+			}
+			m["offset_gaps"], m["beyond_gaps"] = offsetGaps, b
+		}
 	case purgedWhole != "":
 		m["status"], m["note"] = "gap", "retention purged superseded history up to "+purgedWhole+"; the cutoff predates it"
 	case read == "declared-complete" || read == "snapshot-boundary":
