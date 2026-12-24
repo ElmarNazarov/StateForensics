@@ -141,7 +141,7 @@ keyboard-only review test with `just web-e2e`.
 
 ## Key results
 
-Measured with the repository's own benchmarks on **one 8-CPU / 15.6 GiB machine**, not on the
+Measured with the repository's own benchmarks on **one machine with 8 CPUs and at most 15.6 GiB of memory**, not on the
 reference machines or clusters of the specification. Every number links to its artifact in
 [benchmarks/results](benchmarks/results). None of it has been checked by an independent reviewer.
 
@@ -149,34 +149,42 @@ reference machines or clusters of the specification. Every number links to its a
 
 | What was measured | Result | Target | Artifact |
 |---|---|---|---|
-| Category agreement on 104 labelled cases (80 public, 24 locked holdout; suite v2, where a partly read feed is a source gap as the specification requires; [versions](benchmarks/README.md#suite-versions-and-locked-holdouts)) | **100 %** (104 of 104) | — | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Category agreement on 104 labelled cases (80 public, 24 locked holdout; suite v2, where a partly read feed is a source gap as the specification requires; [versions](benchmarks/README.md#suite-versions-and-locked-holdouts)) | **100 %** (104 of 104; suite v1 with the same engine: 97 of 104) | — | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
 | False `CONFIRMED` where data was incomplete, ambiguous, pending or unknown | **0** (a naive key join: 20) | 0 | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Confirmed-mismatch precision / recall | **1.000** / **1.000** | — | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
 | Correct cause where the evidence supports one | **20 of 20** | ≥ 70 % | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
 | Feasible fixes reaching `LAB_VERIFIED` / false `LAB_VERIFIED` | **8 of 8** / **0** | ≥ 70 % / 0 | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
 | Effects outside the lab | **0** | 0 | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
-| Signed bundles that replay offline to the same result | **105 of 105** | ≥ 95 % | [replay](benchmarks/results/replay-all-20261222T101722Z.md) |
+| Signed bundles that replay offline to the same result | **127 of 127** | ≥ 95 % | [replay](benchmarks/results/replay-all-20261224T153115Z.md) |
 | Fuzzy matching precision on the locked holdout | **1.0000** (95 % CI 0.9854–1.0000; recall 0.949) | ≥ 0.95 | [fuzzy](benchmarks/results/sfbench-fuzzy-holdout-20261221T235704Z.md) |
 
 These cases come from the project's own generator, so they test new data, not new kinds of failure.
-To check that, 30 cases in 10 failure families the generator does not produce were written by hand
-and locked before the first run ([method](docs/bench/unseen-holdout.md)). **Blind, the engine gave 8
-wrong definitive verdicts out of 49** ([artifact](benchmarks/results/sfbench-unseen-20261222T094354Z.md)).
-After the defects it found were fixed, a re-run, which is no longer blind, gave 0 wrong verdicts out
-of 38 on the cases whose answer the inputs make knowable, while often abstaining: 63.5 % of entities
-correct ([artifact](benchmarks/results/sfbench-unseen-post-fix-20261222T101425Z.md)). The corpus was
-written inside the project, not by an outside party.
+Suite v2 labels every record of a partly read feed `SOURCE_GAP`, as the specification requires;
+the original suite v1 labelled agreeing records there `MATCHED` and stays runnable as history.
+
+To test new kinds of failure, two corpora were written by hand and locked before their first run.
+**v1** has 30 cases in 10 failure families the generator does not produce ([method](docs/bench/unseen-holdout.md)):
+**blind, the engine gave 8 wrong definitive verdicts out of 49** ([artifact](benchmarks/results/sfbench-unseen-20261222T094354Z.md)).
+After the defects were fixed, the latest re-run, which is no longer blind, gives 3 wrong verdicts
+out of 32, all on one case whose answer the inputs cannot reveal, and gets 50.6 % of entities right
+because it often abstains ([artifact](benchmarks/results/sfbench-unseen-post-fix-20261224T125227Z.md)).
+**v2** has 39 cases in 11 families ([method](docs/bench/unseen-holdout-v2.md)): blind 8 wrong out of
+68 ([artifact](benchmarks/results/sfbench-unseen-v2-20261224T122509Z.md)); after fixes (not blind) 1 out of 61, again on
+a case whose answer is not knowable, with 95.7 % of entities right ([artifact](benchmarks/results/sfbench-unseen-v2-post-fix-20261224T125256Z.md)).
+So the target of zero wrong definitive verdicts on a curated suite (SF-NFR-06) is **not met yet**.
+Both corpora were written inside the project, not by an outside party.
 
 **Performance and operations**
 
 | Target (requirement) | Measured | Status |
 |---|---|---|
-| 1M rows per side in ≤ 10 min on 32 GiB (SF-NFR-01) | 500k rows per side in 150.9 s; the 1M run ran out of memory on this 15.6 GiB machine ([artifact](benchmarks/results/nfr01-scale-500000-20261221T200034Z.md)) | **Missed here**; reference machine not used |
+| 1M rows per side in ≤ 10 min on 8 vCPU / 32 GiB (SF-NFR-01) | 173.6 s with 8 CPUs and a 12 GiB memory limit, every planted mismatch found ([artifact](benchmarks/results/nfr01-scale-1000000-20261224T153549Z.md)); 197.2 s in an earlier run under higher host load ([artifact](benchmarks/results/nfr01-scale-1000000-20261224T125330Z.md)) | **Met** on a machine smaller than the reference |
 | 5k events/s for 15 min on 3 nodes (SF-NFR-03) | 5002.8 events/s for 905 s, no loss ([artifact](benchmarks/results/nfr03-stream-20261221T204504Z.json)) | Single-host simulation, not 3 nodes |
 | Event to classification p95 ≤ 10 s (SF-NFR-04) | 8.5 s with 100k background lines ([artifact](benchmarks/results/nfr04-latency-100000-20261221T203346Z.md)); an earlier run on a heavily loaded host: 12.7 s ([artifact](benchmarks/results/nfr04-latency-100000-20261221T201805Z.md)) | Not at the team reference load |
 | API p95 ≤ 500 ms at 50 clients (SF-NFR-16) | 92 ms ([artifact](benchmarks/results/nfr16-api-50c-20261221T201939Z.md)) | Met on one node |
-| A crashed worker's job is taken over in ≤ 5 min (SF-NFR-17) | 31.1 s ([artifact](benchmarks/results/sfops-20261221T192838Z.md)) | Met |
-| Backup RPO ≤ 15 min, restore ≤ 2 h (SF-NFR-18) | RPO bound 604 s, restore 1.9 s ([artifact](benchmarks/results/sfops-20261221T192838Z.md)) | Small dataset only |
-| Coverage ≥ 85 % of critical engine parts (SF-NFR-19) | Critical set 90.5 %; Go overall 71.0 % ([artifact](benchmarks/results/coverage-20261221.json)) | Scope needs acceptance |
+| A crashed worker's job is taken over in ≤ 5 min (SF-NFR-17) | 31.1 s ([artifact](benchmarks/results/sfops-20261221T192838Z.md)); on a multi-node kind cluster, all jobs done 99 s after a node was killed ([artifact](benchmarks/results/helm-multinode-20261224T123232Z.json)) | Met |
+| Backup RPO ≤ 15 min, restore ≤ 2 h (SF-NFR-18) | PostgreSQL + S3, up to a quarter of the reference data: RPO bound 611 s, restore 81.2 s; full size extrapolated to RPO 652 s, restore 425 s ([artifact](benchmarks/results/nfr18-backup-pg-s3-20261224T122734Z.md)) | Full size extrapolated, not measured |
+| Coverage ≥ 85 % of critical engine parts (SF-NFR-19) | Critical set 92.8 %; Go 93.3 %, Rust 91.9 %, web 99.4 %, Python 87.3 % ([artifact](benchmarks/results/coverage-20261224.json)) | Met |
 
 The status of every requirement is in [specs/revision-manifest.json](specs/revision-manifest.json); each
 feature folder in [specs/](specs/) lists its requirements and tests.
@@ -339,20 +347,25 @@ knowledge-time cutoffs ([ADR-0004](docs/adr/0004-knowledge-time-cutoffs.md)) and
 
 ## Project status
 
-**Version 0.9.0, not released.** Of the 108 tracked requirements, 95 are verified by tests on
-synthetic data, 11 are implemented but not fully verified, and 2 are still open: independent
-acceptance and the release gate that depends on it. No requirement is marked *accepted*, because
-acceptance needs an independent reviewer. The main gaps, stated plainly:
+**Version 0.9.0, release candidate, not released.** Of the 108 tracked requirements, 94 are verified
+by tests or measurements on synthetic data, 12 are implemented but not fully verified, and 2 are
+still open: independent acceptance and the release gate that depends on it. No requirement is marked
+*accepted*, because acceptance needs an independent reviewer; two independent AI-assisted audits are
+recorded as review evidence, not as acceptance. The main gaps, stated plainly:
 
-- The 1M-rows-per-side target (SF-NFR-01) was **missed** on the 15.6 GiB test machine (out of
-  memory); the 32 GiB reference machine was not used.
-- The 3-node streaming target was simulated on one host, and latency was not measured at the team
-  reference load.
-- RabbitMQ and Debezium are tested with fixtures only, OTLP reads export files only, and opaque REST
-  delta tokens are recorded but not followed. Real customer systems have never been used, and must
-  not be used, as fixtures.
+- Zero wrong definitive verdicts on a curated suite (SF-NFR-06) is **not met**: the hand-authored
+  holdouts still show 3 (v1) and 1 (v2), on cases whose answer the inputs cannot reveal.
+- Streaming reconciliation re-evaluates the whole ledger per run; it is not incremental per entity
+  (SF-FR-18).
+- The 3-node streaming target was simulated on one host, latency was not measured at the team
+  reference load, and backup at the full reference size is extrapolated, not measured.
+- The master specification and constitution are approved by the owner, recorded on the owner's
+  written instruction of 2026-12-24, after implementation; no independent person has accepted
+  anything yet.
+- The Debezium MySQL envelope is tested with fixtures only, and OTLP reads export files only. Real
+  customer systems have never been used, and must not be used, as fixtures.
 - No release has been tagged or published yet.
-- The unseen-failure holdout was written inside the project, and its post-fix run is not blind.
+- The unseen-failure holdouts were written inside the project, and their post-fix runs are not blind.
 
 The complete list is in [Known limits](docs/guides/known-limits.md), and the status of every
 requirement is in [specs/revision-manifest.json](specs/revision-manifest.json).

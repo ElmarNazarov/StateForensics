@@ -27,8 +27,9 @@ No item is `accepted` yet: acceptance needs an independent reviewer (SD-08).
 - Catalog validation runs when a plan is created, not when a rule set is created.
 - The lab fixtures are in-memory models of a system (`compose-demo@1`, `shipping-demo@1`),
   not separate deployed ERP/warehouse services. Lab network isolation is tested at runtime for
-  Compose (`just lab-isolation-check`); the Helm NetworkPolicy is only checked as rendered,
-  not on a live cluster with a policy-enforcing CNI.
+  Compose (`just lab-isolation-check`) and for the Helm NetworkPolicy on a multi-node kind
+  cluster with Calico (`just helm-multinode`, CI job `helm-multinode`, 26/26 probes in
+  `benchmarks/results/helm-multinode-20261224T123232Z.json`); not on a production cluster.
 - The second lab profile is deployed by Compose, not by the Helm chart.
 - MCP exposes the manifest and experiments through the existing read-only evidence tools
   (`get_recovery_evidence`, `get_evidence_timeline`); the §9 tool list is unchanged.

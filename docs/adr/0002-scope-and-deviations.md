@@ -1,6 +1,8 @@
 # ADR-0002: Scope and stack deviations for the first complete build
 
-Status: accepted for the first build; to be revisited before a team-profile release.
+Status: accepted. The two remaining stack deviations (lease queue instead of Temporal; Rust
+engine instead of DuckDB and Apache Arrow) are accepted by the owner on 2026-12-24, recorded on
+the owner's written instruction of 2026-12-24 (see the update of that date below).
 Date: 2026-12-20
 
 ## Context
@@ -91,4 +93,22 @@ Still deviating, pending an owner decision (accept the deviation or build it):
 ## Update: lease queue proposed for owner decision
 
 The lease-based queue that replaces Temporal is proposed as the specified design in
-[RFC 0001](../rfcs/0001-lease-queue-instead-of-temporal.md), which awaits the owner's decision.
+[RFC 0001](../rfcs/0001-lease-queue-instead-of-temporal.md), which was proposed for the owner's decision on 2026-12-22.
+
+## Update 2026-12-24: owner decision on the remaining deviations
+
+Accepted by the owner on 2026-12-24; recorded on the owner's written instruction of
+2026-12-24, by which the owner asked that everything required from the owner be done on the
+owner's behalf ([decision record](../../specs/001-governance/decisions.md), OD-5). There is
+no signature, and the record does not claim a line-by-line review by the owner.
+
+- **Durable jobs** stay on the lease-based queue in the metadata store instead of Temporal
+  ([RFC 0001](../rfcs/0001-lease-queue-instead-of-temporal.md), accepted on the same date).
+- **Analytics** stay in the Rust engine over JSON lines with exact decimal strings instead of
+  DuckDB and Apache Arrow. Parquet is used for bundle tables, and ClickHouse remains an
+  optional derived index, never the source of truth.
+
+The product purpose is unchanged: read-only evidence collection, deterministic reconciliation,
+evidence-based explanation and lab-only recovery rehearsal. Section 6 of the master
+specification is kept byte for byte and still names Temporal, DuckDB and Arrow; this ADR and
+RFC 0001 are the recorded amendments. Adopting Temporal or DuckDB later needs a new RFC.

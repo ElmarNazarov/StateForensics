@@ -9,7 +9,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SF-FR-29 — verified
 - [x] SF-FR-30 — verified
 - [x] SF-FR-32 — verified
-- [x] SF-NFR-13 — verified (SQL READ ONLY runs against live PostgreSQL and MySQL (CI job sql-live) and the Compose lab network is probed at runtime (CI job lab-isolation). The Helm NetworkPolicy is checked as rendered only, not enforced on a live cluster.)
+- [x] SF-NFR-13 — verified (SQL READ ONLY runs against live PostgreSQL and MySQL (CI job sql-live) and the Compose lab network is probed at runtime (CI job lab-isolation). The Helm NetworkPolicy is enforced on a multi-node kind cluster with Calico (CI job helm-multinode): 26/26 probes as expected; the lab and the lab workers reach neither the connector, the API, a source endpoint nor the internet, and lab workers get no source credentials (helm-multinode-20261224T123232Z.json). kind on one Docker host, not a production cluster.)
 - [x] SF-T-24 — verified
 - [x] SF-T-25 — verified
 - [x] SF-T-26 — verified
