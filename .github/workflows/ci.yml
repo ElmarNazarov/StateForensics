@@ -355,3 +355,13 @@ jobs:
         with: { python-version: "3.12" }
       - run: pip install pyyaml
       - run: python scripts/spec/test_layout.py
+
+  stream-live:
+    # Live read-only tests of the stream adapters against throwaway local containers: the
+    # RabbitMQ mirror queue (business queue never consumed, ack only after commit, crash
+    # redelivery without duplicates) and a real Debezium pipeline (PostgreSQL 17 logical
+    # replication, Debezium 3.3 on Kafka Connect, Redpanda). Same as just go-test-stream-live.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sh scripts/dev/stream-live.sh all

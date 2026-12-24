@@ -292,3 +292,15 @@ bench-unseen-check: engine
 # Unit tests of the adapters/ and labs/ catalog drift check (scripts/spec/layout.py, run by spec-check).
 spec-layout-test:
     {{spec_run}} test_layout.py
+
+# Live read-only tests of the stream adapters against throwaway containers (removed on exit):
+# the RabbitMQ mirror queue (rabbitmq:4.0.9) and a real Debezium pipeline (PostgreSQL 17,
+# Debezium 3.3 on Kafka Connect, Redpanda). Same script as the CI job stream-live.
+go-test-rabbitmq:
+    sh scripts/dev/stream-live.sh rabbit
+
+go-test-debezium:
+    sh scripts/dev/stream-live.sh debezium
+
+go-test-stream-live:
+    sh scripts/dev/stream-live.sh all
