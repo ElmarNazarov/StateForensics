@@ -42,6 +42,13 @@ func (p *storeLabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.inner.ServeHTTP(w, r)
 }
 
+// seen returns a copy of the calls received so far (the handler runs on server goroutines).
+func (p *storeLabProxy) seen() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.calls...)
+}
+
 func storeLabRunner(t *testing.T, p *storeLabProxy) *Runner {
 	t.Helper()
 	p.inner = NewFixture(Fixtures()[Profile](), testSecret)
@@ -86,10 +93,11 @@ func TestStoreLabRunnerFailsOnAnyLabCallFailure(t *testing.T) {
 		if err := do(storeLabRunner(t, clean)); err != nil {
 			t.Fatalf("%s without failures: %v", kind, err)
 		}
-		if len(clean.calls) < 5 {
-			t.Fatalf("%s made only %d lab calls", kind, len(clean.calls))
+		cleanCalls := clean.seen()
+		if len(cleanCalls) < 5 {
+			t.Fatalf("%s made only %d lab calls", kind, len(cleanCalls))
 		}
-		for i, call := range clean.calls {
+		for i, call := range cleanCalls {
 			for _, drop := range []bool{false, true} {
 				p := &storeLabProxy{failAt: i + 1, drop: drop}
 				err := do(storeLabRunner(t, p))
@@ -101,7 +109,8 @@ func TestStoreLabRunnerFailsOnAnyLabCallFailure(t *testing.T) {
 				}
 				// The HTTP client transparently retries an idempotent GET whose reused connection
 				// was dropped; a retried call that then succeeded is a complete answer.
-				retried := drop && strings.HasPrefix(call, http.MethodGet) && len(p.calls) > i+1 && p.calls[i+1] == call
+				calls := p.seen()
+				retried := drop && strings.HasPrefix(call, http.MethodGet) && len(calls) > i+1 && calls[i+1] == call
 				if err == nil && !retried {
 					t.Errorf("%s: failure of call %d %q (drop=%v) was not reported", kind, i+1, call, drop)
 				}
