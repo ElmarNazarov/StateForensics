@@ -205,7 +205,8 @@ func TestFindingFilters(t *testing.T) {
 	if _, _, err := w.svc.ListFindings(w.alice, w.project, service.FindingFilter{Cutoff: "yesterday"}); code(err) != service.CodeInvalidInput {
 		t.Fatalf("bad cutoff: %v", err)
 	}
-	if fs := list(service.FindingFilter{Source: "warehouse", IncludeSuperseded: true}); len(fs) != 2 {
+	// Two entities, each pending inside the allowed lag at 10:01 and decided at 10:30.
+	if fs := list(service.FindingFilter{Source: "warehouse", IncludeSuperseded: true}); len(fs) != 4 {
 		t.Fatalf("source=warehouse: %+v", fs)
 	}
 	if fs := list(service.FindingFilter{Source: "crm"}); len(fs) != 0 {

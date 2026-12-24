@@ -21,3 +21,10 @@ Positive, negative, missing-information and denial cases are covered where liste
 | SF-FR-24 (graph-linked impact) | 006-reconciliation | `crates/graph/tests/evidence.rs::impact_follows_graph_linkage`<br>`crates/engine/tests/dispatch.rs::explain_returns_divergence_point_and_graph_linked_impact`<br>`apps/web/lib/web.test.ts::linked impact rows never present an incomplete linkage as a total` |
 | SF-T-23 (two entities sharing one failed transaction) | 006-reconciliation | `crates/graph/tests/evidence.rs::impact_follows_graph_linkage` |
 | SF-NFR-19 (property tests, graph part) | 012-operations-release | `crates/graph/tests/props.rs::build_is_deterministic_under_input_order`<br>`crates/graph/tests/props.rs::cycles_are_flagged_never_dropped`<br>`crates/graph/tests/props.rs::clock_conflict_iff_effect_precedes_cause_beyond_uncertainty`<br>`crates/graph/tests/props.rs::timeline_layers_respect_strong_order`<br>`crates/graph/tests/props.rs::no_causal_edge_from_time_alone`<br>`crates/graph/tests/props.rs::strong_edges_do_not_depend_on_timestamps` |
+
+## Review regression tests
+
+| Requirement | Tests |
+|---|---|
+| SF-FR-21, SF-FR-22 | `crates/graph/tests/graph.rs::duplicate_processing_needs_unflagged_edges_and_repeated_effects`<br>`crates/graph/tests/graph.rs::edge_out_of_failure_is_not_upstream_cause`<br>`crates/graph/tests/graph.rs::experiment_never_upgrades_a_hypothesis_arguing_against_it`<br>`crates/graph/tests/graph.rs::truncated_graph_gives_no_definitive_mechanism` |
+| SF-FR-24 | `internal/service/investigate_audit_test.go::TestInvestigateFailsWhenGapOrSiblingLookupFails` |

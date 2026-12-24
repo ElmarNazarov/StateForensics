@@ -132,10 +132,18 @@ fn mechanism_vs_unknown_vs_experiment() {
     assert_eq!(u.evidence_class, EvidenceClass::Unknown);
     assert!(!u.missing_evidence.is_empty());
 
-    let x = Experiment { hypothesis_kind: "downstream_processing_failure".into(), trial_id: "t1".into(), reproduced: true, profile: "compose-demo@1".into() };
+    let x = Experiment {
+        hypothesis_kind: "downstream_processing_failure".into(),
+        trial_id: "t1".into(),
+        reproduced: true,
+        profile: "compose-demo@1".into(),
+        fixture_version: "compose-demo@1+fixture.3".into(),
+    };
     let h = explain(&f, &with_failure, &[x]);
     assert_eq!(h[0].evidence_class, EvidenceClass::ExperimentSupported);
     assert!(h[0].statement.contains("not a historical fact"));
+    // The result is scoped to the fixture version the experiment ran on.
+    assert!(h[0].statement.contains("compose-demo@1+fixture.3"), "{}", h[0].statement);
 }
 
 #[test]
@@ -150,6 +158,123 @@ fn duplicate_processing_detected_from_fanout() {
     ));
     let h = explain(&finding("ol:1", Category::ConfirmedMismatch, 10, 20), &g, &[]);
     assert!(h.iter().any(|h| h.kind == "duplicate_processing" && h.evidence_class == EvidenceClass::MechanismSupported));
+}
+
+/// SF-FR-21 / SF-T-19: a cause with two effects is duplicate processing only when the
+/// effects repeat one effect (same operation, status and handler) over unflagged edges. A
+/// clock-conflict edge, or two different effects (RESERVED then SHIPPED), is no mechanism.
+#[test]
+fn duplicate_processing_needs_unflagged_edges_and_repeated_effects() {
+    // Effects stamped 30 s before their cause: both causation edges carry clock_conflict.
+    let skewed = build(&input(
+        vec![
+            ev("erp", "E1", Some("1"), "ol:1", "2026-12-20T00:00:30Z", None, None),
+            ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:00Z", Some("E1"), None),
+            ev("warehouse", "W2", Some("9"), "ol:1", "2026-12-20T00:00:01Z", Some("E1"), None),
+        ],
+        vec![],
+    ));
+    assert!(skewed.edges.iter().filter(|e| e.edge_kind == EdgeKind::ExplicitCausation).all(|e| e.conflict_flags.contains(&"clock_conflict".to_string())));
+    let h = explain(&finding("ol:1", Category::ConfirmedMismatch, 10, 20), &skewed, &[]);
+    assert!(h.iter().all(|h| !(h.kind == "duplicate_processing" && h.evidence_class == EvidenceClass::MechanismSupported)), "{h:?}");
+    // Two distinct state changes caused by one event are a workflow, not a duplicate.
+    let workflow = build(&input(
+        vec![
+            ev("erp", "E1", Some("1"), "ol:1", "2026-12-20T00:00:00Z", None, None),
+            ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:05Z", Some("E1"), Some("RESERVED")),
+            ev("warehouse", "W2", Some("9"), "ol:1", "2026-12-20T00:00:07Z", Some("E1"), Some("SHIPPED")),
+        ],
+        vec![],
+    ));
+    let h = explain(&finding("ol:1", Category::ConfirmedMismatch, 10, 20), &workflow, &[]);
+    assert!(h.iter().all(|h| h.kind != "duplicate_processing"), "{h:?}");
+    // The same effect twice is still detected.
+    let repeated = build(&input(
+        vec![
+            ev("erp", "E1", Some("1"), "ol:1", "2026-12-20T00:00:00Z", None, None),
+            ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:05Z", Some("E1"), Some("RESERVED")),
+            ev("warehouse", "W2", Some("9"), "ol:1", "2026-12-20T00:00:07Z", Some("E1"), Some("RESERVED")),
+        ],
+        vec![],
+    ));
+    let h = explain(&finding("ol:1", Category::ConfirmedMismatch, 10, 20), &repeated, &[]);
+    let d = h.iter().find(|h| h.kind == "duplicate_processing").unwrap_or_else(|| panic!("{h:?}"));
+    assert_eq!(d.evidence_class, EvidenceClass::MechanismSupported);
+    assert_eq!(d.supporting_refs, vec!["ev:erp:E1", "ev:warehouse:W1", "ev:warehouse:W2"]);
+}
+
+/// SF-FR-21 / SF-T-19: an edge leaving the failure (a retry whose causation ref is the failed
+/// event) is no evidence that the upstream change caused the failure.
+#[test]
+fn edge_out_of_failure_is_not_upstream_cause() {
+    let g = build(&input(
+        vec![
+            ev("erp", "E1", Some("1"), "ol:1", "2026-12-20T00:00:00Z", None, Some("APPROVED")),
+            ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:05Z", None, Some("FAILED")),
+            ev("warehouse", "W2", Some("8"), "ol:1", "2026-12-20T00:00:09Z", Some("W1"), Some("RETRYING")),
+        ],
+        vec![],
+    ));
+    assert!(g.edges.iter().any(|e| e.edge_kind == EdgeKind::ExplicitCausation && e.src == "ev:warehouse:W1" && e.dst == "ev:warehouse:W2"));
+    let h = explain(&finding("ol:1", Category::ConfirmedMismatch, 10, 8), &g, &[]);
+    let d = h.iter().find(|h| h.kind == "downstream_processing_failure").unwrap_or_else(|| panic!("{h:?}"));
+    assert_eq!(d.evidence_class, EvidenceClass::Correlated, "{}", d.statement);
+    assert!(!d.statement.contains("explicitly caused"), "{}", d.statement);
+}
+
+/// SF-FR-22: a reproduced experiment upgrades only a hypothesis that claims the mechanism it
+/// tested, never one that argues against it (redelivery "alone does not explain").
+#[test]
+fn experiment_never_upgrades_a_hypothesis_arguing_against_it() {
+    let mut w1 = ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:05Z", None, None);
+    let mut w1b = w1.clone();
+    w1b.offset = Some("9".into());
+    w1.offset = Some("7".into());
+    let g = build(&input(vec![ev("erp", "E1", Some("1"), "ol:1", "2026-12-20T00:00:00Z", None, None), w1, w1b], vec![]));
+    let f = finding("ol:1", Category::ConfirmedMismatch, 10, 20);
+    let before = explain(&f, &g, &[]);
+    let r = before.iter().find(|h| h.kind == "redelivery").unwrap_or_else(|| panic!("{before:?}"));
+    assert_eq!(r.evidence_class, EvidenceClass::ObservedFact);
+    let x = Experiment { hypothesis_kind: "redelivery".into(), trial_id: "t9".into(), reproduced: true, profile: "compose-demo@1".into(), fixture_version: "compose-demo@1+fixture.3".into() };
+    let after = explain(&f, &g, &[x]);
+    let r = after.iter().find(|h| h.kind == "redelivery").unwrap();
+    assert_eq!(r.evidence_class, EvidenceClass::ObservedFact, "{}", r.statement);
+    assert!(!r.statement.contains("reproduced by controlled lab intervention"), "{}", r.statement);
+    // The trial is recorded as evidence that conflicts with the hypothesis.
+    assert!(r.conflicting_refs.contains(&"trial:t9".to_string()), "{r:?}");
+}
+
+/// SF-FR-21: a graph cut at its bound may miss conflicting evidence, so no rule-based
+/// hypothesis on it is definitive (MECHANISM_SUPPORTED); the truncation is stated.
+#[test]
+fn truncated_graph_gives_no_definitive_mechanism() {
+    let mut g = build(&input(
+        vec![ev("erp", "E1", Some("1"), "ol:1", "2026-12-20T00:00:00Z", None, Some("APPROVED")), ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:05Z", Some("E1"), Some("FAILED"))],
+        vec![],
+    ));
+    let f = finding("ol:1", Category::ConfirmedMismatch, 10, 8);
+    assert_eq!(explain(&f, &g, &[])[0].evidence_class, EvidenceClass::MechanismSupported);
+    g.truncated = true;
+    let h = explain(&f, &g, &[]);
+    assert!(h.iter().all(|h| h.evidence_class != EvidenceClass::MechanismSupported), "{h:?}");
+    let d = h.iter().find(|h| h.kind == "downstream_processing_failure").unwrap();
+    assert_eq!(d.evidence_class, EvidenceClass::Correlated);
+    assert!(d.missing_evidence.iter().any(|m| m.contains("truncated")), "{:?}", d.missing_evidence);
+}
+
+/// SF-FR-24 / SF-T-23: an entity of the same rule that is UNKNOWN_RULE or INFRA_ERROR is
+/// undetermined, so the rule-based impact is not complete.
+#[test]
+fn impact_scope_counts_unknown_rule_and_infra_error_as_uncertain() {
+    for cat in [Category::UnknownRule, Category::InfraError] {
+        let all = vec![finding("ol:1", Category::ConfirmedMismatch, 10, 8), finding("ol:2", cat, 1, 1), finding("ol:3", Category::Matched, 1, 1)];
+        let s = impact_scope(&all[0], &all, &[]);
+        assert_eq!(s.affected_count, 1);
+        assert_eq!(s.uncertain_count, 1, "{cat:?}");
+        assert!(!s.complete, "{cat:?}");
+    }
+    let all = vec![finding("ol:1", Category::ConfirmedMismatch, 10, 8), finding("ol:3", Category::ExpectedDifference, 1, 1), finding("ol:4", Category::Matched, 1, 1)];
+    assert!(impact_scope(&all[0], &all, &[]).complete);
 }
 
 #[test]
