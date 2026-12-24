@@ -5,7 +5,7 @@ Reads build/coverage/{rust.json,go.out,web.lcov,py-ai.json,py-sdk.json}; writes
 build/coverage/summary.json and prints a table. With --record it also writes the measured
 artifact benchmarks/results/coverage-<UTC date>.json. Exits 1 when a component falls below
 its regression floor in scripts/coverage/floors.json (floors are measured baselines, not the
-85% target; the target is reported separately and is not yet met).
+85% target; the target is reported separately).
 """
 
 from __future__ import annotations
