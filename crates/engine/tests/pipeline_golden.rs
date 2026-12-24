@@ -88,13 +88,9 @@ fn dataset() -> (Value, Vec<Value>) {
         let name = format!("{} {}", NAMES[rng.below(NAMES.len() as u64) as usize], rng.below(10));
         crm.push(raw("crm", "account", i, &format!("C{i}"), "u", json!({"account_id": format!("C-{i}"), "name": name, "city": CITIES[rng.below(CITIES.len() as u64) as usize]}), t0));
     }
-    let (mut events, _) = normalize(
-        "order_line",
-        &["order_no", "line"],
-        json!({"order_no": {"type": "id"}, "line": {"type": "id"}, "qty": {"type": "integer"}, "status": {"type": "string"}}),
-        erp,
-    );
-    let (w, quarantined) = normalize("reservation", &["external_order_id", "line_no"], json!({"external_order_id": {"type": "id"}, "line_no": {"type": "id"}, "reserved_qty": {"type": "integer"}}), wms);
+    let (mut events, _) = normalize("order_line", &["order_no", "line"], json!({"order_no": {"type": "id"}, "line": {"type": "id"}, "qty": {"type": "integer"}, "status": {"type": "string"}}), erp);
+    let (w, quarantined) =
+        normalize("reservation", &["external_order_id", "line_no"], json!({"external_order_id": {"type": "id"}, "line_no": {"type": "id"}, "reserved_qty": {"type": "integer"}}), wms);
     events.extend(w);
     events.extend(normalize("account", &["account_id"], json!({"account_id": {"type": "id"}, "name": {"type": "string"}, "city": {"type": "string"}}), crm).0);
     assert!(!quarantined.is_empty(), "the dataset carries a quarantined identity");
@@ -147,6 +143,13 @@ fn pipeline_results_are_pinned() {
     file["output_path"] = json!(out_path.to_str().unwrap());
     let b = call(&file);
     let written = std::fs::read(&out_path).unwrap();
+    // With views in the output the pipeline keeps every view: the same findings and digests.
+    let mut views = inline.clone();
+    views["include_views"] = json!(true);
+    let c = call(&views);
+    assert_eq!(c["ok"]["reconcile"], a["ok"]["reconcile"], "views kept or not, the reconciliation is the same");
+    assert_eq!(c["ok"]["digest"], a["ok"]["digest"]);
+    assert_eq!(c["ok"]["entity_count"], a["ok"]["entity_count"]);
     std::fs::remove_dir_all(&dir).ok();
 
     let lines: Vec<Value> = String::from_utf8(written.clone()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
