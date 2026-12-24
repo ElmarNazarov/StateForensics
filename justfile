@@ -137,8 +137,14 @@ lint: go-fmt-check go-lint py-lint rust-fmt rust-lint
 web-test:
     {{node_run}} sh -c "cd sdk/typescript && npm ci --no-audit --no-fund && npm test && cd ../../apps/web && npm ci --no-audit --no-fund && npm run lint && npm test && npm run build"
 
-# --- Spec-driven development gates (§16.4) ---------------------------------------
-spec_run := "docker run --rm -v '" + root + ":/src' -v sf-pip:/root/.cache/pip -w /src " + py_image + " sh scripts/spec/run.sh"
+# --- Spec-driven development gates ------------------------------------------------
+# The requirement registry, master specification and traceability matrix live outside this
+# repository. Set SF_INTERNAL_DIR to a checkout of them (same relative layout) for the full
+# checks; the default is <repo>/.internal (git-ignored). Without it, checks that need those
+# files print SKIPPED and the rest run against specs/revision-manifest.json.
+internal_dir := replace(env_var_or_default("SF_INTERNAL_DIR", ""), "\\", "/")
+spec_internal := if internal_dir == "" { "" } else { "-v '" + internal_dir + ":/internal' -e SF_INTERNAL_DIR=/internal " }
+spec_run := "docker run --rm -v '" + root + ":/src' " + spec_internal + "-v sf-pip:/root/.cache/pip -w /src " + py_image + " sh scripts/spec/run.sh"
 
 spec-check:
     {{spec_run}} check.py
@@ -148,6 +154,11 @@ spec-trace:
 
 spec-contract-check:
     {{spec_run}} contracts.py
+
+# Regenerate specs/revision-manifest.json from the internal specification (needs SF_INTERNAL_DIR
+# or <repo>/.internal; prints SKIPPED otherwise). spec-check reports drift between the two.
+spec-manifest:
+    {{spec_run}} manifest.py
 
 # Expected to fail until every requirement is independently accepted (SD-09).
 spec-release-check: spec-check spec-trace spec-contract-check
@@ -279,7 +290,8 @@ test-suites: engine
     {{go_run}} go vet ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
     {{go_run}} go test -count=1 ./tests/internal/... ./tests/contract/... ./tests/e2e/... ./tests/security/... ./tests/recovery/...
 
-# Unit tests of the spec gates: feature readiness (SD-03) and the test-first rule (SD-05).
+# Unit tests of the spec gates: feature readiness (SD-03), the test-first rule (SD-05) and both
+# modes of the gates (internal specification present, and public mode); synthetic fixtures only.
 spec-test:
     {{py_run}} sh -c "apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git >/dev/null && pip install -q pyyaml pytest && python -m pytest -q -p no:cacheprovider scripts/spec"
 
