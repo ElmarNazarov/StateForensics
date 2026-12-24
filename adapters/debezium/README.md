@@ -46,5 +46,5 @@ Schema: `schemas/source/source-spec.v1.schema.json`. Full reference: [sources gu
 
 ## Limits
 
-- The live test `TestDebeziumLiveChangeEvents` passed in the CI job `stream-live` on `main` on 2026-12-24 (ci run 51641225837); `stream-live` is not a required check. It covers the PostgreSQL connector (snapshot, inserts, updates, deletes with their tombstones, a multi-row transaction, a schema change). The status stays partial because the MySQL envelope is tested with fixtures only; MySQL schema-change events (the schema history topic) are not read.
+- The live test `TestDebeziumLiveChangeEvents` passed in the CI job `stream-live` on `main` in the last four ci runs (2026-12-24) and is a required check of `main`. It covers the PostgreSQL connector (snapshot, inserts, updates, deletes with their tombstones, a multi-row transaction, a schema change). The status stays partial because the MySQL envelope is tested with fixtures only; MySQL schema-change events (the schema history topic) are not read.
 - A schema change shows as new fields in later events; undeclared fields are quarantined until a reviewed schema revision declares them (SF-FR-10).

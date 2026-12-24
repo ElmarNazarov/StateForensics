@@ -9,7 +9,7 @@ Measured results are listed only with the artifact that backs them.
 
 ## [Unreleased]
 
-### 0.9.0 release candidate: work merged on 2026-12-24 (#33–#45)
+### 0.9.0 release candidate: work merged on 2026-12-24 (#33–#46)
 
 The entries in this subsection were merged on 2026-12-24; the sections after it list the earlier
 work. Every number below names its artifact in `benchmarks/results/`; nothing here has been
@@ -32,7 +32,8 @@ accepted by an independent reviewer (SD-08).
   and resume, plan cancel (#44).
 - REST delta tokens declared with `spec.delta`; RabbitMQ mirror queues declared with
   `scope.mirrorOf`; Debezium event ids from the source position and row key, and transaction
-  markers as boundaries; live RabbitMQ and Debezium tests in the new CI job `stream-live` (#40).
+  markers as boundaries; live RabbitMQ and Debezium tests in the new CI job `stream-live` (#40),
+  green on `main` in the last four runs and a required check since 2026-12-24.
 - Helm placement controls, lab-worker secret and network scoping, and the CI job
   `helm-multinode` on a multi-node kind cluster with Calico (#38).
 - Unseen-failure holdout v2: 39 hand-authored cases in 11 families, locked before its first run
@@ -48,8 +49,9 @@ accepted by an independent reviewer (SD-08).
   event bodies on disk, which lowers peak memory (#42).
 - Completeness-first verdicts: a holding statement, a false precondition or an expected
   difference checks completeness and the window first, so a partly read source gives
-  `SOURCE_GAP` instead of `MATCHED` (#43). The generated suite's `partial_feed` labels still say
-  `MATCHED`, so its category agreement is 93.3 % until they are corrected.
+  `SOURCE_GAP` instead of `MATCHED` (#43). Labelled suite v2 labels those records `SOURCE_GAP`
+  (#46): 104/104 exact on v2, 97/104 on the original v1 with the same engine
+  (`sfbench-labelled-v2-all-20261224T181453Z`, `sfbench-all-20261224T181505Z`).
 - The web UI sends a per-page hashed Content-Security-Policy without `'unsafe-inline'` (#44).
 - PostgreSQL sessions set `idle_in_transaction_session_timeout` and TCP keepalives, so a lost
   node's locks are released (#45).
@@ -97,7 +99,8 @@ accepted by an independent reviewer (SD-08).
 - SF-NFR-19: critical set 92.84 %, Go 93.29 %, Rust 91.85 %, web 99.44 %, Python 87.30 %
   (`coverage-20261224.json`).
 - SF-NFR-11: 127/127 fresh replays certified (`replay-all-20261224T153115Z`).
-- SF-NFR-06: not met on the curated holdouts: v2 blind 8/68 false definitive, after fixes (not
+- SF-NFR-06: generated suite v2 104/104 exact, 0 false `CONFIRMED`, 0 false `LAB_VERIFIED`
+  (`sfbench-labelled-v2-all-20261224T181453Z`); not met on the curated holdouts: v2 blind 8/68 false definitive, after fixes (not
   blind) 1/61; v1 after fixes (not blind) 3/32; the remaining cases are labelled not knowable
   (`sfbench-unseen-v2-20261224T122509Z`, `sfbench-unseen-v2-post-fix-20261224T125256Z`,
   `sfbench-unseen-post-fix-20261224T125227Z`).
@@ -233,6 +236,12 @@ accepted by an independent reviewer (SD-08).
 
 ### Changed
 
+- Labelled benchmark suite v2 is the default (`just bench`): the `partial_feed` variant labels
+  every entity of the partly read feed `SOURCE_GAP` (spec §8.3; owner decision 2026-12-24),
+  with its own lock `benchmarks/labelled-v2-holdout.lock`. Suite v1 and `benchmarks/holdout.lock`
+  are unchanged and run with `just bench-v1`. Measured 2026-12-24 with one engine build: v2
+  100.0% exact category agreement (104/104), v1 93.3% (97/104)
+  (`benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z`, `sfbench-all-20261224T181505Z`).
 - `main` is protected: required CI checks, no force-push or deletion, resolved
   conversations.
 

@@ -13,7 +13,7 @@ machine it ran on; the reference machines and clusters of the specification were
 
 | Target | Requirement | Measured | Status |
 |---|---|---|---|
-| Zero false definitive verdicts on a curated ambiguous/negative suite | SF-NFR-06 | generated suite: 0 false `CONFIRMED`, 0 false `LAB_VERIFIED` (`sfbench-all-20261224T153115Z`); hand-authored unseen holdouts after their fixes (not blind): v1 3/32 false definitive, all on U-11 (`sfbench-unseen-post-fix-20261224T125227Z`), v2 1/61 on V-06 (`sfbench-unseen-v2-post-fix-20261224T125256Z`); both cases are labelled not knowable from their inputs | *open*: needs U-11 and V-06 resolved or an owner decision that puts not-knowable cases out of scope |
+| Zero false definitive verdicts on a curated ambiguous/negative suite | SF-NFR-06 | generated suite v2: 104/104 exact, 0 false `CONFIRMED`, 0 false `LAB_VERIFIED` (`sfbench-labelled-v2-all-20261224T181453Z`); hand-authored unseen holdouts after their fixes (not blind): v1 3/32 false definitive, all on U-11 (`sfbench-unseen-post-fix-20261224T125227Z`), v2 1/61 on V-06 (`sfbench-unseen-v2-post-fix-20261224T125256Z`); both cases are labelled not knowable from their inputs | *open*: needs U-11 and V-06 resolved or an owner decision that puts not-knowable cases out of scope |
 | 5k events/s for 15 min on 3 nodes | SF-NFR-03 | 5002.8 accepted events/s for 905 s, bounded backlog, no loss (`nfr03-stream-20261221T204504Z.json`) | *mitigated*: single-Docker-host simulation (3 worker containers on one host), not a 3-node cluster |
 | p95 ≤ 10 s event-to-classification at reference load | SF-NFR-04 | p95 8.5 s, p99 11.0 s on one local node with 100k background lines per side | *mitigated*: not measured at the team reference load |
 | backup RPO ≤ 15 min / RTO ≤ 2 h | SF-NFR-18 | PostgreSQL + S3 CAS + S3 backup bucket, PASS at 5, 10 and 25 % of the declared reference dataset (25 %: backup 11.3 s, restore 81.2 s, RPO bound 611 s; `nfr18-backup-pg-s3-20261224T122734Z`); at full size RPO 652 s and RTO 425 s are **extrapolated** | *mitigated*: full size not measured; the restore holds the metadata snapshot in memory (about 8 GiB peak heap extrapolated at full size); one Docker host |
@@ -31,7 +31,9 @@ jobs finished 99 s after a core node was killed, `helm-multinode-20261224T123232
 ## What the benchmark does and does not show
 
 `benchmarks/sfbench` has 104 labelled synthetic cases (80 public, 24 holdout locked by
-digest). That holdout comes from the same generator templates with other seeds, so it tests
+digest). The current label set is suite v2 (`benchmarks/labelled-v2-holdout.lock`), where every
+record of a partly read feed is `SOURCE_GAP` (§8.3, D-006-17); the original v1 and its lock stay
+runnable as historical evidence (`just bench-v1`). That holdout comes from the same generator templates with other seeds, so it tests
 generalisation across data, not across unseen fault types. Real customer systems have not
 been used, and must not be used, as fixtures. The fuzzy and replay suites reuse the same
 generator; their labels are synthetic ground truth, not a human review of real data.
@@ -60,11 +62,10 @@ so the clock-skew, partial-replay and truncated-transaction families mostly meas
 quarantine policy rather than their own mechanics; fixing that needs a new corpus version
 written by someone who has not seen these results.
 
-On the current engine the generated suite agrees on 93.3 % of categories, not 100 %
-(`sfbench-all-20261224T153115Z`): its `partial_feed` variant labels agreeing records of a partly
-read source `MATCHED`, which the engine now reports as `SOURCE_GAP` (D-006-11). The labels, not
-the engine, are being corrected in a separate change. Confirmed-mismatch precision and recall stay
-at 1.000 with 0 false `CONFIRMED`.
+With the current engine, labelled suite v2 agrees on 104/104 cases (`sfbench-labelled-v2-all-20261224T181453Z`); suite v1 agrees
+on 97/104 (`sfbench-all-20261224T181505Z`) only because its `partial_feed` labels say `MATCHED` where the engine reports
+`SOURCE_GAP` (D-006-11, D-006-17). Confirmed-mismatch precision and recall are 1.000 with 0 false
+`CONFIRMED` on both.
 
 The artifacts also report
 20 findings outside the truth set (`AMBIGUOUS_IDENTITY` on `unresolved:*` records). They are
@@ -109,7 +110,7 @@ not verdicts, so they do not count as false positives; a verdict outside the tru
   (query parameter or header); an undeclared token is recorded but not used.
 - **Kafka** runs against a single-node Redpanda broker in CI (`team-profile`); **RabbitMQ**
   (mirror queue) and **Debezium** (PostgreSQL connector) run against throwaway live containers
-  in the CI job `stream-live`, which passed on `main` on 2026-12-24 but is not a required check.
+  in the CI job `stream-live`, green on `main` in the last four runs and a required check.
   The Debezium MySQL envelope is tested with fixtures only, and **OTLP** reads JSON export files
   only (the specification asks for trace import, not a receiver).
   The status of each adapter is in [adapters/](../../adapters). Transactional topics whose tail is a control marker can stay
@@ -165,8 +166,8 @@ not verdicts, so they do not count as false positives; a verdict outside the tru
 - **Local file store** is single-process: the CLI cannot run while another process (other
   than the per-request local MCP server) holds the data directory.
 - **Deployment**: the Helm chart is installed with `helm test` on a single-node kind cluster
-  (`helm-kind`, required) and on a multi-node kind cluster with Calico (`helm-multinode`, not
-  required), which checks pod placement on core and lab nodes, enforcement of the lab
+  (`helm-kind`) and on a multi-node kind cluster with Calico (`helm-multinode`), both required
+  checks, which checks pod placement on core and lab nodes, enforcement of the lab
   NetworkPolicy (26 probes), lab-worker secret scope and recovery from a killed node
   (`benchmarks/results/helm-multinode-20261224T123232Z.json`). All kind nodes share one Docker
   host; the chart has not run on a production cluster.
