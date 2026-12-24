@@ -155,7 +155,8 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+		// Strict by default; HTML pages of the web UI replace it with their own (webcsp.go).
+		w.Header().Set("Content-Security-Policy", strictCSP)
 		// Continue the caller's W3C trace (CLI, SDK, web) or start one; the trace id is the
 		// correlation ref of problem+json, logs and the jobs this request submits.
 		ctx, span := telemetry.Start(telemetry.ExtractHTTP(r.Context(), r.Header), "HTTP "+r.Method, trace.WithSpanKind(trace.SpanKindServer))
@@ -222,14 +223,14 @@ func (s *Server) web(w http.ResponseWriter, r *http.Request) {
 	clean := filepath.Clean("/" + r.URL.Path)
 	p := filepath.Join(s.WebDir, filepath.FromSlash(clean))
 	if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
-		http.ServeFile(w, r, p)
+		s.serveWebFile(w, r, p)
 		return
 	}
 	if fi, err := os.Stat(p + ".html"); err == nil && !fi.IsDir() {
-		http.ServeFile(w, r, p+".html")
+		s.serveWebFile(w, r, p+".html")
 		return
 	}
-	http.ServeFile(w, r, filepath.Join(s.WebDir, "index.html"))
+	s.serveWebFile(w, r, filepath.Join(s.WebDir, "index.html"))
 }
 
 func pp(r *http.Request, k string) string { return chi.URLParam(r, k) }
