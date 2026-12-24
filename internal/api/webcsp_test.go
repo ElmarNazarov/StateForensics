@@ -26,6 +26,8 @@ func webServer(t *testing.T, files map[string]string) (base, web string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Close the store before TempDir's cleanup: Windows cannot delete its open LOCK file.
+	t.Cleanup(func() { _ = st.Close() })
 	web = filepath.Join(dir, "web")
 	for name, body := range files {
 		p := filepath.Join(web, filepath.FromSlash(name))

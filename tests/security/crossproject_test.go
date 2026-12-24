@@ -115,6 +115,9 @@ func bundleTokens(t *testing.T, owner harness.Client, project, bundle string) []
 // or A's data, and A's objects, jobs and ledger are byte-for-byte unchanged afterwards. The
 // route list comes from the router itself, so a new route is attacked without editing this
 // test.
+// randomRefRe matches the per-request random references of a problem+json answer.
+var randomRefRe = regexp.MustCompile(`"(request_id|correlation_ref)":"[A-Za-z0-9_]*"`)
+
 func TestCrossProjectAttackOnEveryRoute(t *testing.T) {
 	w := harness.New(t)
 	alice, bob, carol := w.Client(t, "alice"), w.Client(t, "bob"), w.Client(t, "carol")
@@ -245,8 +248,11 @@ func TestCrossProjectAttackOnEveryRoute(t *testing.T) {
 					if !strings.Contains(route, "{project}") && code >= 200 && code < 300 {
 						t.Errorf("%s with the victim's id succeeded: %d %.200s", label, code, raw)
 					}
+					// request_id and correlation_ref are random per request and carry no data;
+					// a business key such as 10482 can occur in their hex by chance.
+					scan := randomRefRe.ReplaceAll(raw, []byte(`"$1":""`))
 					for _, n := range needles {
-						if n != "" && bytes.Contains(raw, []byte(n)) {
+						if n != "" && bytes.Contains(scan, []byte(n)) {
 							t.Errorf("%s leaks %q: %.300s", label, n, raw)
 							break
 						}
