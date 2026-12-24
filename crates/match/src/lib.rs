@@ -6,7 +6,7 @@
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use sf_canonical::{Value, sha256_ref};
+use sf_canonical::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::UnicodeNormalization;
 
@@ -17,7 +17,55 @@ pub struct MatchRecord {
     /// Normalized source key string (joined key values).
     pub external_id: String,
     /// Canonical fields after field mapping (logical field names).
-    pub fields: BTreeMap<String, Value>,
+    pub fields: MatchFields,
+}
+
+/// Fields of a match record: a sorted list in one allocation (a large run has one record per
+/// source record, SF-NFR-01), read and written as a JSON object like a `BTreeMap`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatchFields(Vec<(String, Value)>);
+
+impl MatchFields {
+    pub fn get(&self, k: &str) -> Option<&Value> {
+        self.0.binary_search_by(|(n, _)| n.as_str().cmp(k)).ok().map(|i| &self.0[i].1)
+    }
+
+    /// Insert or replace a field.
+    pub fn insert(&mut self, k: String, v: Value) {
+        match self.0.binary_search_by(|(n, _)| n.as_str().cmp(&k)) {
+            Ok(i) => self.0[i].1 = v,
+            Err(i) => self.0.insert(i, (k, v)),
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+}
+
+impl From<BTreeMap<String, Value>> for MatchFields {
+    fn from(m: BTreeMap<String, Value>) -> Self {
+        MatchFields(m.into_iter().collect())
+    }
+}
+
+/// Later pairs replace earlier ones with the same name (as collecting into a map does).
+impl FromIterator<(String, Value)> for MatchFields {
+    fn from_iter<I: IntoIterator<Item = (String, Value)>>(it: I) -> Self {
+        it.into_iter().collect::<BTreeMap<String, Value>>().into()
+    }
+}
+
+impl Serialize for MatchFields {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_map(self.0.iter().map(|(k, v)| (k, v)))
+    }
+}
+
+impl<'de> Deserialize<'de> for MatchFields {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        BTreeMap::<String, Value>::deserialize(d).map(Into::into)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -327,12 +375,36 @@ fn crosswalk_valid(e: &CrosswalkEntry, as_of: Option<&str>) -> bool {
     after_start && before_end
 }
 
+/// What a match run returns besides the assignments.
+#[derive(Debug, Clone)]
+pub struct RunOptions {
+    /// Fill `MatchOutput::entities` (records per logical id and source). A caller that reads
+    /// only the assignments leaves it out: one entry per logical id of the run.
+    pub entities: bool,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        RunOptions { entities: true }
+    }
+}
+
 pub fn run(input: &MatchInput) -> MatchOutput {
+    run_with(input, &RunOptions::default())
+}
+
+/// Key parts of the record's logical id when it is assigned by key.
+fn key_parts_of(et: &EntityTypeCfg, map: &SourceMapping, r: &MatchRecord) -> Option<Vec<String>> {
+    let keys = if map.key.is_empty() { &et.key } else { &map.key };
+    keys.iter().map(|k| r.fields.get(k).and_then(|v| norm_key(v, map.normalize.get(k).map(String::as_str)))).collect()
+}
+
+pub fn run_with(input: &MatchInput, opts: &RunOptions) -> MatchOutput {
     let et = &input.entity_type;
     let mut assignments: BTreeMap<String, Assignment> = BTreeMap::new();
     let mut stats = MatchStats { records: input.records.len(), ..Default::default() };
-    // Key parts of each logical id assigned by key (not by crosswalk).
-    let mut key_parts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // Whether any key part is not ASCII: only then can two keys look alike (see below).
+    let mut non_ascii = false;
 
     // Approved crosswalk index for this entity type: (source, external id) → logical ids.
     let xw = crosswalk_index(&input.crosswalk, &et.name, input.as_of.as_deref());
@@ -351,13 +423,11 @@ pub fn run(input: &MatchInput) -> MatchOutput {
                 None => Assignment::Unmatched { reason: "no_approved_crosswalk".into() },
             }
         } else {
-            let keys = if map.key.is_empty() { &et.key } else { &map.key };
-            let parts: Option<Vec<String>> = keys.iter().map(|k| r.fields.get(k).and_then(|v| norm_key(v, map.normalize.get(k).map(String::as_str)))).collect();
-            match parts {
+            match key_parts_of(et, map, r) {
                 Some(p) => {
                     let lid = logical_id_for(&et.name, &p);
                     let method = if p.len() > 1 { "composite" } else { "exact" };
-                    key_parts.entry(lid.clone()).or_insert(p);
+                    non_ascii |= p.iter().any(|s| !s.is_ascii());
                     Assignment::Matched { logical_id: lid, method: method.into() }
                 }
                 None => Assignment::Unmatched { reason: "missing_key".into() },
@@ -366,24 +436,44 @@ pub fn run(input: &MatchInput) -> MatchOutput {
         assignments.insert(r.record_ref.clone(), a);
     }
 
-    // Collision detection: distinct external ids from the same source on one logical id.
-    let by_ref: BTreeMap<&str, &MatchRecord> = input.records.iter().map(|r| (r.record_ref.as_str(), r)).collect();
-    let mut groups: BTreeMap<(String, String), BTreeSet<(String, String)>> = BTreeMap::new();
-    for (rref, a) in &assignments {
-        if let Assignment::Matched { logical_id, .. } = a {
-            let r = by_ref[rref.as_str()];
-            groups.entry((logical_id.clone(), r.source.clone())).or_default().insert((r.external_id.clone(), rref.clone()));
+    // Key parts of each logical id assigned by key (not by crosswalk), first record first.
+    // Only needed when some part is not ASCII (look-alike keys below).
+    let mut key_parts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if non_ascii {
+        for r in &input.records {
+            if let Some(map) = et.sources.get(&r.source).filter(|m| !m.use_crosswalk)
+                && let Some(p) = key_parts_of(et, map, r)
+            {
+                key_parts.entry(logical_id_for(&et.name, &p)).or_insert(p);
+            }
         }
     }
-    let mut conflicts = Vec::new();
-    for ((lid, _src), members) in &groups {
-        let ext: BTreeSet<&String> = members.iter().map(|(e, _)| e).collect();
-        if ext.len() > 1 {
-            let refs: Vec<String> = members.iter().map(|(_, r)| r.clone()).collect();
-            for rr in &refs {
-                assignments.insert(rr.clone(), Assignment::Ambiguous { reason: "key_collision".into(), candidates: vec![lid.clone()] });
+
+    // Collision detection: distinct external ids from the same source on one logical id.
+    // Sorted by (logical id, source, external id, record ref): the groups and their members
+    // in the order of a map of sets, without one set per record.
+    let by_ref: BTreeMap<&str, &MatchRecord> = input.records.iter().map(|r| (r.record_ref.as_str(), r)).collect();
+    let mut matched: Vec<(&str, &str, &str, &str)> = assignments
+        .iter()
+        .filter_map(|(rref, a)| match a {
+            Assignment::Matched { logical_id, .. } => {
+                let r = by_ref[rref.as_str()];
+                Some((logical_id.as_str(), r.source.as_str(), r.external_id.as_str(), rref.as_str()))
             }
-            conflicts.push(Conflict { kind: "key_collision".into(), logical_id: lid.clone(), records: refs });
+            _ => None,
+        })
+        .collect();
+    matched.sort_unstable();
+    let mut conflicts = Vec::new();
+    for group in matched.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+        if group.iter().any(|m| m.2 != group[0].2) {
+            conflicts.push(Conflict { kind: "key_collision".into(), logical_id: group[0].0.to_string(), records: group.iter().map(|m| m.3.to_string()).collect() });
+        }
+    }
+    drop(matched);
+    for c in &conflicts {
+        for rr in &c.records {
+            assignments.insert(rr.clone(), Assignment::Ambiguous { reason: "key_collision".into(), candidates: vec![c.logical_id.clone()] });
         }
     }
 
@@ -492,7 +582,9 @@ pub fn run(input: &MatchInput) -> MatchOutput {
         match a {
             Assignment::Matched { logical_id, .. } => {
                 let r = by_ref[rref.as_str()];
-                entities.entry(logical_id.clone()).or_default().entry(r.source.clone()).or_default().push(rref.clone());
+                if opts.entities {
+                    entities.entry(logical_id.clone()).or_default().entry(r.source.clone()).or_default().push(rref.clone());
+                }
                 if let Some(p) = &et.parent {
                     match parent_ref(p, r, parent_et, &parent_xw) {
                         Ok(Some(pid)) => {
@@ -518,8 +610,31 @@ pub fn run(input: &MatchInput) -> MatchOutput {
     for (lid, records) in unresolved {
         conflicts.push(Conflict { kind: "unresolved_parent".into(), logical_id: lid, records });
     }
-    let digest = sha256_ref(&(&assignments, &conflicts, &review_queue, &fuzzy_limits));
+    let digest = match_digest(&assignments, &conflicts, &review_queue, &fuzzy_limits);
     MatchOutput { assignments, entities, parents, conflicts, review_queue, stats, fuzzy_limits, digest }
+}
+
+/// `sha256_ref(&(assignments, conflicts, review_queue, fuzzy_limits))`, streamed: one
+/// assignment per record of the run, so the whole document is never built in memory
+/// (SF-NFR-01).
+fn match_digest(assignments: &BTreeMap<String, Assignment>, conflicts: &[Conflict], review_queue: &[Candidate], fuzzy_limits: &[FuzzyLimit]) -> String {
+    let mut h = sf_canonical::CanonicalHasher::new();
+    h.raw("[{");
+    for (i, (rref, a)) in assignments.iter().enumerate() {
+        if i > 0 {
+            h.raw(",");
+        }
+        h.key(rref);
+        h.value(a);
+    }
+    h.raw("},");
+    h.value(conflicts);
+    h.raw(",");
+    h.value(review_queue);
+    h.raw(",");
+    h.value(fuzzy_limits);
+    h.raw("]");
+    h.finish()
 }
 
 /// Parent logical id of a child record. With the parent's config, the ref uses the parent's
@@ -1040,6 +1155,13 @@ mod tests {
             parent_entity_type: None,
         };
         assert_eq!(run(&mk()).digest, run(&mk()).digest);
+        // The streamed digest is the digest of the whole output document.
+        let mut input = mk();
+        input.records.push(rec("dup", "erp", "dup", &[("order_no", Value::id("7"))]));
+        input.records.push(rec("nokey", "erp", "nokey", &[]));
+        let o = run(&input);
+        assert!(!o.conflicts.is_empty());
+        assert_eq!(o.digest, sf_canonical::sha256_ref(&(&o.assignments, &o.conflicts, &o.review_queue, &o.fuzzy_limits)));
     }
 
     /// Composite parts containing the separator must not collide across sources.
