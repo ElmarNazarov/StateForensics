@@ -7,6 +7,8 @@ conventional `fix(...)` or `feat(...)` change that touches source code:
 1. the pull request must add or change tests (test files, or new `#[test]` functions in Rust
    sources), unless it carries the `no-test-needed` label;
 2. the PR title, body or a commit message must name a requirement ID (SF-FR/NFR/T-NN, SD-NN);
+   every ID named anywhere in the PR (any change type) must exist in the public registry
+   `specs/revision-manifest.json` of the head commit;
 3. for a fix, with `--red-green`, the Go tests the PR adds or changes are run on the base
    commit (with the PR's test files copied in) and on the head commit: they must fail or not
    compile on base and pass on head. A test that passes on base does not reproduce the bug.
@@ -44,6 +46,7 @@ TEST_FILE = re.compile(
 RUST_TEST_ATTR = re.compile(r"^\+\s*#\[(?:[\w:]+::)?test\b")
 GO_TEST_FUNC = re.compile(r"^func (Test\w+)\(\w+ \*testing\.T\)", re.M)
 DEFAULT_GO_CMD = "go"
+MANIFEST = "specs/revision-manifest.json"
 
 
 @dataclasses.dataclass
@@ -88,9 +91,17 @@ def evaluate(
     body: str,
     labels: list[str],
     rust_test_paths: set[str] | None = None,
+    known_ids: set[str] | None = None,
 ) -> Result:
-    """The static rules. `files` are (status, path) pairs of the PR diff (A/M/D/R...)."""
+    """The static rules. `files` are (status, path) pairs of the PR diff (A/M/D/R...).
+    `known_ids` are the requirement IDs of the manifest; None skips that rule."""
     res = Result()
+    texts = [title, body] + [c.subject + "\n" + c.body for c in commits]
+    ids = sorted({m for t in texts for m in REQ_ID.findall(t or "")})
+    if known_ids is not None and (unknown := [i for i in ids if i not in known_ids]):
+        res.errors.append(
+            "unknown requirement ID(s) " + ", ".join(unknown) + f" (not in {MANIFEST}); use an ID of the registry (SD-10)"
+        )
     for s in [title] + [c.subject for c in commits]:
         if (k := change_kind(s)) is not None:
             res.kinds.add(k)
@@ -103,8 +114,6 @@ def evaluate(
         res.notes.append("fix/feat change touches no source code: nothing to check")
         return res
     tests = [p for p in live if is_test_file(p)] + sorted(rust_test_paths or set())
-    texts = [title, body] + [c.subject + "\n" + c.body for c in commits]
-    ids = sorted({m for t in texts for m in REQ_ID.findall(t or "")})
     if ids:
         res.notes.append("requirement IDs: " + ", ".join(ids))
     else:
@@ -276,6 +285,15 @@ def load_pr(repo: str, base: str, head: str) -> tuple[list[Commit], list[tuple[s
     return commits, files, rust
 
 
+def load_known_ids(repo: str, head: str) -> set[str] | None:
+    """Requirement IDs of the manifest at the head commit, or None when it has none."""
+    try:
+        data = json.loads(git(repo, "show", f"{head}:{MANIFEST}"))
+    except (subprocess.CalledProcessError, ValueError):
+        return None
+    return {str(r.get("id")) for r in data.get("requirements", [])}
+
+
 def parse_labels(raw: str) -> list[str]:
     raw = raw.strip()
     if raw.startswith("["):
@@ -298,6 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     repo = os.path.abspath(a.repo)
     base = git(repo, "merge-base", a.base, a.head).strip()
     commits, files, rust = load_pr(repo, base, a.head)
+    known = load_known_ids(repo, a.head)
     res = evaluate(
         commits,
         files,
@@ -305,7 +324,10 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.get("PR_BODY", ""),
         parse_labels(os.environ.get("PR_LABELS", "")),
         rust,
+        known if known is not None else set(),
     )
+    if known is None:
+        res.errors.insert(0, f"{MANIFEST} is missing or invalid at the head commit; requirement IDs cannot be checked")
     if a.red_green and res.needs_red_green and not res.errors:
         rg = red_green(repo, base, a.head, files, a.go_cmd)
         res.errors += rg.errors

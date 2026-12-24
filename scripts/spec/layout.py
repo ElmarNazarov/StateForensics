@@ -3,7 +3,8 @@
 adapters/<name>/README.md declares the adapter ids it documents (`**Adapter ids:**`) and a
 status. Together the catalog must name exactly the ids registered in
 `internal/sources/connector.go` (SupportedAdapters), each once, and every directory the
-specification lists under adapters/ must exist.
+specification lists under adapters/ must exist (the caller passes those lists: parsed from
+the internal specification, or taken from specs/revision-manifest.json in public mode).
 
 labs/<name>/README.md may declare a lab profile (`**Profile:**`). The declared profiles must
 be exactly the fixture profiles registered in `internal/lab/profiles.go` (Fixtures) plus the
@@ -41,12 +42,6 @@ PATH_PREFIXES = (
 def _read(p: pathlib.Path) -> str:
     return p.read_text(encoding="utf-8")
 
-
-def spec_dirs(root: pathlib.Path, top: str) -> list[str]:
-    """Directory names the specification's section 10 tree lists under top/{...}."""
-    text = _read(root / "docs/specifications/technical-specification.md")
-    m = re.search(r"^\s*" + re.escape(top) + r"/\{([^}]*)\}", text, re.M)
-    return [s.strip() for s in m.group(1).split(",")] if m else []
 
 
 def registered_adapters(root: pathlib.Path) -> tuple[set[str], set[str]]:
@@ -130,11 +125,11 @@ def _check_index(root: pathlib.Path, top: str, names: list[str], errors: list[st
             errors.append(f"{top}/README.md does not link {n}/")
 
 
-def check_adapters(root: pathlib.Path) -> list[str]:
+def check_adapters(root: pathlib.Path, spec_dirs: list[str]) -> list[str]:
     errors: list[str] = []
     base = root / "adapters"
     dirs = _subdirs(base)
-    for want in spec_dirs(root, "adapters"):
+    for want in spec_dirs:
         if want not in dirs:
             errors.append(f"adapters/{want}: listed in specification section 10 but missing")
     keys, wired = registered_adapters(root)
@@ -175,11 +170,11 @@ def check_adapters(root: pathlib.Path) -> list[str]:
     return errors
 
 
-def check_labs(root: pathlib.Path) -> list[str]:
+def check_labs(root: pathlib.Path, spec_dirs: list[str]) -> list[str]:
     errors: list[str] = []
     base = root / "labs"
     dirs = _subdirs(base)
-    for want in spec_dirs(root, "labs"):
+    for want in spec_dirs:
         if want not in dirs:
             errors.append(f"labs/{want}: listed in specification section 10 but missing")
     profiles = registered_profiles(root)
@@ -221,16 +216,21 @@ def check_labs(root: pathlib.Path) -> list[str]:
     return errors
 
 
-def check(root: pathlib.Path) -> list[str]:
-    return check_adapters(root) + check_labs(root)
+def check(root: pathlib.Path, sections: dict[str, list[str]]) -> list[str]:
+    """sections: the directories section 10 lists, {"adapters": [...], "labs": [...]}."""
+    return check_adapters(root, sections.get("adapters", [])) + check_labs(root, sections.get("labs", []))
 
 
 if __name__ == "__main__":
     import sys
 
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+    import json
+
     here = pathlib.Path(__file__).resolve().parents[2]
-    errs = check(here)
+    # The section 10 lists come from the public manifest; check.py verifies it against the
+    # internal specification when that is available.
+    errs = check(here, json.loads((here / "specs/revision-manifest.json").read_text(encoding="utf-8"))["layout"])
     for e in errs:
         print("ERROR:", e)
     print(
