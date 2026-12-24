@@ -6,7 +6,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SF-FR-20 — verified
 - [x] SF-FR-21 — verified
 - [x] SF-FR-22 — verified (mapped to 014-lab-experiments)
-- [x] SF-NFR-08 — verified (Cause target measured on the generated holdout (same generator templates, other seeds). Unseen-failure holdout (30 hand-authored cases in 10 families the generator does not produce, locked before the first run, written in-project, not externally): blind run false definitive 8/49 (16.3 %; 5/44 on the knowable subset), CONFIRMED precision 0.615, recall 0.533; cause 3/5 abstained, 0 unsupported. After fixing the defects it found: 0/38 false definitive on the knowable subset (3/43 overall, all on the not-knowable U-11); that re-run is not blind.)
+- [x] SF-NFR-08 — verified (The cause target is met on generator-family faults only: cause 20/20 where the evidence supports one, on the generated cases including the locked generated holdout (same templates, other seeds; labelled suite v2, sfbench-labelled-v2-all-20261224T181453Z). The hand-authored unseen holdouts (written in-project, locked before their first run) check abstention, not supported causes: v1 (30 cases) abstained on 3/5 abstain-labelled focus entities (2 had no stored finding), v2 (39 cases) on 3/3, with no unsupported cause in either. Their verdict results are under SF-NFR-06 (v1 blind 8/49 false definitive, v2 blind 8/68).)
 - [x] SF-T-18 — verified
 - [x] SF-T-19 — verified
 - [x] SF-T-20 — verified

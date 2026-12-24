@@ -1,5 +1,5 @@
 ---
-status: verified
+status: implemented
 ---
 # 006 Invariants, completeness and findings
 
