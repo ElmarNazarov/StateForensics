@@ -2,7 +2,6 @@ use crate::normalize::parse_instant;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::str::FromStr;
 use thiserror::Error;
 
 /// Approved, versioned conversion (currency rate or unit factor). Conversion is never
@@ -79,7 +78,7 @@ pub fn convert_at(value: Decimal, from: &str, to: &str, conversions: &[Conversio
     let best: Vec<&&Conversion> = valid.iter().filter(|c| c.version == top).collect();
     let mut rate: Option<Decimal> = None;
     for c in best {
-        let r = Decimal::from_str(&c.rate).map_err(|_| UnitError::InvalidRate(c.rate.clone()))?;
+        let r = crate::normalize::parse_decimal_exact(&c.rate).ok_or_else(|| UnitError::InvalidRate(c.rate.clone()))?;
         match rate {
             Some(prev) if prev != r => return Err(UnitError::AmbiguousConversion { from: from.into(), to: to.into(), version: top }),
             _ => rate = Some(r),
@@ -93,6 +92,7 @@ pub fn convert_at(value: Decimal, from: &str, to: &str, conversions: &[Conversio
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use std::str::FromStr;
 
     fn conv(from: &str, to: &str, rate: &str, version: u32, status: &str) -> Conversion {
         Conversion { from: from.into(), to: to.into(), rate: rate.into(), version, status: status.into(), as_of: None, valid_from: None, valid_to: None }
@@ -106,6 +106,16 @@ mod tests {
     fn no_guessing_without_approved_rate() {
         let draft = conv("USD", "EUR", "0.9", 1, "draft");
         assert!(convert(Decimal::ONE, "USD", "EUR", &[draft]).is_err());
+    }
+
+    /// A rate with more digits than the decimal precision is invalid, never rounded.
+    #[test]
+    fn rate_past_precision_is_invalid_not_rounded() {
+        let c = conv("USD", "EUR", "0.12345678901234567890123456789", 1, "approved");
+        assert_eq!(convert(Decimal::from(10), "USD", "EUR", &[c]), Err(UnitError::InvalidRate("0.12345678901234567890123456789".into())));
+        // Overflow of the product is an error too.
+        let big = conv("USD", "EUR", "79228162514264337593543950335", 1, "approved");
+        assert!(convert(Decimal::from(2), "USD", "EUR", &[big]).is_err());
     }
 
     #[test]

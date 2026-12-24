@@ -5,12 +5,10 @@ use crate::dsl::{ChildView, Ctx, Ev, Refs, Unknown, collect_refs, eval};
 use crate::project::{EvidenceRef, SourceState};
 use crate::rules::{Invariant, RuleSpec};
 use chrono::{DateTime, Duration, Utc};
-use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sf_canonical::{Value, sha256_hex, sha256_ref};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -440,9 +438,9 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
     if let Some((et, s)) = later.quarantined.iter().find(|pair| reads(pair)) {
         return Some(base(Category::SourceGap, &format!("a {et} record of this entity in {s} observed by the cutoff was quarantined; its state in {s} at the cutoff is unknown")));
     }
-    let tol = match inv.tolerance.abs.as_deref().map(Decimal::from_str) {
+    let tol = match inv.tolerance.abs.as_deref().map(sf_canonical::parse_decimal_exact) {
         None => None,
-        Some(Ok(d)) if !d.is_sign_negative() => Some(d),
+        Some(Some(d)) if !d.is_sign_negative() => Some(d),
         Some(_) => return Some(base(Category::UnknownRule, "invalid tolerance")),
     };
     if inv.tolerance.scale.is_some_and(|dp| dp > 28) {
@@ -500,6 +498,15 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
         }
         None
     };
+    // Completeness and window before any classification that rests on present values (§8.3):
+    // values that agree, or a precondition that does not hold, in a gapped or stale source or
+    // inside the lag window prove nothing, so neither MATCHED nor "not applicable" is decided.
+    let incomplete = || -> Option<(Category, String)> {
+        if let Coverage::Gap { sources } = &cov {
+            return Some((Category::SourceGap, format!("sources incomplete: {}", sources.join(","))));
+        }
+        window_open.then(|| (Category::PendingWindow, format!("within allowed lag of {}s (comparable cutoff before the latest change plus lag)", inv.lag_seconds)))
+    };
     let doubt = |ids: &BTreeSet<String>| format!("aggregated children with unresolved identity: {}", ids.iter().cloned().collect::<Vec<_>>().join(","));
     let mut pre_absences = BTreeSet::new();
     if let Some(pre) = &inv.precondition {
@@ -517,7 +524,7 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
         match r {
             Ev::Bool(true) => {}
             Ev::Bool(false) => {
-                return absence_block(&pre_absences).map(|(c, reason)| blocked(c, reason, vec![]));
+                return absence_block(&pre_absences).or_else(incomplete).map(|(c, reason)| blocked(c, reason, vec![]));
             }
             // A precondition reading a record that is not there: not applicable only when the
             // absence is proven (complete source, no unresolved identities, window passed).
@@ -555,25 +562,21 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
     }
     let blocked = |(cat, reason): (Category, String), unknowns: Vec<Unknown>| mk(cat, reason, unknowns, if cat == Category::SourceGap { None } else { comparable });
     match stmt {
-        Ev::Bool(true) => match absence_block(&absences) {
+        Ev::Bool(true) => match absence_block(&absences).or_else(incomplete) {
             Some(b) => Some(blocked(b, vec![])),
             None => Some(mk(Category::Matched, "invariant holds".into(), vec![], comparable)),
         },
-        Ev::Bool(false) => {
-            if let Some(ed) = &inv.expected_difference
-                && eval(ed, &ctx) == Ev::Bool(true)
-            {
-                return Some(mk(Category::ExpectedDifference, "difference explained by approved expected-difference rule".into(), vec![], comparable));
-            }
-            match cov {
-                Coverage::Gap { sources } => Some(mk(Category::SourceGap, format!("sources incomplete: {}", sources.join(",")), vec![], None)),
-                Coverage::Ok { .. } => match absence_block(&absences) {
-                    Some(b) => Some(blocked(b, vec![])),
-                    None if window_open => Some(mk(Category::PendingWindow, format!("within allowed lag of {}s", inv.lag_seconds), vec![], comparable)),
-                    None => Some(mk(Category::ConfirmedMismatch, "invariant violated after window with complete sources".into(), vec![], comparable)),
+        Ev::Bool(false) => match cov {
+            Coverage::Gap { sources } => Some(mk(Category::SourceGap, format!("sources incomplete: {}", sources.join(",")), vec![], None)),
+            Coverage::Ok { .. } => match absence_block(&absences) {
+                Some(b) => Some(blocked(b, vec![])),
+                None if window_open => Some(mk(Category::PendingWindow, format!("within allowed lag of {}s", inv.lag_seconds), vec![], comparable)),
+                None => match &inv.expected_difference {
+                    Some(ed) if eval(ed, &ctx) == Ev::Bool(true) => Some(mk(Category::ExpectedDifference, "difference explained by approved expected-difference rule".into(), vec![], comparable)),
+                    _ => Some(mk(Category::ConfirmedMismatch, "invariant violated after window with complete sources".into(), vec![], comparable)),
                 },
-            }
-        }
+            },
+        },
         Ev::Unknown(u) => {
             let reason = format!("{u:?}");
             match &u {

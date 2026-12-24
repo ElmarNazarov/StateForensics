@@ -281,7 +281,7 @@ fn eq_tol(a: &Value, b: &Value, ctx: &Ctx) -> Result<bool, Unknown> {
             y = y.round_dp_with_strategy(dp, RoundingStrategy::MidpointNearestEven);
         }
         let tol = ctx.tolerance.unwrap_or_default();
-        return Ok((x - y).abs() <= tol);
+        return Ok(x.checked_sub(y).ok_or_else(|| overflow("eq"))?.abs() <= tol);
     }
     // Lists compare element-wise in contract order; sets compare by their canonical element
     // keys, so equal sets compare equal whatever the order or duplicates (also for a set
@@ -336,7 +336,10 @@ fn eval_children(c: &ChildRef, agg: &str, ctx: &Ctx) -> Ev {
                 Ok((x, y, unit)) => match agg {
                     "min" => (x.min(y), unit),
                     "max" => (x.max(y), unit),
-                    _ => (x + y, unit),
+                    _ => match x.checked_add(y) {
+                        Some(s) => (s, unit),
+                        None => return Ev::Unknown(overflow("sum")),
+                    },
                 },
                 Err(u) => return Ev::Unknown(u),
             },
@@ -455,7 +458,7 @@ fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(St
                     return Err(Unknown::TypeError { detail: format!("within over timestamps takes a tolerance in seconds, got unit {}", tol_unit.unwrap_or_default()) });
                 }
                 let ms = Decimal::from((*x - *y).num_milliseconds()).abs();
-                return Ok(Ev::Bool(ms <= tol * Decimal::from(1000)));
+                return Ok(Ev::Bool(ms <= tol.checked_mul(Decimal::from(1000)).ok_or_else(|| overflow("within"))?));
             }
             let (Some(x), Some(y)) = (a.as_decimal(), b.as_decimal()) else {
                 return Err(Unknown::TypeError { detail: "within expects two decimals or two timestamps".into() });
@@ -467,7 +470,7 @@ fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(St
             if tol_unit.is_none_or(|u| Some(u) != unit.as_deref()) {
                 tolerance_unit_lost(reversed, Some(tol), None, ua, ub)?;
             }
-            Ok(Ev::Bool((x - y).abs() <= tol))
+            Ok(Ev::Bool(x.checked_sub(y).ok_or_else(|| overflow("within"))?.abs() <= tol))
         }
         "in" => {
             let a = present_val(eval(arg(args, 0)?, ctx))?;
@@ -497,16 +500,31 @@ fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(St
                 if x.1.is_some() && y.1.is_some() {
                     return Err(Unknown::TypeError { detail: "mul of two unit-bearing values".into() });
                 }
-                return Ok(Ev::Val(Value::Dec { v: x.0 * y.0, unit }, None));
+                return Ok(Ev::Val(Value::Dec { v: x.0.checked_mul(y.0).ok_or_else(|| overflow(op))?, unit }, None));
             }
             let (x, y, unit) = align(x, y, ctx)?;
-            Ok(Ev::Val(Value::Dec { v: if op == "add" { x + y } else { x - y }, unit }, None))
+            let v = if op == "add" { x.checked_add(y) } else { x.checked_sub(y) };
+            Ok(Ev::Val(Value::Dec { v: v.ok_or_else(|| overflow(op))?, unit }, None))
         }
         "transition" => {
             let Some(Expr::Field { field, source }) = args.first() else {
                 return Err(Unknown::TypeError { detail: "transition expects a field reference".into() });
             };
             let st = ctx.sources.get(source).ok_or(Unknown::MissingRecord { source: source.clone() })?;
+            // Only a history ordered by offsets of one change feed shows every state. Snapshots
+            // sampled over time, or events ordered by timestamps across partitions, can hide
+            // intermediate states (or order them wrongly): a change seen there is undecidable.
+            if st.order_basis != "offset" {
+                let states: Vec<&str> = st.history.iter().filter_map(|h| h.get(field).and_then(|v| v.as_text())).collect();
+                if states.windows(2).any(|w| w[0] != w[1]) {
+                    return Err(Unknown::TypeError {
+                        detail: format!(
+                            "transition of {field} in {source} needs a history ordered by change-feed offsets; this history is ordered by '{}' (sampled snapshots or time order can hide intermediate states)",
+                            if st.order_basis.is_empty() { "unknown" } else { st.order_basis.as_str() }
+                        ),
+                    });
+                }
+            }
             let allowed = allowed.unwrap_or(&[]);
             let mut prev: Option<String> = None;
             for h in &st.history {
@@ -524,6 +542,11 @@ fn eval_op(op: &str, args: &[Expr], set: Option<&[Value]>, allowed: Option<&[(St
         other => Err(Unknown::TypeError { detail: format!("unknown operator '{other}'") }),
     })();
     res.unwrap_or_else(Ev::Unknown)
+}
+
+/// Decimal overflow: the result is undefined for this entity (never rounded or saturated).
+fn overflow(op: &str) -> Unknown {
+    Unknown::TypeError { detail: format!("decimal overflow in {op}") }
 }
 
 fn arg(args: &[Expr], i: usize) -> Result<&Expr, Unknown> {
@@ -560,9 +583,22 @@ pub fn collect_refs(e: &Expr, r: &mut Refs) {
 pub fn validate(e: &Expr) -> Result<(), String> {
     const OPS: &[&str] = &["eq", "ne", "lt", "le", "gt", "ge", "and", "or", "not", "present", "absent", "in", "contains", "add", "sub", "mul", "within", "transition"];
     match e {
-        Expr::Op { op, args, .. } => {
+        Expr::Op { op, args, set, allowed } => {
             if !OPS.contains(&op.as_str()) {
                 return Err(format!("unknown operator '{op}'"));
+            }
+            // Missing operands would make every value a violation (an empty set or no allowed
+            // transition), so the rule is refused instead of evaluated.
+            if op == "in" && set.is_none() {
+                return Err("operator 'in' needs a 'set' of values".into());
+            }
+            if op == "transition" {
+                if allowed.is_none() {
+                    return Err("operator 'transition' needs the 'allowed' transitions".into());
+                }
+                if !matches!(args.first(), Some(Expr::Field { .. })) {
+                    return Err("operator 'transition' expects a field reference".into());
+                }
             }
             let arity = match op.as_str() {
                 "not" | "present" | "absent" | "in" | "transition" => Some(1),

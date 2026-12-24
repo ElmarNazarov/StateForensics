@@ -116,6 +116,42 @@ fn pipeline_cutoff_excludes_later_events() {
     assert_eq!(late["ok"]["event_count"], 3);
 }
 
+/// SF-FR-15 / SF-FR-13: rules whose operands are missing (`in` without `set`,
+/// `transition` without `allowed`) or whose decimals do not fit the precision exactly are
+/// refused at validation, never evaluated with an empty set or a rounded number.
+#[test]
+fn validate_rules_refuses_missing_operands_and_inexact_decimals() {
+    let inv = |stmt: Value, tol: Option<&str>| {
+        let mut i = json!({"id": "x", "version": 1, "entityType": "e", "status": "approved", "statement": stmt, "requires": ["a"]});
+        if let Some(t) = tol {
+            i["tolerance"] = json!({"abs": t});
+        }
+        i
+    };
+    let errors = |rules: Value| {
+        let (out, c) = call(json!({"op": "validate_rules", "rules": rules}));
+        assert_eq!(c, 0, "{out}");
+        (out["ok"]["valid"].as_bool().unwrap(), out["ok"]["errors"].as_array().cloned().unwrap_or_default().iter().map(|e| e.as_str().unwrap_or_default().to_string()).collect::<Vec<_>>().join("; "))
+    };
+    let field = json!({"field": "status", "source": "a"});
+    let (ok, e) = errors(json!({"invariants": [inv(json!({"op": "in", "args": [field]}), None)]}));
+    assert!(!ok && e.contains("set"), "{e}");
+    let (ok, e) = errors(json!({"invariants": [inv(json!({"op": "transition", "args": [field]}), None)]}));
+    assert!(!ok && e.contains("allowed"), "{e}");
+    let (ok, e) = errors(json!({"invariants": [inv(json!({"op": "transition", "args": [{"lit": {"t": "str", "v": "NEW"}}], "allowed": [["NEW", "DONE"]]}), None)]}));
+    assert!(!ok && e.contains("field"), "{e}");
+    // Well-formed counterparts are valid.
+    let (ok, e) = errors(json!({"invariants": [inv(json!({"op": "in", "args": [field], "set": [{"t": "str", "v": "NEW"}]}), None)]}));
+    assert!(ok, "{e}");
+    let (ok, e) = errors(json!({"invariants": [inv(json!({"op": "transition", "args": [field], "allowed": [["NEW", "DONE"]]}), None)]}));
+    assert!(ok, "{e}");
+    // Inexact decimals: a tolerance and a conversion rate past the 28-digit precision.
+    let (ok, e) = errors(json!({"invariants": [inv(json!({"op": "eq", "args": [field, field]}), Some("0.12345678901234567890123456789"))]}));
+    assert!(!ok && e.contains("tolerance"), "{e}");
+    let (ok, e) = errors(json!({"conversions": [{"from": "USD", "to": "EUR", "rate": "0.12345678901234567890123456789", "version": 1, "status": "approved"}]}));
+    assert!(!ok && e.contains("rate"), "{e}");
+}
+
 #[test]
 fn validate_rules_reports_errors() {
     let (out, _) =
@@ -738,6 +774,24 @@ fn explain_returns_divergence_point_and_graph_linked_impact() {
     assert_eq!(sib["status"], "unaffected", "the sibling's MATCHED finding is reported: {sib}");
     assert!(linked["sample"].as_array().unwrap().iter().all(|e| e["logical_id"] != "order_line:10499|1"), "{linked}");
     assert_eq!(ok["impact"]["scope"]["rule"], "eq@1");
+}
+
+/// SF-FR-24 / SF-T-23: without the sibling findings of the run the impact count covers the
+/// focus only, so it is never reported as complete.
+#[test]
+fn explain_without_sibling_findings_reports_incomplete_impact() {
+    let (events, rules, xw, complete) = outbox_case();
+    let lid = "order_line:10482|1";
+    let (out, c) = call(json!({"op": "pipeline", "rules": rules, "events": events, "crosswalk": xw, "cutoff": "2026-12-20T00:10:00Z", "completeness": complete,
+        "include_events": true, "focus": [lid]}));
+    assert_eq!(c, 0, "{out}");
+    let f = out["ok"]["reconcile"]["findings"].as_array().unwrap().iter().find(|f| f["logical_id"] == lid).cloned().unwrap();
+    let graph = json!({"events": out["ok"]["events"], "identity": out["ok"]["identity"], "findings": [f], "focus": [lid], "completeness": complete, "cutoff": "2026-12-20T00:10:00Z"});
+    let (ex, c) = call(json!({"op": "explain", "finding": f, "graph": graph}));
+    assert_eq!(c, 0, "{ex}");
+    let impact = &ex["ok"]["impact"];
+    assert_eq!(impact["complete"], false, "{impact}");
+    assert!(impact["statement"].as_str().unwrap().contains("unknown"), "{impact}");
 }
 
 fn wms_schema() -> Value {
