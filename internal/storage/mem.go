@@ -1257,6 +1257,9 @@ func (s *FileStore) PruneAudit(_ context.Context, cp AuditCheckpoint) (int, erro
 		return 0, err
 	}
 	if err := s.rewriteAudit(kept); err != nil {
+		// The checkpoint is durable and a reload drops the events it covers: keep memory in
+		// line with that, so reads and backups do not carry events behind the checkpoint.
+		s.audit = kept
 		return 0, err
 	}
 	s.audit = kept

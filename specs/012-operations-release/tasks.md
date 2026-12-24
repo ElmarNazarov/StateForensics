@@ -14,3 +14,8 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [ ] SF-NFR-22 — implemented (Fresh-clone install recorded by the maintainers (benchmarks/results/clean-install-20261221.json); the README Compose team install from a fresh checkout runs in the CI job compose-clean-install, and the Helm chart is installed on a single-node kind cluster in the CI job helm-kind. No independent clean install by another person yet; no multi-node or production cluster.)
 - [x] SF-T-33 — verified (PostgreSQL tests run in the CI job postgres (just go-test-pg), not in just test.)
 - [ ] SF-T-34 — implemented (Compose clean install from a fresh checkout (CI job compose-clean-install) and Helm install with helm test on a single-node kind cluster (CI job helm-kind); fresh-clone record by the maintainers in benchmarks/results/clean-install-20261221.json. Missing: an independent install by another person and a signed release (no tag pushed; SD-11).)
+
+## Regression fixes and test coverage
+
+- [x] File store audit pruning: when the audit log rewrite fails after the checkpoint is saved, the in-memory trail drops the pruned events too, so reads and backups match a reload (SF-FR-38; `internal/storage/filestore_store_test.go::TestStoreFileStorePruneRewriteFailureKeepsBackupRestorable`)
+- [x] Go behaviour and error-path tests across cmd/ and internal/ (table-driven, synthetic data, fault-injecting store wrappers, httptest fakes for ClickHouse, S3 and the REST API, a scripted read-only SQL driver); Go statement coverage is recorded in `benchmarks/results/coverage-*.json` (SF-NFR-19)

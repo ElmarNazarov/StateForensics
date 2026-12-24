@@ -283,9 +283,12 @@ type Source struct {
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 	LastError    string    `json:"last_error,omitempty"`
-	Watermark    string    `json:"watermark,omitempty"`
-	Completeness string    `json:"completeness"`
-	Revoked      bool      `json:"revoked"`
+	// LastErrorRef is the correlation reference of the server log entry with the full text of
+	// LastError; callers without evidence.read see only LastErrorCode and this reference.
+	LastErrorRef string `json:"last_error_ref,omitempty"`
+	Watermark    string `json:"watermark,omitempty"`
+	Completeness string `json:"completeness"`
+	Revoked      bool   `json:"revoked"`
 	// BatchRevision is the revision of the source's latest ingest batch (a monotonic counter).
 	BatchRevision int `json:"batch_revision,omitempty"`
 	// HistoryPurgedUntil is set when retention removed superseded ledger events: the state of
@@ -1068,9 +1071,13 @@ type APIToken struct {
 	// Sources restricts the token to these source ids (connector-scoped service principal).
 	Sources []string `json:"sources,omitempty"`
 	// Origin records how the minting principal authenticated (token | oidc | session).
-	Origin    string     `json:"origin,omitempty"`
-	RevokedAt *time.Time `json:"revoked_at,omitempty"`
-	RevokedBy string     `json:"revoked_by,omitempty"`
+	Origin string `json:"origin,omitempty"`
+	// Impersonation marks a break-glass token a global administrator issued for a human
+	// subject that holds project memberships; Reason is the stated reason.
+	Impersonation bool       `json:"impersonation,omitempty"`
+	Reason        string     `json:"reason,omitempty"`
+	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
+	RevokedBy     string     `json:"revoked_by,omitempty"`
 }
 
 // ProjectPolicy is the versioned, hashed policy of one project (spec §7 policies/version/hash).

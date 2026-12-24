@@ -72,7 +72,10 @@ func TestScheduleAlertsAreServedByListStreamAndMetrics(t *testing.T) {
 	}
 	cancel()
 
-	mresp, err := http.Get(base + "/metrics")
+	// Project-labelled series need an administrator (or the metrics token) on the API listener.
+	mreq, _ := http.NewRequest(http.MethodGet, base+"/metrics", nil)
+	mreq.Header.Set("Authorization", "Bearer "+mint("root", true))
+	mresp, err := http.DefaultClient.Do(mreq)
 	if err != nil {
 		t.Fatal(err)
 	}
