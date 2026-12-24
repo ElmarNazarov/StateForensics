@@ -177,6 +177,11 @@ pub fn with_lab_runs(mut v: sf_plan::VerifyInput) -> sf_plan::VerifyInput {
     if v.negative_ledger.is_none() && v.negative_after.is_some() {
         v.negative_ledger = Some([("neg-1".to_string(), 1)].into());
     }
+    if v.actions_planned.is_none() {
+        let n = v.ledger.len().max(1) as u32;
+        v.actions_planned = Some(n);
+        v.actions_acknowledged = Some(n);
+    }
     v
 }
 
