@@ -9,7 +9,7 @@ import (
 
 // SF-FR-10: reprocessing selected quarantined records reprocesses exactly those records; the
 // other open records of the source stay quarantined.
-func TestSvc2ReprocessOnlySelectedRecords(t *testing.T) {
+func TestGuardReprocessOnlySelectedRecords(t *testing.T) {
 	dir := t.TempDir()
 	put(t, dir, "wms_reservations.jsonl",
 		"{\"event_id\":\"W-1\",\"external_order_id\":\"10482\",\"line_no\":\"1\",\"reserved_qty\":\"8\",\"ts\":\"2026-12-19T10:00:05Z\",\"undeclared\":\"x\"}\n"+
@@ -17,7 +17,7 @@ func TestSvc2ReprocessOnlySelectedRecords(t *testing.T) {
 			"{\"event_id\":\"W-3\",\"external_order_id\":\"10484\",\"line_no\":\"1\",\"reserved_qty\":\"2\",\"ts\":\"2026-12-19T10:00:07Z\",\"undeclared\":\"z\"}\n")
 	svc := newSvcAt(t, dir)
 	alice := as("alice")
-	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "svc2-reprocess-selected"}))
+	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "guard-reprocess-selected"}))
 	wms := m(svc.CreateSource(alice, prj.ID, wmsSpec()))
 	approveSrc(t, svc, alice, prj.ID, wms.ID)
 	m(svc.Ingest(alice, prj.ID, wms.ID, 0))

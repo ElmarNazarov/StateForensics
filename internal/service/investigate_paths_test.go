@@ -12,16 +12,16 @@ import (
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-// svc1FailingAI is an AI provider that always fails.
-type svc1FailingAI struct{}
+// pathsFailingAI is an AI provider that always fails.
+type pathsFailingAI struct{}
 
-func (svc1FailingAI) Name() string { return "svc1-failing" }
-func (svc1FailingAI) Propose(context.Context, AIRequest) ([]json.RawMessage, error) {
+func (pathsFailingAI) Name() string { return "paths-failing" }
+func (pathsFailingAI) Propose(context.Context, AIRequest) ([]json.RawMessage, error) {
 	return nil, errors.New("provider down")
 }
 
 // The evidence-graph request carries optional inputs only when present.
-func TestSvc1GraphInputOptionalFields(t *testing.T) {
+func TestPathsGraphInputOptionalFields(t *testing.T) {
 	c := &caseContext{Finding: domain.FindingRecord{LogicalID: "order_line:1", Finding: json.RawMessage("{}")}}
 	in := c.graphInput()
 	for _, k := range []string{"completeness", "cutoff", "identity", "crosswalk_revision"} {
@@ -42,8 +42,8 @@ func TestSvc1GraphInputOptionalFields(t *testing.T) {
 
 // A case is rebuilt only from the run's frozen inputs; when they cannot be reproduced the
 // case is INCONCLUSIVE, never silently rebuilt from current data (SF-FR-23, SF-NFR-05).
-func TestSvc1CaseInputsFrozenOrInconclusive(t *testing.T) {
-	s, prj, rs := svc1RecEnv(t)
+func TestPathsCaseInputsFrozenOrInconclusive(t *testing.T) {
+	s, prj, rs := pathsRecEnv(t)
 	ctx := context.Background()
 	ev := func() string { return filepath.Join(t.TempDir(), "ev.jsonl") }
 	put := func(b []byte) string {
@@ -55,7 +55,7 @@ func TestSvc1CaseInputsFrozenOrInconclusive(t *testing.T) {
 	}
 	missing := "sha256:" + strings.Repeat("0", 64)
 	garbled := put([]byte("not json"))
-	base := domain.Reconciliation{ID: "rec_svc1", ProjectID: prj, RuleSetID: rs.ID, Sources: []string{"erp"}, Cutoff: "2026-12-19T10:00:00Z", EventsDigest: "sha256:x"}
+	base := domain.Reconciliation{ID: "rec_paths", ProjectID: prj, RuleSetID: rs.ID, Sources: []string{"erp"}, Cutoff: "2026-12-19T10:00:00Z", EventsDigest: "sha256:x"}
 	cases := []struct {
 		name string
 		mut  func(*domain.Reconciliation)
@@ -73,7 +73,7 @@ func TestSvc1CaseInputsFrozenOrInconclusive(t *testing.T) {
 		rec := base
 		c.mut(&rec)
 		_, err := s.caseInputs(ctx, prj, rec, "", ev())
-		if svc1Code(err) != CodeInconclusive || !strings.Contains(err.Error(), c.want) {
+		if pathsCode(err) != CodeInconclusive || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
@@ -85,18 +85,18 @@ func TestSvc1CaseInputsFrozenOrInconclusive(t *testing.T) {
 		t.Fatalf("frozen inputs: %+v %v", in, err)
 	}
 	// Current inputs (explicit cutoff): store failures surface.
-	f := svc1Faults(s)
+	f := pathsFaults(s)
 	for _, key := range []string{"list:" + storage.KSource, "listevents:*", "list:" + storage.KCrosswalk} {
-		f.set(key, errSvc1Store)
-		if _, err := s.caseInputs(ctx, prj, base, "2026-12-19T11:00:00Z", ev()); !errors.Is(err, errSvc1Store) {
+		f.set(key, errPathsStore)
+		if _, err := s.caseInputs(ctx, prj, base, "2026-12-19T11:00:00Z", ev()); !errors.Is(err, errPathsStore) {
 			t.Errorf("%s: %v", key, err)
 		}
 		f.set(key, nil)
 	}
-	f.set("listevents:*", errSvc1Store)
+	f.set("listevents:*", errPathsStore)
 	frozen := base
 	frozen.LedgerSeq = 3
-	if _, err := s.caseInputs(ctx, prj, frozen, "", ev()); !errors.Is(err, errSvc1Store) {
+	if _, err := s.caseInputs(ctx, prj, frozen, "", ev()); !errors.Is(err, errPathsStore) {
 		t.Errorf("frozen ledger failure: %v", err)
 	}
 	f.set("listevents:*", nil)
@@ -107,8 +107,8 @@ func TestSvc1CaseInputsFrozenOrInconclusive(t *testing.T) {
 }
 
 // loadCase fails on a missing finding, reconciliation or rule set, or an unreadable rule set.
-func TestSvc1LoadCaseMissingRecords(t *testing.T) {
-	s, prj, rs := svc1RecEnv(t)
+func TestPathsLoadCaseMissingRecords(t *testing.T) {
+	s, prj, rs := pathsRecEnv(t)
 	ctx := context.Background()
 	if _, err := s.loadCase(ctx, prj, "f_missing", ""); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("missing finding: %v", err)
@@ -137,15 +137,15 @@ func TestSvc1LoadCaseMissingRecords(t *testing.T) {
 
 // Investigation needs authority, a reproducible case, and AI only when enabled; a failing
 // provider is inconclusive (AI output is never trusted).
-func TestSvc1InvestigateRefusals(t *testing.T) {
-	svc1NeedEngine(t)
-	s, prj, rs := svc1RecEnv(t)
+func TestPathsInvestigateRefusals(t *testing.T) {
+	pathsNeedEngine(t)
+	s, prj, rs := pathsRecEnv(t)
 	ctx := context.Background()
-	dev := svc1As("dev")
-	if _, err := s.Investigate(svc1As("mallory"), prj, "f1", InvestigateRequest{}); svc1Code(err) != CodeNotFound {
+	dev := pathsAs("dev")
+	if _, err := s.Investigate(pathsAs("mallory"), prj, "f1", InvestigateRequest{}); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member: %v", err)
 	}
-	if _, err := s.Investigate(dev, prj, "f_missing", InvestigateRequest{}); svc1Code(err) != CodeNotFound {
+	if _, err := s.Investigate(dev, prj, "f_missing", InvestigateRequest{}); pathsCode(err) != CodeNotFound {
 		t.Fatalf("missing finding: %v", err)
 	}
 	// A finding of a run over an empty ledger: the case is reproducible.
@@ -158,7 +158,7 @@ func TestSvc1InvestigateRefusals(t *testing.T) {
 	if err := s.Store.Put(ctx, storage.KFinding, prj, fnd.ID, fnd); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Investigate(dev, prj, fnd.ID, InvestigateRequest{UseAI: true}); svc1Code(err) != CodePolicyDenied {
+	if _, err := s.Investigate(dev, prj, fnd.ID, InvestigateRequest{UseAI: true}); pathsCode(err) != CodePolicyDenied {
 		t.Fatalf("AI disabled: %v", err)
 	}
 	var pr domain.Project
@@ -169,13 +169,13 @@ func TestSvc1InvestigateRefusals(t *testing.T) {
 	if err := s.Store.Put(ctx, storage.KProject, prj, prj, pr); err != nil {
 		t.Fatal(err)
 	}
-	s.AI = svc1FailingAI{}
-	if _, err := s.Investigate(dev, prj, fnd.ID, InvestigateRequest{UseAI: true}); svc1Code(err) != CodeInconclusive || !strings.Contains(err.Error(), "AI provider failed") {
+	s.AI = pathsFailingAI{}
+	if _, err := s.Investigate(dev, prj, fnd.ID, InvestigateRequest{UseAI: true}); pathsCode(err) != CodeInconclusive || !strings.Contains(err.Error(), "AI provider failed") {
 		t.Fatalf("failing provider: %v", err)
 	}
-	f := svc1Faults(s)
-	f.set("create:"+storage.KInvestigation, errSvc1Store)
-	if _, err := s.Investigate(dev, prj, fnd.ID, InvestigateRequest{}); !errors.Is(err, errSvc1Store) {
+	f := pathsFaults(s)
+	f.set("create:"+storage.KInvestigation, errPathsStore)
+	if _, err := s.Investigate(dev, prj, fnd.ID, InvestigateRequest{}); !errors.Is(err, errPathsStore) {
 		t.Fatalf("store failure: %v", err)
 	}
 }

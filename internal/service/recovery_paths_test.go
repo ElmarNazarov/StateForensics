@@ -13,44 +13,44 @@ import (
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-// svc1PlanEnv is a project (owner alice, reviewer bob, developer dev, auditor aud) holding a
+// pathsPlanEnv is a project (owner alice, reviewer bob, developer dev, auditor aud) holding a
 // stored recovery plan created by dev, with no engine-produced case behind it.
-type svc1PlanEnv struct {
+type pathsPlanEnv struct {
 	s       *Service
 	now     *time.Time
 	project string
 	plan    domain.RecoveryPlan
 }
 
-func svc1NewPlanEnv(t *testing.T) *svc1PlanEnv {
+func pathsNewPlanEnv(t *testing.T) *pathsPlanEnv {
 	t.Helper()
 	s := newBareSvc(t)
 	now := time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC)
 	s.Now = func() time.Time { return now }
-	prj, err := s.CreateProject(svc1As("alice"), CreateProject{Name: "svc1-plans"})
+	prj, err := s.CreateProject(pathsAs("alice"), CreateProject{Name: "paths-plans"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for sub, role := range map[string]domain.Role{"bob": domain.RoleReviewer, "dev": domain.RoleDeveloper, "aud": domain.RoleAuditor} {
-		if err := s.AddMember(svc1As("alice"), prj.ID, sub, role); err != nil {
+		if err := s.AddMember(pathsAs("alice"), prj.ID, sub, role); err != nil {
 			t.Fatal(err)
 		}
 	}
-	plan := domain.RecoveryPlan{ID: "plan_svc1", ProjectID: prj.ID, FindingIDs: []string{"fnd_svc1_missing"}, Selected: "c1", State: "PROPOSED",
+	plan := domain.RecoveryPlan{ID: "plan_paths", ProjectID: prj.ID, FindingIDs: []string{"fnd_paths_missing"}, Selected: "c1", State: "PROPOSED",
 		Candidates: json.RawMessage(`[{"id":"c1"}]`), PreconditionHash: "pre", ExpiresAt: now.Add(time.Hour), CreatedBy: "dev", CreatedAt: now}
-	e := &svc1PlanEnv{s: s, now: &now, project: prj.ID, plan: plan}
+	e := &pathsPlanEnv{s: s, now: &now, project: prj.ID, plan: plan}
 	e.put(t, plan)
 	return e
 }
 
-func (e *svc1PlanEnv) put(t *testing.T, p domain.RecoveryPlan) {
+func (e *pathsPlanEnv) put(t *testing.T, p domain.RecoveryPlan) {
 	t.Helper()
 	if err := e.s.Store.Put(context.Background(), storage.KPlan, e.project, p.ID, p); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func (e *svc1PlanEnv) get(t *testing.T, id string) domain.RecoveryPlan {
+func (e *pathsPlanEnv) get(t *testing.T, id string) domain.RecoveryPlan {
 	t.Helper()
 	var p domain.RecoveryPlan
 	if err := e.s.Store.Get(context.Background(), storage.KPlan, e.project, id, &p); err != nil {
@@ -60,7 +60,7 @@ func (e *svc1PlanEnv) get(t *testing.T, id string) domain.RecoveryPlan {
 }
 
 // withInputs stores a plan-inputs artifact for the plan and returns the updated plan.
-func (e *svc1PlanEnv) withInputs(t *testing.T, p domain.RecoveryPlan, in planInputs) domain.RecoveryPlan {
+func (e *pathsPlanEnv) withInputs(t *testing.T, p domain.RecoveryPlan, in planInputs) domain.RecoveryPlan {
 	t.Helper()
 	b, _ := json.Marshal(in)
 	art, err := e.s.putArtifact(context.Background(), e.project, "plan-inputs.json", "sanitized", b, time.Hour)
@@ -73,19 +73,19 @@ func (e *svc1PlanEnv) withInputs(t *testing.T, p domain.RecoveryPlan, in planInp
 }
 
 // Plans are evidence: reading them needs evidence access; non-members learn nothing.
-func TestSvc1PlanReadAccess(t *testing.T) {
-	e := svc1NewPlanEnv(t)
-	if _, err := e.s.GetPlan(svc1As("mallory"), e.project, e.plan.ID); svc1Code(err) != CodeNotFound {
+func TestPathsPlanReadAccess(t *testing.T) {
+	e := pathsNewPlanEnv(t)
+	if _, err := e.s.GetPlan(pathsAs("mallory"), e.project, e.plan.ID); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member get: %v", err)
 	}
-	if _, err := e.s.ListPlans(svc1As("mallory"), e.project); svc1Code(err) != CodeNotFound {
+	if _, err := e.s.ListPlans(pathsAs("mallory"), e.project); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member list: %v", err)
 	}
-	p, err := e.s.GetPlan(svc1As("aud"), e.project, e.plan.ID)
+	p, err := e.s.GetPlan(pathsAs("aud"), e.project, e.plan.ID)
 	if err != nil || p.ID != e.plan.ID {
 		t.Fatalf("auditor get: %+v %v", p, err)
 	}
-	ps, err := e.s.ListPlans(svc1As("aud"), e.project)
+	ps, err := e.s.ListPlans(pathsAs("aud"), e.project)
 	if err != nil || len(ps) != 1 {
 		t.Fatalf("auditor list: %d %v", len(ps), err)
 	}
@@ -93,9 +93,9 @@ func TestSvc1PlanReadAccess(t *testing.T) {
 
 // Plan approval (SF-FR-31): a separate reviewer, a known decision and scope, an unexpired
 // plan; approvals are idempotent and a rejection marks the plan.
-func TestSvc1ApprovePlanRules(t *testing.T) {
-	e := svc1NewPlanEnv(t)
-	bob := svc1As("bob")
+func TestPathsApprovePlanRules(t *testing.T) {
+	e := pathsNewPlanEnv(t)
+	bob := pathsAs("bob")
 	bad := []struct {
 		name string
 		ctx  context.Context
@@ -103,27 +103,27 @@ func TestSvc1ApprovePlanRules(t *testing.T) {
 		req  ApprovalRequest
 		want string
 	}{
-		{"non-member", svc1As("mallory"), e.plan.ID, ApprovalRequest{Decision: "approve"}, CodeNotFound},
-		{"developer", svc1As("dev"), e.plan.ID, ApprovalRequest{Decision: "approve"}, CodePolicyDenied},
+		{"non-member", pathsAs("mallory"), e.plan.ID, ApprovalRequest{Decision: "approve"}, CodeNotFound},
+		{"developer", pathsAs("dev"), e.plan.ID, ApprovalRequest{Decision: "approve"}, CodePolicyDenied},
 		{"bad decision", bob, e.plan.ID, ApprovalRequest{Decision: "ok"}, CodeInvalidInput},
 		{"bad scope", bob, e.plan.ID, ApprovalRequest{Decision: "approve", Scope: "production"}, CodeInvalidInput},
 		{"missing plan", bob, "plan_missing", ApprovalRequest{Decision: "approve"}, CodeNotFound},
 	}
 	for _, c := range bad {
-		if _, err := e.s.ApprovePlan(c.ctx, e.project, c.id, c.req); svc1Code(err) != c.want {
+		if _, err := e.s.ApprovePlan(c.ctx, e.project, c.id, c.req); pathsCode(err) != c.want {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 	}
 	own := e.plan
-	own.ID, own.CreatedBy = "plan_svc1_own", "bob"
+	own.ID, own.CreatedBy = "plan_paths_own", "bob"
 	e.put(t, own)
-	if _, err := e.s.ApprovePlan(bob, e.project, own.ID, ApprovalRequest{Decision: "approve"}); svc1Code(err) != CodePolicyDenied {
+	if _, err := e.s.ApprovePlan(bob, e.project, own.ID, ApprovalRequest{Decision: "approve"}); pathsCode(err) != CodePolicyDenied {
 		t.Fatalf("author approving: %v", err)
 	}
 	old := e.plan
-	old.ID, old.ExpiresAt = "plan_svc1_old", e.now.Add(-time.Minute)
+	old.ID, old.ExpiresAt = "plan_paths_old", e.now.Add(-time.Minute)
 	e.put(t, old)
-	if _, err := e.s.ApprovePlan(bob, e.project, old.ID, ApprovalRequest{Decision: "approve"}); svc1Code(err) != CodeConflict {
+	if _, err := e.s.ApprovePlan(bob, e.project, old.ID, ApprovalRequest{Decision: "approve"}); pathsCode(err) != CodeConflict {
 		t.Fatalf("expired plan: %v", err)
 	}
 	a, err := e.s.ApprovePlan(bob, e.project, e.plan.ID, ApprovalRequest{Decision: "approve"})
@@ -150,30 +150,30 @@ func TestSvc1ApprovePlanRules(t *testing.T) {
 		t.Fatalf("rejected plan state: %s", p.State)
 	}
 	// Store failures: an unreadable policy and an unwritable approval.
-	f := svc1Faults(e.s)
-	f.set("get:"+auth.KPolicy, errSvc1Store)
-	if _, err := e.s.ApprovePlan(bob, e.project, e.plan.ID, ApprovalRequest{Decision: "approve"}); !errors.Is(err, errSvc1Store) {
+	f := pathsFaults(e.s)
+	f.set("get:"+auth.KPolicy, errPathsStore)
+	if _, err := e.s.ApprovePlan(bob, e.project, e.plan.ID, ApprovalRequest{Decision: "approve"}); !errors.Is(err, errPathsStore) {
 		t.Fatalf("policy failure: %v", err)
 	}
 	if e.s.validApproval(context.Background(), e.project, e.plan, "lab_rehearsal") {
 		t.Fatal("an unreadable policy must fail closed")
 	}
 	f.set("get:"+auth.KPolicy, nil)
-	f.set("put:"+storage.KApproval, errSvc1Store)
-	if _, err := e.s.ApprovePlan(bob, e.project, e.plan.ID, ApprovalRequest{Decision: "approve", Scope: "export"}); !errors.Is(err, errSvc1Store) {
+	f.set("put:"+storage.KApproval, errPathsStore)
+	if _, err := e.s.ApprovePlan(bob, e.project, e.plan.ID, ApprovalRequest{Decision: "approve", Scope: "export"}); !errors.Is(err, errPathsStore) {
 		t.Fatalf("approval write failure: %v", err)
 	}
 }
 
 // A rehearsal needs a safe candidate, an unexpired, unrejected, fresh plan, a valid approval
 // and a lab runner; each refusal names its reason.
-func TestSvc1StartRehearsalPreconditions(t *testing.T) {
-	e := svc1NewPlanEnv(t)
-	dev := svc1As("dev")
-	if _, err := e.s.StartRehearsal(svc1As("mallory"), e.project, RehearseRequest{PlanID: e.plan.ID}, ""); svc1Code(err) != CodeNotFound {
+func TestPathsStartRehearsalPreconditions(t *testing.T) {
+	e := pathsNewPlanEnv(t)
+	dev := pathsAs("dev")
+	if _, err := e.s.StartRehearsal(pathsAs("mallory"), e.project, RehearseRequest{PlanID: e.plan.ID}, ""); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member: %v", err)
 	}
-	if _, err := e.s.StartRehearsal(dev, e.project, RehearseRequest{PlanID: "plan_missing"}, ""); svc1Code(err) != CodeNotFound {
+	if _, err := e.s.StartRehearsal(dev, e.project, RehearseRequest{PlanID: "plan_missing"}, ""); pathsCode(err) != CodeNotFound {
 		t.Fatalf("missing plan: %v", err)
 	}
 	cases := []struct {
@@ -191,31 +191,31 @@ func TestSvc1StartRehearsalPreconditions(t *testing.T) {
 		p := e.plan
 		c.mut(&p)
 		e.put(t, p)
-		if _, err := e.s.StartRehearsal(dev, e.project, RehearseRequest{PlanID: p.ID}, ""); svc1Code(err) != c.want {
+		if _, err := e.s.StartRehearsal(dev, e.project, RehearseRequest{PlanID: p.ID}, ""); pathsCode(err) != c.want {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 	}
 	e.put(t, e.plan)
-	if _, err := e.s.ApprovePlan(svc1As("bob"), e.project, e.plan.ID, ApprovalRequest{Decision: "approve"}); err != nil {
+	if _, err := e.s.ApprovePlan(pathsAs("bob"), e.project, e.plan.ID, ApprovalRequest{Decision: "approve"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.s.StartRehearsal(dev, e.project, RehearseRequest{PlanID: e.plan.ID}, ""); svc1Code(err) != CodeUnsupported {
+	if _, err := e.s.StartRehearsal(dev, e.project, RehearseRequest{PlanID: e.plan.ID}, ""); pathsCode(err) != CodeUnsupported {
 		t.Fatalf("no lab runner: %v", err)
 	}
 }
 
 // The rehearsal job re-checks the plan and fails closed when its inputs or case are gone.
-func TestSvc1RunRehearsalFailsClosed(t *testing.T) {
-	e := svc1NewPlanEnv(t)
+func TestPathsRunRehearsalFailsClosed(t *testing.T) {
+	e := pathsNewPlanEnv(t)
 	ctx := context.Background()
-	job := &domain.Job{ID: "job_svc1_reh", ProjectID: e.project, CreatedBy: "dev"}
+	job := &domain.Job{ID: "job_paths_reh", ProjectID: e.project, CreatedBy: "dev"}
 	if _, err := e.s.runRehearsal(ctx, job, RehearseRequest{PlanID: "plan_missing"}); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("missing plan: %v", err)
 	}
-	if _, err := e.s.runRehearsal(ctx, job, RehearseRequest{PlanID: e.plan.ID}); svc1Code(err) != CodeApprovalRequired {
+	if _, err := e.s.runRehearsal(ctx, job, RehearseRequest{PlanID: e.plan.ID}); pathsCode(err) != CodeApprovalRequired {
 		t.Fatalf("unapproved: %v", err)
 	}
-	if _, err := e.s.ApprovePlan(svc1As("bob"), e.project, e.plan.ID, ApprovalRequest{Decision: "approve"}); err != nil {
+	if _, err := e.s.ApprovePlan(pathsAs("bob"), e.project, e.plan.ID, ApprovalRequest{Decision: "approve"}); err != nil {
 		t.Fatal(err)
 	}
 	// No plan-inputs artifact.
@@ -226,13 +226,13 @@ func TestSvc1RunRehearsalFailsClosed(t *testing.T) {
 	// confirmed, so the run is inconclusive.
 	p := e.withInputs(t, e.get(t, e.plan.ID), planInputs{Cutoff: "2026-12-19T10:00:00Z"})
 	_, err := e.s.runRehearsal(ctx, job, RehearseRequest{PlanID: p.ID})
-	if svc1Code(err) != CodeInconclusive || !strings.Contains(err.Error(), "precondition") {
+	if pathsCode(err) != CodeInconclusive || !strings.Contains(err.Error(), "precondition") {
 		t.Fatalf("missing case: %v", err)
 	}
 }
 
 // Without a free lab slot the caller's deadline ends the wait as inconclusive.
-func TestSvc1AcquireLabHonoursDeadline(t *testing.T) {
+func TestPathsAcquireLabHonoursDeadline(t *testing.T) {
 	s := newBareSvc(t)
 	var releases []func()
 	for i := 0; i < cap(s.labSlots); i++ {
@@ -244,7 +244,7 @@ func TestSvc1AcquireLabHonoursDeadline(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.acquireLab(ctx); svc1Code(err) != CodeInconclusive {
+	if _, err := s.acquireLab(ctx); pathsCode(err) != CodeInconclusive {
 		t.Fatalf("full lab: %v", err)
 	}
 	releases[0]()
@@ -259,14 +259,14 @@ func TestSvc1AcquireLabHonoursDeadline(t *testing.T) {
 }
 
 // ReverifyTrial re-derives a verdict only from stored lab evidence.
-func TestSvc1ReverifyTrialNeedsEvidence(t *testing.T) {
-	e := svc1NewPlanEnv(t)
+func TestPathsReverifyTrialNeedsEvidence(t *testing.T) {
+	e := pathsNewPlanEnv(t)
 	ctx := context.Background()
-	aud := svc1As("aud")
-	if _, err := e.s.ReverifyTrial(svc1As("mallory"), e.project, "trl_x"); svc1Code(err) != CodeNotFound {
+	aud := pathsAs("aud")
+	if _, err := e.s.ReverifyTrial(pathsAs("mallory"), e.project, "trl_x"); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member: %v", err)
 	}
-	if _, err := e.s.ReverifyTrial(aud, e.project, "trl_missing"); svc1Code(err) != CodeNotFound {
+	if _, err := e.s.ReverifyTrial(aud, e.project, "trl_missing"); pathsCode(err) != CodeNotFound {
 		t.Fatalf("missing trial: %v", err)
 	}
 	put := func(tr domain.LabTrial) {
@@ -275,7 +275,7 @@ func TestSvc1ReverifyTrialNeedsEvidence(t *testing.T) {
 		}
 	}
 	put(domain.LabTrial{ID: "trl_model", ProjectID: e.project, PlanID: e.plan.ID, Mode: "model"})
-	if _, err := e.s.ReverifyTrial(aud, e.project, "trl_model"); svc1Code(err) != CodeUnsupported {
+	if _, err := e.s.ReverifyTrial(aud, e.project, "trl_model"); pathsCode(err) != CodeUnsupported {
 		t.Fatalf("trial without evidence: %v", err)
 	}
 	put(domain.LabTrial{ID: "trl_gone", ProjectID: e.project, PlanID: e.plan.ID, Mode: "lab", Artifact: "sha256:" + strings.Repeat("0", 64)})
@@ -295,22 +295,22 @@ func TestSvc1ReverifyTrialNeedsEvidence(t *testing.T) {
 // The validated-plan manifest (spec section 7) lists the action graph, rollbacks of the
 // catalog actions used, the latest finished lab trial's checks as risks, and the missing
 // controls; without a lab trial it says the plan is at most MODEL_ONLY.
-func TestSvc1PlanManifestFromStoredEvidence(t *testing.T) {
-	e := svc1NewPlanEnv(t)
+func TestPathsPlanManifestFromStoredEvidence(t *testing.T) {
+	e := pathsNewPlanEnv(t)
 	ctx := context.Background()
-	aud := svc1As("aud")
-	if _, err := e.s.PlanManifest(svc1As("mallory"), e.project, e.plan.ID); svc1Code(err) != CodeNotFound {
+	aud := pathsAs("aud")
+	if _, err := e.s.PlanManifest(pathsAs("mallory"), e.project, e.plan.ID); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member: %v", err)
 	}
-	if _, err := e.s.PlanManifest(aud, e.project, "plan_missing"); svc1Code(err) != CodeNotFound {
+	if _, err := e.s.PlanManifest(aud, e.project, "plan_missing"); pathsCode(err) != CodeNotFound {
 		t.Fatalf("missing plan: %v", err)
 	}
 	if _, err := e.s.PlanManifest(aud, e.project, e.plan.ID); err == nil {
 		t.Fatal("manifest without plan inputs must fail")
 	}
 	// The plan's finding and reconciliation pin the versions.
-	rec := domain.Reconciliation{ID: "rec_svc1", ProjectID: e.project, RuleSetID: "rs_svc1", CrosswalkRevision: 2, Cutoff: "2026-12-19T10:00:00Z"}
-	fnd := domain.FindingRecord{ID: "fnd_svc1_missing", ProjectID: e.project, ReconciliationID: rec.ID, Signature: "sig1", RuleID: "rule-a", RuleVersion: 3}
+	rec := domain.Reconciliation{ID: "rec_paths", ProjectID: e.project, RuleSetID: "rs_paths", CrosswalkRevision: 2, Cutoff: "2026-12-19T10:00:00Z"}
+	fnd := domain.FindingRecord{ID: "fnd_paths_missing", ProjectID: e.project, ReconciliationID: rec.ID, Signature: "sig1", RuleID: "rule-a", RuleVersion: 3}
 	if err := e.s.Store.Put(ctx, storage.KReconciliation, e.project, rec.ID, rec); err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestSvc1PlanManifestFromStoredEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Versions["catalog_version"] != 4 || m.Versions["ruleset_id"] != "rs_svc1" || m.Versions["crosswalk_revision"] != 2 || len(m.FindingSignatures) != 1 {
+	if m.Versions["catalog_version"] != 4 || m.Versions["ruleset_id"] != "rs_paths" || m.Versions["crosswalk_revision"] != 2 || len(m.FindingSignatures) != 1 {
 		t.Fatalf("versions: %+v %v", m.Versions, m.FindingSignatures)
 	}
 	if len(m.ActionGraph) != 2 || m.ActionGraph[1]["depends_on"].([]int)[0] != 0 || len(m.ActionGraph[0]["depends_on"].([]int)) != 0 {
@@ -373,41 +373,41 @@ func TestSvc1PlanManifestFromStoredEvidence(t *testing.T) {
 
 // Verifying the current state needs the plan inputs and a fresh read of each source; without
 // ingest permission only snapshots newer than the plan count (SF-FR-32).
-func TestSvc1VerifyCurrentStatePreconditions(t *testing.T) {
-	e := svc1NewPlanEnv(t)
+func TestPathsVerifyCurrentStatePreconditions(t *testing.T) {
+	e := pathsNewPlanEnv(t)
 	ctx := context.Background()
-	bob := svc1As("bob")
-	if _, err := e.s.VerifyCurrentState(svc1As("mallory"), e.project, e.plan.ID); svc1Code(err) != CodeNotFound {
+	bob := pathsAs("bob")
+	if _, err := e.s.VerifyCurrentState(pathsAs("mallory"), e.project, e.plan.ID); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member: %v", err)
 	}
-	if _, err := e.s.VerifyCurrentState(svc1As("aud"), e.project, e.plan.ID); svc1Code(err) != CodePolicyDenied {
+	if _, err := e.s.VerifyCurrentState(pathsAs("aud"), e.project, e.plan.ID); pathsCode(err) != CodePolicyDenied {
 		t.Fatalf("auditor: %v", err)
 	}
-	if _, err := e.s.VerifyCurrentState(bob, e.project, "plan_missing"); svc1Code(err) != CodeNotFound {
+	if _, err := e.s.VerifyCurrentState(bob, e.project, "plan_missing"); pathsCode(err) != CodeNotFound {
 		t.Fatalf("missing plan: %v", err)
 	}
 	if _, err := e.s.VerifyCurrentState(bob, e.project, e.plan.ID); err == nil {
 		t.Fatal("verification without plan inputs must fail")
 	}
 	p := e.withInputs(t, e.plan, planInputs{})
-	if _, err := e.s.VerifyCurrentState(bob, e.project, p.ID); svc1Code(err) != CodeNotFound {
+	if _, err := e.s.VerifyCurrentState(bob, e.project, p.ID); pathsCode(err) != CodeNotFound {
 		t.Fatalf("finding gone: %v", err)
 	}
-	fnd := domain.FindingRecord{ID: "fnd_svc1_missing", ProjectID: e.project, ReconciliationID: "rec_svc1"}
+	fnd := domain.FindingRecord{ID: "fnd_paths_missing", ProjectID: e.project, ReconciliationID: "rec_paths"}
 	if err := e.s.Store.Put(ctx, storage.KFinding, e.project, fnd.ID, fnd); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.s.freshSnapshots(bob, e.project, p); svc1Code(err) != CodeNotFound {
+	if _, _, err := e.s.freshSnapshots(bob, e.project, p); pathsCode(err) != CodeNotFound {
 		t.Fatalf("reconciliation gone: %v", err)
 	}
-	rec := domain.Reconciliation{ID: "rec_svc1", ProjectID: e.project, Sources: []string{"erp"}}
+	rec := domain.Reconciliation{ID: "rec_paths", ProjectID: e.project, Sources: []string{"erp"}}
 	if err := e.s.Store.Put(ctx, storage.KReconciliation, e.project, rec.ID, rec); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.s.freshSnapshots(bob, e.project, p); svc1Code(err) != CodeInconclusive || !strings.Contains(err.Error(), "no longer registered") {
+	if _, _, err := e.s.freshSnapshots(bob, e.project, p); pathsCode(err) != CodeInconclusive || !strings.Contains(err.Error(), "no longer registered") {
 		t.Fatalf("unregistered source: %v", err)
 	}
-	src := domain.Source{ID: "src_svc1", ProjectID: e.project, Spec: domain.SourceSpec{SourceID: "erp"}, Approved: true}
+	src := domain.Source{ID: "src_paths", ProjectID: e.project, Spec: domain.SourceSpec{SourceID: "erp"}, Approved: true}
 	if err := e.s.Store.Put(ctx, storage.KSource, e.project, src.ID, src); err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +416,7 @@ func TestSvc1VerifyCurrentStatePreconditions(t *testing.T) {
 	if err := e.s.Store.Put(ctx, storage.KBatch, e.project, old.ID, old); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.s.freshSnapshots(bob, e.project, p); svc1Code(err) != CodeInconclusive || !strings.Contains(err.Error(), "no snapshot newer than the plan") {
+	if _, _, err := e.s.freshSnapshots(bob, e.project, p); pathsCode(err) != CodeInconclusive || !strings.Contains(err.Error(), "no snapshot newer than the plan") {
 		t.Fatalf("stale snapshots: %v", err)
 	}
 	for i, d := range []time.Duration{time.Minute, 2 * time.Minute} {
@@ -429,14 +429,14 @@ func TestSvc1VerifyCurrentStatePreconditions(t *testing.T) {
 	if err != nil || reread || got["erp"] != "bat_new2" {
 		t.Fatalf("newest snapshot after the plan: %v %v %v", got, reread, err)
 	}
-	f := svc1Faults(e.s)
-	f.set("list:"+storage.KBatch, errSvc1Store)
-	if _, _, err := e.s.freshSnapshots(bob, e.project, p); !errors.Is(err, errSvc1Store) {
+	f := pathsFaults(e.s)
+	f.set("list:"+storage.KBatch, errPathsStore)
+	if _, _, err := e.s.freshSnapshots(bob, e.project, p); !errors.Is(err, errPathsStore) {
 		t.Fatalf("batch list failure: %v", err)
 	}
 	// The owner may ingest: re-reading an unreadable source is inconclusive.
 	f.set("list:"+storage.KBatch, nil)
-	if _, _, err := e.s.freshSnapshots(svc1As("alice"), e.project, p); svc1Code(err) != CodeInconclusive || !strings.Contains(err.Error(), "cannot re-read") {
+	if _, _, err := e.s.freshSnapshots(pathsAs("alice"), e.project, p); pathsCode(err) != CodeInconclusive || !strings.Contains(err.Error(), "cannot re-read") {
 		t.Fatalf("re-read failure: %v", err)
 	}
 }
@@ -444,7 +444,7 @@ func TestSvc1VerifyCurrentStatePreconditions(t *testing.T) {
 // The negative control is the smallest rejected plan with unknown idempotency that is not a
 // direct mutation, manual correction, authority write or unapproved action; the expected
 // value fills a missing qty parameter.
-func TestSvc1ChooseNegativeControl(t *testing.T) {
+func TestPathsChooseNegativeControl(t *testing.T) {
 	act := func(s string) json.RawMessage { return json.RawMessage(s) }
 	rejected := []candidate{
 		{ID: "none", Reasons: []string{"idempotency unknown"}},
