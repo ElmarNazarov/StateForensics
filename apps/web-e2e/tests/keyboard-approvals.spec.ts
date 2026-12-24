@@ -67,20 +67,25 @@ test("keyboard-only approvals: identity queue, schedule, spec revision, accepted
   const personal = ["read", "write", "ingest", "reconcile", "lab", "export"];
   const mint = async (subject: string, projects?: string[]) =>
     (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject, scopes: personal, projects, ttl_hours: 1 })).token;
-  const owner = await mint("owner");
-  const name = `keyboard-approvals-${Date.now()}`;
+  // Subjects are unique to this run: the specs share one server, and a subject that is already
+  // a member of any project can only get an administrator-issued token as break-glass
+  // impersonation. For the same reason every personal token is issued before its subject joins.
+  const run = Date.now().toString(36);
+  const who = (s: string) => `${s}-${run}`;
+  const owner = await mint(who("owner"));
+  const name = `keyboard-approvals-${run}`;
   const project = await api<{ id: string }>(request, owner, "POST", "/v1/projects", { name });
   const P = `/v1/projects/${encodeURIComponent(project.id)}`;
+  const reviewer = await mint(who("reviewer"), [project.id]);
+  const developer = await mint(who("developer"), [project.id]);
+  const approver = await mint(who("approver"), [project.id]);
   for (const [subject, role] of [
-    ["reviewer", "reviewer"],
-    ["developer", "developer"],
-    ["approver", "admin"],
+    [who("reviewer"), "reviewer"],
+    [who("developer"), "developer"],
+    [who("approver"), "admin"],
   ]) {
     await api(request, owner, "POST", `${P}/members`, { subject, role });
   }
-  const reviewer = await mint("reviewer", [project.id]);
-  const developer = await mint("developer", [project.id]);
-  const approver = await mint("approver", [project.id]);
   const ids: Record<string, string> = {};
   for (const spec of [erp, warehouse, strict]) {
     ids[spec.sourceId] = (await api<{ id: string }>(request, developer, "POST", `${P}/sources`, spec)).id;

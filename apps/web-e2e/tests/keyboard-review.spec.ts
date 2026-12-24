@@ -50,17 +50,21 @@ test("keyboard-only review: Source → Mapping → Case → Recovery", async ({ 
   // The administrator token only issues personal tokens: the console refuses administrator
   // tokens and an administrator sees no project it is not a member of.
   const personal = ["read", "write", "ingest", "reconcile", "lab", "export"];
-  const owner = (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject: "owner", scopes: personal, ttl_hours: 1 })).token;
-  const name = `keyboard-review-${Date.now()}`;
+  // Subjects are unique to this run: the specs share one server, and a subject that is already
+  // a member of any project can only get an administrator-issued token as break-glass impersonation.
+  const run = Date.now().toString(36);
+  const who = (s: string) => `${s}-${run}`;
+  const owner = (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject: who("owner"), scopes: personal, ttl_hours: 1 })).token;
+  const name = `keyboard-review-${run}`;
   const project = await api<{ id: string }>(request, owner, "POST", "/v1/projects", { name });
   const P = `/v1/projects/${encodeURIComponent(project.id)}`;
   // Personal tokens are provisioned before the subjects become members: once a subject holds
   // a membership, an administrator-issued token for it is break-glass impersonation (reason
   // required, read-only scopes, no console session), which is not what a reviewer signs in with.
-  const reviewer = (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject: "reviewer", scopes: personal, projects: [project.id], ttl_hours: 1 })).token;
-  const developer = (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject: "developer", scopes: personal, projects: [project.id], ttl_hours: 1 })).token;
-  await api(request, owner, "POST", `${P}/members`, { subject: "reviewer", role: "reviewer" });
-  await api(request, owner, "POST", `${P}/members`, { subject: "developer", role: "developer" });
+  const reviewer = (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject: who("reviewer"), scopes: personal, projects: [project.id], ttl_hours: 1 })).token;
+  const developer = (await api<{ token: string }>(request, ADMIN, "POST", "/v1/tokens", { subject: who("developer"), scopes: personal, projects: [project.id], ttl_hours: 1 })).token;
+  await api(request, owner, "POST", `${P}/members`, { subject: who("reviewer"), role: "reviewer" });
+  await api(request, owner, "POST", `${P}/members`, { subject: who("developer"), role: "developer" });
   // A developer registers the sources and drafts the rules: source approval is four-eyes, so
   // the owner who approves them in the console is not their registrant.
   await api(request, developer, "POST", `${P}/sources`, erpSource);
