@@ -24,6 +24,7 @@ func newLiteSvc(t *testing.T) (*service.Service, *time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir})
 	now := fixed
 	svc.Now = func() time.Time { return now }
