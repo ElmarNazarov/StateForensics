@@ -20,7 +20,7 @@ Every environment variable the Go binaries read:
 | Variable | Read by | Default | Purpose |
 |---|---|---|---|
 | `SF_DATA_DIR` | all | `.stateforensics` | local state: file store (`meta/`), file CAS (`cas/`), signing key (`keys/`), file secrets (`secrets/<project-id>/`), bootstrap token, `cli.json` |
-| `SF_DATABASE_URL` | all | (file store) | PostgreSQL metadata store; migrations run on start. Local CLI mode refuses to start when it is set |
+| `SF_DATABASE_URL` | all | (file store) | PostgreSQL metadata store; migrations run on start. Local CLI mode refuses to start when it is set. Sessions get an idle-in-transaction timeout and TCP keepalives unless the URL sets them (see [backup, restore, disaster recovery](#backup-restore-disaster-recovery)) |
 | `SF_S3_ENDPOINT`, `SF_S3_BUCKET`, `SF_S3_ACCESS_KEY`, `SF_S3_SECRET_KEY` | all | (file CAS); bucket `stateforensics` | S3-compatible content-addressed storage |
 | `SF_S3_INSECURE` | all | (TLS) | any non-empty value makes the S3 client use plain HTTP |
 | `SF_IMPORT_ROOT` | all | CLI `.`; servers `$SF_DATA_DIR/imports`; image `/imports` | the only directory file sources may read (see [sources](sources.md#files-and-the-import-root)) |
@@ -335,6 +335,16 @@ overwrite the job's new owner. Ingest commits a checkpoint only after the ledger
 durable, so a retry never duplicates an accepted record. Owner and membership changes are
 serialised per project; a change that cannot take the project lock within about 2 s returns
 `CONFLICT` (retry).
+
+A lost node never closes its PostgreSQL connections: no FIN or RST reaches the server, and a
+transaction it left open would keep its row locks and the project's ledger lock until the
+server's TCP keepalive gives up (two hours by default), stalling every other writer of the
+project, re-run jobs included. Every pooled connection therefore sets
+`idle_in_transaction_session_timeout = 60s` and TCP keepalives (`tcp_keepalives_idle = 30`,
+`tcp_keepalives_interval = 10`, `tcp_keepalives_count = 3`) with `set_config` after
+connecting (accepted through PgBouncer): the server ends such a transaction and frees its locks
+within a minute. A value set in `SF_DATABASE_URL` wins, for example
+`?idle_in_transaction_session_timeout=5min`, or `0` to turn the timeout off.
 
 ## Retention
 
