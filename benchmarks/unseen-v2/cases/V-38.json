@@ -1,0 +1,185 @@
+{
+  "id": "V-38",
+  "family": "insufficient_evidence",
+  "title": "Confirmed salary difference with no recorded mechanism",
+  "description": "HR and payroll disagree on EMP-1 by 150.00 for a week; neither source records causation, trace or change reasons. EMP-2 agrees.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "hr",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "hr-v1",
+      "scope": {
+        "entityType": "employee"
+      },
+      "keys": {
+        "employee": [
+          "emp_no"
+        ]
+      },
+      "fields": {
+        "emp_no": {
+          "type": "id"
+        },
+        "base_salary": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "hr-1",
+        "emp_no": "EMP-1",
+        "base_salary": "4150.00",
+        "ts": "2026-11-11T08:00:00Z"
+      },
+      {
+        "eid": "hr-2",
+        "emp_no": "EMP-2",
+        "base_salary": "3900.00",
+        "ts": "2026-11-11T08:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "payroll",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "payroll-v1",
+      "scope": {
+        "entityType": "pay_record"
+      },
+      "keys": {
+        "pay_record": [
+          "personnel_id"
+        ]
+      },
+      "fields": {
+        "personnel_id": {
+          "type": "id"
+        },
+        "gross_monthly": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "pr-1",
+        "personnel_id": "EMP-1",
+        "gross_monthly": "4000.00",
+        "ts": "2026-11-11T09:00:00Z"
+      },
+      {
+        "eid": "pr-2",
+        "personnel_id": "EMP-2",
+        "gross_monthly": "3900.00",
+        "ts": "2026-11-11T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-insufficient-cause",
+    "entityTypes": {
+      "employee_pay": {
+        "key": [
+          "emp_no"
+        ],
+        "sources": {
+          "hr": {
+            "entityType": "employee",
+            "fieldMap": {
+              "base_salary": "base_salary"
+            }
+          },
+          "payroll": {
+            "entityType": "pay_record",
+            "fieldMap": {
+              "emp_no": "personnel_id",
+              "gross_monthly": "gross_monthly"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "payroll-gross-eq-hr-salary",
+        "version": 1,
+        "entityType": "employee_pay",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "gross_monthly",
+              "source": "payroll"
+            },
+            {
+              "authority": "base_salary"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "hr",
+          "payroll"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "employee_pay",
+        "field": "base_salary",
+        "source": "hr",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "employee_pay:EMP-1": "CONFIRMED_MISMATCH",
+      "employee_pay:EMP-2": "MATCHED"
+    },
+    "cause": "abstain",
+    "focus": "employee_pay:EMP-1",
+    "knowable": true,
+    "rationale": "The difference itself is confirmed (both sources complete, a week after the window). Nothing in the inputs states why: no causation, trace, failure or duplicate evidence, so the cause must stay unknown (spec 8.4; SF-T-20)."
+  },
+  "baseline": {
+    "entityType": "employee_pay",
+    "left": {
+      "key": [
+        "emp_no"
+      ],
+      "value": "base_salary"
+    },
+    "right": {
+      "key": [
+        "personnel_id"
+      ],
+      "value": "gross_monthly"
+    }
+  }
+}

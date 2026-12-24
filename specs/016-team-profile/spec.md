@@ -35,12 +35,25 @@ The team/cluster deployment profile of SF-FR-39 and the stream throughput target
 6. Replicas starting together serialise the PostgreSQL schema migration (advisory lock).
 7. Compose overlay and Helm values deploy separate core and lab workers, quotas, ClickHouse and
    the broker allowlist.
+8. Lab workers have their own secret and network scope (spec §11 "separate networks and secret
+   scope"): the Helm chart gives them single non-source keys (database DSN, lab HMAC key, S3
+   keys, deployment signing keys) instead of the whole Secret, no source egress allowlist, no
+   source imports and an empty `/data/secrets`; a NetworkPolicy lets them send only DNS, calls
+   to the lab and the configured database/S3 egress. The lab sends nothing and admits only the
+   API and lab workers.
+9. Every deployment can be placed (per-component and default nodeSelector, tolerations,
+   affinity; separate lab nodes, spec §13) and spreads its replicas across nodes
+   (topologySpreadConstraints). On a multi-node cluster with an enforcing CNI, the loss of a
+   worker node leaves the API answering and its in-flight jobs are re-run elsewhere after
+   their lease expires.
 
 ## Out of scope
 
 - Replacing the lease queue with Temporal (ADR-0002 deviation; owner decision).
 - Producing to any topic, joining a business consumer group, or writing to a source.
 - A real multi-node reference cluster: the SF-NFR-03 measurement is a single-host simulation.
+  The chart's multi-node behaviour (item 9) is checked on a throwaway kind cluster, not a
+  production cluster.
 
 ## Readiness
 

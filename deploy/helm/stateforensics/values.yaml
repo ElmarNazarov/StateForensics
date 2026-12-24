@@ -74,6 +74,9 @@ api:
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { memory: 1Gi }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 worker:
   replicas: 1
   # Pools this deployment serves: "" = every pool, or "core" automatically when labWorker is
@@ -82,6 +85,9 @@ worker:
   resources:
     requests: { cpu: 250m, memory: 512Mi }
     limits: { memory: 4Gi }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 # Team profile: a separate lab worker pool. When enabled, rehearsals and experiments run only on these pods,
 # core workers and the connector get no lab profile, and the lab NetworkPolicy admits only
 # the API and lab workers.
@@ -91,6 +97,28 @@ labWorker:
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { memory: 1Gi }
+  # Secret scope (spec §11, "separate networks and secret scope"): lab workers never read
+  # sources, so they do not get existingSecret as a whole like the api, worker and connector.
+  # They receive only SF_DATABASE_URL and SF_LAB_SECRET (plus SF_S3_ACCESS_KEY and
+  # SF_S3_SECRET_KEY with s3.enabled) and, if present, the deployment keys
+  # SF_BUNDLE_SIGNING_KEY, SF_BUNDLE_PUBLIC_KEY, SF_SCHEDULE_SIGNING_KEY and
+  # SF_AUDIT_TRUSTED_KEYS as single keys; the source egress allowlist is not set,
+  # /data/secrets (file:// source credentials) is hidden by an empty read-only mount and
+  # /imports (source files) is not mounted. List further non-source keys they need here.
+  secretKeys: []
+  # Network scope: a NetworkPolicy lets lab workers send only DNS, calls to the lab service
+  # and the destinations listed in egress (NetworkPolicyEgressRule objects), and receive only
+  # metrics scrapes. egress must name the metadata database (and S3 when s3.enabled), for
+  # example:
+  #   - to: [{ ipBlock: { cidr: 10.0.12.5/32 } }]
+  #     ports: [{ port: 5432, protocol: TCP }]
+  # Rendering fails when it is empty. Needs a CNI that enforces NetworkPolicy.
+  networkPolicy:
+    enabled: true
+    egress: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 # Cluster-wide quotas enforced by the job scheduler with lease-backed slots (0 = unlimited).
 # projectQueued refuses submissions beyond the limit with RESOURCE_LIMIT (HTTP 429).
 quotas:
@@ -112,10 +140,38 @@ kafka:
 connector:
   enabled: true
   replicas: 1
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 lab:
   enabled: true
   resources:
     requests: { cpu: 50m, memory: 64Mi }
+  # Team profile: put the lab and the lab workers on separate lab nodes (spec §13), e.g.
+  # nodeSelector: { stateforensics.io/pool: lab } with a matching taint and toleration.
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Scheduling defaults for every deployment. A component's own nodeSelector, tolerations or
+# affinity, when set, replaces the default. topologySpread spreads the replicas of each
+# component across nodes (kubernetes.io/hostname); ScheduleAnyway keeps single-node clusters
+# schedulable, DoNotSchedule makes the spread a hard rule.
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpread:
+  enabled: true
+  topologyKey: kubernetes.io/hostname
+  maxSkew: 1
+  whenUnsatisfiable: ScheduleAnyway
+# DNS peer that NetworkPolicies of this chart allow (lab workers resolve the lab and
+# database names).
+networkPolicy:
+  dns:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+      podSelector: { matchLabels: { k8s-app: kube-dns } }
 
 # Prometheus metrics. The API serves /metrics on its HTTP port; worker and connector serve
 # it on metrics.port. Pods carry prometheus.io/* scrape annotations. To require a bearer
