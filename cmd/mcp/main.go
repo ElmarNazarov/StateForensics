@@ -29,24 +29,33 @@ import (
 )
 
 func main() {
-	httpAddr := flag.String("http", os.Getenv("SF_MCP_HTTP"), "serve Streamable HTTP on this address (loopback unless -tls-cert/-tls-key are set); default stdio")
-	certFile := flag.String("tls-cert", os.Getenv("SF_MCP_TLS_CERT"), "TLS certificate for -http")
-	keyFile := flag.String("tls-key", os.Getenv("SF_MCP_TLS_KEY"), "TLS key for -http")
-	publicURL := flag.String("public-url", os.Getenv("SF_MCP_PUBLIC_URL"), "public URL of the -http endpoint, its OAuth resource identifier (RFC 9728); default: derived from each request")
-	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	err := run(ctx, os.Args[1:])
+	stop()
+	if err != nil {
+		fail(err)
+	}
+}
+
+// run parses the flags and serves MCP until ctx ends.
+func run(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("stateforensics-mcp", flag.ExitOnError)
+	httpAddr := fs.String("http", os.Getenv("SF_MCP_HTTP"), "serve Streamable HTTP on this address (loopback unless -tls-cert/-tls-key are set); default stdio")
+	certFile := fs.String("tls-cert", os.Getenv("SF_MCP_TLS_CERT"), "TLS certificate for -http")
+	keyFile := fs.String("tls-key", os.Getenv("SF_MCP_TLS_KEY"), "TLS key for -http")
+	publicURL := fs.String("public-url", os.Getenv("SF_MCP_PUBLIC_URL"), "public URL of the -http endpoint, its OAuth resource identifier (RFC 9728); default: derived from each request")
+	_ = fs.Parse(args)
 	// SF_MCP_PAGE_SIZE: resources per resources/list page (default 100, capped at 1000).
 	var mopts mcpserver.Options
 	if v := os.Getenv("SF_MCP_PAGE_SIZE"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
-			fail(errors.New("SF_MCP_PAGE_SIZE must be a positive integer"))
+			return errors.New("SF_MCP_PAGE_SIZE must be a positive integer")
 		}
 		mopts.PageSize = n
 	}
 	// stdout carries the stdio protocol: logs go to stderr only.
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 
 	// newClient returns an API client acting with the given token.
 	var newClient func(tok string) *client.Client
@@ -64,7 +73,7 @@ func main() {
 		} else {
 			rt, err := sfrt.Open(ctx, opts)
 			if err != nil {
-				fail(err)
+				return err
 			}
 			defer rt.Close()
 			h = api.New(rt.Svc).Handler()
@@ -83,26 +92,24 @@ func main() {
 			}
 			tok, err := issue(subject, []string{"read", "reconcile", "lab", "export"})
 			if err != nil {
-				fail(err)
+				return err
 			}
 			slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 			if err := mcpserver.NewWithOptions(newClient(tok), mopts).Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
-				fail(err)
+				return err
 			}
-			return
+			return nil
 		}
 	}
 	if *httpAddr == "" {
 		if err := mcpserver.NewWithOptions(newClient(os.Getenv("SF_TOKEN")), mopts).Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
-			fail(err)
+			return err
 		}
-		return
+		return nil
 	}
 	hopts := httpOptions(*publicURL, os.Getenv("SF_OIDC_ISSUER"))
 	hopts.Server = mopts
-	if err := serveHTTP(ctx, *httpAddr, *certFile, *keyFile, mcpserver.HTTPHandler(newClient, hopts)); err != nil {
-		fail(err)
-	}
+	return serveHTTP(ctx, *httpAddr, *certFile, *keyFile, mcpserver.HTTPHandler(newClient, hopts))
 }
 
 // serveHTTP refuses to expose the endpoint beyond loopback without TLS.

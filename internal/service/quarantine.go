@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"time"
 
@@ -139,6 +140,9 @@ func (s *Service) ReprocessQuarantine(ctx context.Context, project, sourceID str
 	for _, id := range req.IDs {
 		want[id] = true
 	}
+	// missing tracks the requested ids not found yet; want stays intact, so the selection
+	// still applies after every requested id has been seen.
+	missing := maps.Clone(want)
 	res := ReprocessResult{Skipped: map[string]string{}, Gaps: []domain.Gap{}}
 	var picked []domain.QuarantineRecord
 	var recs []sources.RawRecord
@@ -146,7 +150,7 @@ func (s *Service) ReprocessQuarantine(ctx context.Context, project, sourceID str
 		if len(want) > 0 && !want[q.ID] {
 			continue
 		}
-		delete(want, q.ID)
+		delete(missing, q.ID)
 		switch {
 		case q.Status == "reprocessed":
 			res.Skipped[q.ID] = "already reprocessed"
@@ -179,7 +183,7 @@ func (s *Service) ReprocessQuarantine(ctx context.Context, project, sourceID str
 		picked = append(picked, q)
 		recs = append(recs, r)
 	}
-	for id := range want {
+	for id := range missing {
 		res.Skipped[id] = "not a quarantined record of this source"
 	}
 	if len(recs) == 0 {
