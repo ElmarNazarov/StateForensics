@@ -6,7 +6,7 @@ import { fmtTime, useI18n } from "@/lib/i18n";
 import { ProjectPage } from "@/components/ProjectPage";
 import { ConfirmAction, Empty, ErrorNote, Id, Load, Section } from "@/components/ui";
 import { mappingRows } from "@/lib/mapping";
-import { candidateGroups } from "@/lib/review";
+import { candidateGroups, externalIdText } from "@/lib/review";
 
 interface Candidate {
   id: string;
@@ -49,7 +49,7 @@ function IdentityQueue({ p }: { p: string }) {
                 <div key={g.recordRef} className="table-wrap section">
                   <table className="table">
                     <caption>
-                      {t("record")}: {g.source} <code className="mono">{g.externalId}</code> ({g.entityType})
+                      {t("record")}: {g.source} <code className="mono">{externalIdText(g.externalId)}</code> ({g.entityType})
                     </caption>
                     <thead>
                       <tr>
@@ -84,7 +84,7 @@ function IdentityQueue({ p }: { p: string }) {
                                   <>
                                     <p>{t("acceptCandidateHelp")}</p>
                                     <p>
-                                      <code className="mono">{g.externalId}</code> → <code className="mono">{c.logical_id}</code>
+                                      <code className="mono">{externalIdText(g.externalId)}</code> → <code className="mono">{c.logical_id}</code>
                                     </p>
                                   </>
                                 }
@@ -115,7 +115,7 @@ function IdentityQueue({ p }: { p: string }) {
                       {decided.map((c) => (
                         <tr key={c.id}>
                           <td>
-                            {c.source} <code className="mono">{c.external_id}</code>
+                            {c.source} <code className="mono">{externalIdText(c.external_id)}</code>
                           </td>
                           <td>
                             <code className="mono">{c.logical_id}</code>
