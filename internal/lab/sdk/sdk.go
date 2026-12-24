@@ -122,17 +122,32 @@ func (e EntityView) Clone() EntityView {
 // VersionDigest identifies the version of an entity's record in one source (its fields).
 // Plans carry the authority digest they were made against; a keyed adapter refuses a stale
 // action after a newer upstream version (409) instead of applying old values.
+// With source "" (a profile that does not know which source is authoritative, such as
+// plugin-lab@1) it covers the fields of every source.
 func VersionDigest(e EntityView, source string) string {
-	st := e.Sources[source]
-	keys := make([]string, 0, len(st.Fields))
-	for k := range st.Fields {
-		keys = append(keys, k)
+	srcs := []string{source}
+	if source == "" {
+		srcs = srcs[:0]
+		for s := range e.Sources {
+			srcs = append(srcs, s)
+		}
+		sort.Strings(srcs)
 	}
-	sort.Strings(keys)
 	h := sha256.New()
-	for _, k := range keys {
-		b, _ := json.Marshal(st.Fields[k])
-		fmt.Fprintf(h, "%s=%s\n", k, b)
+	for _, s := range srcs {
+		st := e.Sources[s]
+		keys := make([]string, 0, len(st.Fields))
+		for k := range st.Fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		if source == "" {
+			fmt.Fprintf(h, "[%s]\n", s)
+		}
+		for _, k := range keys {
+			b, _ := json.Marshal(st.Fields[k])
+			fmt.Fprintf(h, "%s=%s\n", k, b)
+		}
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }

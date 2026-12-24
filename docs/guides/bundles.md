@@ -128,7 +128,16 @@ stateforensics replay case.zip --trusted-key <base64 ed25519 public key>
 Replay runs fully offline: no server, no network, no model. It reports:
 
 - `valid`: manifest and digests intact, signature internally consistent (any tampering
-  fails here);
+  fails here). The ZIP container must also be exactly in the form the exporter writes:
+  - each local header repeats its central directory entry;
+  - members follow each other without gaps;
+  - there are no comments or extra fields, the attributes are those of regular files, and
+    deflate padding bits are zero;
+  - the host system recorded for each member is Unix on every platform the exporter runs
+    on. Bundles exported on Windows before this was pinned record DOS and still verify.
+
+  So a changed byte anywhere in the file is refused, including container metadata that the
+  digests do not cover;
 - `signer` and `trusted`: whether the signer is a key you trust;
 - `finding_reproduced` and `reproduced_category`: the engine re-derives the same finding
   from the bundled evidence and rules, with the same `unknown_at_cutoff`, `unresolved` and

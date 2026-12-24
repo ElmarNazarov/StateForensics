@@ -222,20 +222,40 @@ func (s *Service) usablePlugin(ctx context.Context, id, kind, project, pin strin
 	return m, nil
 }
 
-// LabPlugin resolves the approved lab-adapter plugin implementing an action adapter (used by
-// the plugin-lab@1 lab profile).
-func (s *Service) LabPlugin(ctx context.Context, adapter string) (domain.PluginManifest, error) {
-	var all []domain.PluginManifest
-	if err := listAll(ctx, s.Store, storage.KPlugin, storage.GlobalProject, map[string]any{"kind": plugins.KindLabAdapter, "approved": true}, &all); err != nil {
+// LabPlugin resolves the approved lab-adapter plugin implementing an action adapter for a
+// project (used by the plugin-lab@1 lab profile): approval, revocation, conformance and the
+// manifest's project restriction are checked.
+func (s *Service) LabPlugin(ctx context.Context, project, adapter string) (domain.PluginManifest, error) {
+	all, err := s.LabPlugins(ctx)
+	if err != nil {
 		return domain.PluginManifest{}, err
 	}
-	sort.Slice(all, func(i, j int) bool { return plugins.ID(all[i]) < plugins.ID(all[j]) })
 	for _, m := range all {
 		if slices.Contains(m.Actions, adapter) {
-			return s.usablePlugin(ctx, plugins.ID(m), plugins.KindLabAdapter, "", "")
+			if project == "" {
+				return domain.PluginManifest{}, Denied("lab-adapter plugins run only for a project")
+			}
+			return s.usablePlugin(ctx, plugins.ID(m), plugins.KindLabAdapter, project, "")
 		}
 	}
 	return domain.PluginManifest{}, storage.ErrNotFound
+}
+
+// LabPlugins lists the approved, unrevoked lab-adapter plugins (the plugin-lab@1 handshake
+// describes their actions).
+func (s *Service) LabPlugins(ctx context.Context) ([]domain.PluginManifest, error) {
+	var all []domain.PluginManifest
+	if err := listAll(ctx, s.Store, storage.KPlugin, storage.GlobalProject, map[string]any{"kind": plugins.KindLabAdapter, "approved": true}, &all); err != nil {
+		return nil, err
+	}
+	out := all[:0]
+	for _, m := range all {
+		if !m.Revoked {
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return plugins.ID(out[i]) < plugins.ID(out[j]) })
+	return out, nil
 }
 
 // applyTransform maps a page's raw records through the source's approved transform plugin.

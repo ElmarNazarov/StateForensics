@@ -143,6 +143,9 @@ func ValidateManifest(m domain.PluginManifest) error {
 			if strings.Contains(a, "direct") {
 				return errf(CodeNotGrantable, "action %q: direct state mutation is not an approvable lab action", a)
 			}
+			if strings.Contains(a, "manual") {
+				return errf(CodeNotGrantable, "action %q: a manual correction is a proposal for a reviewer, never an executable lab action", a)
+			}
 		}
 	}
 	for _, p := range m.Projects {

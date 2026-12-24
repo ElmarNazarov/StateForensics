@@ -731,23 +731,28 @@ const (
 )
 
 type RecoveryPlan struct {
-	ID               string          `json:"id"`
-	ProjectID        string          `json:"project_id"`
-	FindingIDs       []string        `json:"finding_ids"`
-	CaseDigest       string          `json:"case_digest"`
-	PreconditionHash string          `json:"precondition_hash"`
-	Candidates       json.RawMessage `json:"candidates"`
-	Rejected         json.RawMessage `json:"rejected"`
-	Selected         string          `json:"selected"`
-	Verdict          string          `json:"verdict"`
-	ModelResult      json.RawMessage `json:"model_result,omitempty"`
-	State            string          `json:"state"`
-	ApprovedBy       string          `json:"approved_by,omitempty"`
-	ApprovalID       string          `json:"approval_id,omitempty"`
-	ExpiresAt        time.Time       `json:"expires_at"`
-	CreatedBy        string          `json:"created_by"`
-	CreatedAt        time.Time       `json:"created_at"`
-	LiveWarning      string          `json:"live_state_warning"`
+	ID               string   `json:"id"`
+	ProjectID        string   `json:"project_id"`
+	FindingIDs       []string `json:"finding_ids"`
+	CaseDigest       string   `json:"case_digest"`
+	PreconditionHash string   `json:"precondition_hash"`
+	// EvidenceHash fingerprints the current evidence the plan rests on at plan time: the
+	// case rebuilt from the current ledger, snapshot membership and crosswalk, the source
+	// specs, unresolved gaps of those sources and the finding's state. A rehearsal compares
+	// it again and marks the plan STALE when it changed.
+	EvidenceHash string          `json:"evidence_hash,omitempty"`
+	Candidates   json.RawMessage `json:"candidates"`
+	Rejected     json.RawMessage `json:"rejected"`
+	Selected     string          `json:"selected"`
+	Verdict      string          `json:"verdict"`
+	ModelResult  json.RawMessage `json:"model_result,omitempty"`
+	State        string          `json:"state"`
+	ApprovedBy   string          `json:"approved_by,omitempty"`
+	ApprovalID   string          `json:"approval_id,omitempty"`
+	ExpiresAt    time.Time       `json:"expires_at"`
+	CreatedBy    string          `json:"created_by"`
+	CreatedAt    time.Time       `json:"created_at"`
+	LiveWarning  string          `json:"live_state_warning"`
 	// ManualProposals are manual-correction proposals for a reviewer: never executable.
 	ManualProposals json.RawMessage `json:"manual_proposals,omitempty"`
 }

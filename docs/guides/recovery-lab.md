@@ -61,13 +61,42 @@ job starts, and again before the verdict is recorded on the plan. A reviewer's r
 expired plan or an expired approval in between stops the rehearsal; a trial that already ran
 stays on record, but the plan is not marked `REHEARSED`.
 
-Before the lab runs, a stale-precondition guard rebuilds the case. If the evidence changed
-since planning, the plan becomes `STALE` (`CONFLICT`, re-plan). If the case cannot be
-rebuilt at all, the guard fails closed with `INCONCLUSIVE`. A missing CAS object (for
-example removed by retention) is also `INCONCLUSIVE` (CLI exit 4), not an internal error.
+Before the lab runs, a stale-precondition guard checks the plan against two things:
 
-The lab endpoint must be loopback or a host listed in `SF_LAB_ALLOW_HOSTS`, redirects are
-not followed, and the endpoint must answer `GET /v1/lab/profile` with the requested profile
+- the case as its reconciliation saw it (frozen inputs, digest-checked), and
+- the **current** evidence. When the plan is created, the case is also rebuilt from the
+  current ledger, snapshot membership and crosswalk, and pinned together with the source
+  specs, the unresolved gaps of those sources and the finding's state. The rehearsal
+  rebuilds and compares that pin again.
+
+If either changed, the plan becomes `STALE` (`CONFLICT`, re-plan), and the change is
+recorded as a `plan.stale` audit event. Changes that count:
+
+- a newer snapshot or a new event that changes a case entity's fields or presence;
+- a crosswalk review that changes identities;
+- an approved source spec revision;
+- a new gap on one of the case's sources;
+- a newer reconciliation that changed or superseded the finding.
+
+Re-reading a source whose content is unchanged does not count: the pin ignores ingest
+metadata such as batch ids and read times. A plan created before this pin existed is
+`STALE`. If the case cannot be rebuilt at all, the guard fails closed with
+`INCONCLUSIVE`. A missing CAS object (for example removed by retention) is also
+`INCONCLUSIVE` (CLI exit 4), not an internal error.
+
+The lab endpoint must be loopback or a host listed in `SF_LAB_ALLOW_HOSTS` (hostnames, IP
+addresses or CIDR ranges), and redirects are not followed. Lab calls never use an HTTP(S)
+proxy: `HTTP_PROXY` and `HTTPS_PROXY` are ignored, so a proxy cannot see trial tokens or
+answer the handshake. The runner resolves the lab host itself, checks every address it gets
+and connects only to a checked address, so a changed DNS answer cannot redirect lab traffic
+(DNS rebinding). Rules for the addresses:
+
+- `localhost` must resolve to loopback;
+- an allowlisted hostname must resolve to loopback, private or link-local addresses, or to
+  addresses an IP or CIDR entry of the allowlist covers;
+- an IP literal must itself be allowed.
+
+The endpoint must also answer `GET /v1/lab/profile` with the requested profile
 and `"network": "isolated"`. Otherwise the rehearsal is refused with `POLICY_DENIED`. Every
 other lab call is signed for its project and trial with `SF_LAB_SECRET` (HMAC-SHA256); the
 lab refuses unsigned calls and runs of another project. Set the same secret on the control
@@ -109,6 +138,7 @@ The verdict is `LAB_VERIFIED` only if **every** check passes:
 | `fresh_rerun_identical` | a fresh lab reaches the same final state |
 | `negative_control_fails` | a known-bad alternative ran in the lab and is detected as failing (one the lab refused or that changed nothing is "not executed", so the verdict is `UNKNOWN`) |
 | `no_live_side_effects` | every outbound record went to a mock target |
+| `all_actions_acknowledged` | the lab acknowledged every planned action of the main run and refused none; the planned count comes from the plan, not from the lab. A refused action (for example 409 "nothing to compensate" or a stale pin), or a missing acknowledgement ledger, makes the verdict `UNKNOWN` even when the target matches |
 | `actual_lab_adapter` | the run used the lab adapter, not the model |
 | `authority_unambiguous` | exactly one approved authority applies to each target field |
 
