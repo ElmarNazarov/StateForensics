@@ -34,3 +34,11 @@ values at a rate that did not apply then.
 `tolerance.abs` (non-negative) is the largest difference still equal. Findings report the
 exact values. Out-of-range values are refused by `validate_rules` and, if they reach
 evaluation, give `UNKNOWN_RULE`.
+
+## D-004-4 Decimals are parsed exactly or refused
+
+Every decimal (source values, rule constants, tolerances, conversion rates, JSON values read
+by the engine) is parsed exactly: a value with more significant digits than the 28-digit
+precision, or out of range, is `InvalidDecimal` / `InvalidRate` (quarantine) or refused by
+`validate_rules`, never rounded. Trailing fraction zeros are dropped only when that makes the
+value fit. The scale check runs on the exact value.

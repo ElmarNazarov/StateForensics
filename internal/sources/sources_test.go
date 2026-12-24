@@ -615,6 +615,64 @@ func TestStreamWatermarkIsReadStartOfCaughtUpRead(t *testing.T) {
 	}
 }
 
+// SF-FR-09: offsets delivered out of order within one read (0, 1, 3, 2, 4) are all
+// observed: no gap is recorded, and the cursor never moves backwards.
+func TestStreamOutOfOrderOffsetsWithinAReadAreNoGap(t *testing.T) {
+	dir := t.TempDir()
+	var lines []string
+	for _, o := range []int{0, 1, 3, 2, 4} {
+		lines = append(lines, fmt.Sprintf(`{"topic":"wms","partition":0,"offset":%d,"value":{"event_id":"E%d"}}`, o, o))
+	}
+	writeFile(t, dir, "events.jsonl", strings.Join(lines, "\n"))
+	spec := domain.SourceSpec{SourceID: "wms", Adapter: "kafka-v1", Location: "events.jsonl", EventID: domain.EventIDSpec{Field: "event_id"}}
+	c, _ := Open(spec, Env{ImportRoot: dir, Now: fixedNow})
+	pg, err := c.ReadPage(context.Background(), map[string]string{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pg.Gaps) != 0 || len(pg.Records) != 5 || pg.Next["wms:0"] != "5" {
+		t.Fatalf("out-of-order offsets: gaps=%+v records=%d next=%v", pg.Gaps, len(pg.Records), pg.Next)
+	}
+	// A truly missing offset is still a gap.
+	writeFile(t, dir, "events.jsonl", strings.Join([]string{lines[0], lines[1], lines[2], lines[4]}, "\n"))
+	c, _ = Open(spec, Env{ImportRoot: dir, Now: fixedNow})
+	pg, _ = c.ReadPage(context.Background(), map[string]string{}, 10)
+	if len(pg.Gaps) != 1 || pg.Gaps[0].From != "2" || pg.Gaps[0].To != "3" {
+		t.Fatalf("missing offset 2: %+v", pg.Gaps)
+	}
+}
+
+// SF-FR-06 / SF-FR-09: a change missing inside a Debezium transaction (total_order jumps
+// from 1 to 3 while the offsets are contiguous) is a gap ending at the offset after the jump.
+func TestDebeziumMissingChangeInsideTransactionIsGap(t *testing.T) {
+	dir := t.TempDir()
+	ev := func(off int, id string, tx, order int) string {
+		return fmt.Sprintf(`{"topic":"core","partition":0,"offset":%d,"value":{"op":"u","after":{"id":"%s","balance":"1"},"source":{"txId":%d,"lsn":%d},"transaction":{"id":"%d:%d","total_order":%d,"data_collection_order":%d}}}`, off, id, tx, 100+off, tx, 100+off, order, order)
+	}
+	spec := domain.SourceSpec{SourceID: "core", Adapter: "debezium-postgres-v1", Location: "cdc.jsonl", Scope: domain.SourceScope{EntityType: "account"}}
+	read := func(lines ...string) Page {
+		writeFile(t, dir, "cdc.jsonl", strings.Join(lines, "\n"))
+		c, err := Open(spec, Env{ImportRoot: dir, Now: fixedNow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pg, err := c.ReadPage(context.Background(), map[string]string{}, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pg
+	}
+	pg := read(ev(0, "A-1", 8000, 1), ev(1, "A-2", 8000, 2), ev(2, "A-1", 8100, 1), ev(3, "A-3", 8100, 3), ev(4, "A-4", 8200, 1))
+	if len(pg.Gaps) != 1 || pg.Gaps[0].Partition != "core:0" || pg.Gaps[0].To != "3" || !strings.Contains(pg.Gaps[0].Reason, "transaction 8100") {
+		t.Fatalf("missing total_order 2 of transaction 8100: %+v", pg.Gaps)
+	}
+	// Complete transactions: no gap.
+	pg = read(ev(0, "A-1", 8000, 1), ev(1, "A-2", 8000, 2), ev(2, "A-1", 8100, 1), ev(3, "A-3", 8100, 2))
+	if len(pg.Gaps) != 0 {
+		t.Fatalf("complete transactions: %+v", pg.Gaps)
+	}
+}
+
 // Offsets the broker no longer holds (retention) before the first read, or between the
 // checkpoint and the earliest retained offset, are gaps: never silently skipped.
 func TestStreamRetentionBeforeReadIsGap(t *testing.T) {

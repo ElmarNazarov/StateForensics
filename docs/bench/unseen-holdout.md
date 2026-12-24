@@ -148,4 +148,25 @@ generated holdout, `sfbench-all-20261222T101540Z`), fuzzy suite (SF-NFR-07,
 `sfbench-fuzzy-all-20261222T101619Z`) and fresh bundle replay (SF-NFR-11,
 `replay-all-20261222T101722Z`) report the same summary metrics as their previous artifacts.
 
+### Re-measured after the completeness-first change (not blind, 2026-12-24, `sfbench-unseen-post-fix-20261224T125227Z`)
+
+| Metric | Post-fix 2026-12-22 | Post-fix 2026-12-24 |
+|---|---|---|
+| Entities correct, all | 54/85 (63.5%) | 43/85 (50.6%) |
+| MATCHED precision / recall (all) | 1.000 / 0.596 | 1.000 / 0.385 |
+| False definitive / verdicts, all | 3/43 (7.0%) | 3/32 (9.4%) |
+| False definitive / verdicts, knowable | 0/38 | 0/29 |
+
+Every changed entity (U-04, U-16, U-18, U-19, U-22..U-27; 11 entities) moves from a correct
+`MATCHED` to `SOURCE_GAP`: the source has an open quarantine gap for the entity type, and a
+holding statement now needs complete sources like a violation does (D-006-11). The same records
+that disagree were already `SOURCE_GAP`. This is a recall cost with no new definitive error;
+the remaining false definitives are U-11 (not knowable).
+
+Generated suites with the same engine: the labelled suite (`sfbench-all-20261224T125155Z`)
+keeps confirmed-mismatch precision and recall at 1.000 and 0 false `CONFIRMED`; exact category
+agreement falls from 100% to 93.3% because the `partial_feed` variant labels agreeing records
+of a partly read source `MATCHED`, which is now `SOURCE_GAP` (D-006-11). Fresh bundle replay
+(`replay-all-20261224T125222Z`) certifies 127/127; the fuzzy suite is unchanged.
+
 Synthetic, hand-authored fixtures. Not a universal detection guarantee.

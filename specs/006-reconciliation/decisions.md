@@ -99,3 +99,58 @@ offset order, not by event time (`project_events`, `order_basis: "offset"`). The
 on U-04 ("orders state by event time") did not reproduce: the replayed record there was
 quarantined, so it never reached the projection. A regression test with an accepted replay at a
 later offset and an older event time pins the behaviour.
+
+## D-006-11 Completeness is decided before any precondition or statement verdict
+
+A precondition that is false, a statement that holds and an expected difference are verdicts
+like a violation: each needs complete, comparable sources. With a coverage gap (gap, partial,
+stale, unknown) the result is `SOURCE_GAP`, inside the allowed lag it is `PENDING_WINDOW`;
+never `MATCHED` or "not applicable" (§8.3: identity, rule approval, completeness and window
+come before the comparison).
+
+*Why:* an independent review found agreeing values reported `MATCHED` from a gapped source,
+and a false precondition closing a finding that the gap could still change.
+
+## D-006-12 Transition rules need an offset-ordered change history
+
+`transition` reads consecutive states. Only a history ordered by change-feed offsets in one
+partition (`order_basis: "offset"`) shows them; a history of snapshots (`"sampled"`) or one
+ordered by event time (`"time"`) can hide or reorder states, so a transition that would
+violate is `UNKNOWN_RULE`, never `CONFIRMED_MISMATCH`. `validate_rules` refuses `in` without
+`set` and `transition` without `allowed`; decimal overflow in a rule is `UNKNOWN_RULE` for
+the entity, never a panic.
+
+## D-006-13 Changes inside each other's clock uncertainty have no order
+
+Changes of one entity ordered only by time (several partitions, or rows without offsets)
+whose event times are within the sum of their clock uncertainties are incomparable (§8.1).
+When they disagree on a field, the field's latest value is unknown (`unordered` on the
+source state): a rule reading it is `SOURCE_GAP`, never `MATCHED` or `CONFIRMED_MISMATCH`.
+Changes further apart than the uncertainty stay ordered by time; changes in one partition
+stay ordered by offset.
+
+## D-006-14 File and snapshot rows are ordered by event time
+
+A file's row number and a snapshot read's row position are positions, not a change sequence
+(§8.1: some sources have no offsets). Rows of one entity that all carry event times are
+ordered by event time; without event times the row order is kept.
+
+## D-006-15 An offset gap blocks the entities whose last change precedes it
+
+An offset gap (lost or retained-away offsets, or a change missing inside a CDC transaction)
+can hide a later change of any entity whose last observed change in that partition precedes
+the gap. The completeness passed to the engine lists such gaps (`offset_gaps`) and the
+source's completeness apart from them (`beyond_gaps`). An entity with an observed change at
+or after the end of every gap of each gapped partition is read with `beyond_gaps`; any other
+entity, a missing record, a child aggregate, or a source with any other kind of gap stays
+`SOURCE_GAP`.
+
+*Why (D-006-13..15):* the second blind holdout (`docs/bench/unseen-holdout-v2.md`, V-02, V-07,
+V-08, V-13, V-28) found definitive verdicts that the inputs could not support.
+
+## D-006-16 Declared offset order is kept when event time disagrees (V-06)
+
+V-06 orders an invoice by offsets in one partition while event times disagree; its truth is
+labelled not knowable from the inputs. The spec (§8.1) orders by explicit offset before time,
+so the engine keeps the offset order (D-006-10). The outcome is spec-consistent and is not
+changed.
