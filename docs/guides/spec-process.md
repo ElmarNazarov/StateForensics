@@ -1,7 +1,7 @@
 # Spec process and pull request gates
 
-StateForensics follows the feature lifecycle of section 16.3 of the
-[specification](../specifications/technical-specification.md): specify, clarify, plan,
+StateForensics follows the feature lifecycle of section 16.3 of the master specification:
+specify, clarify, plan,
 checklist, tasks, analyze, implement, converge, merge. Two parts of it are enforced by tools
 rather than by review alone.
 
@@ -44,12 +44,49 @@ readiness checklist, but no requirement mapped to it may be implemented.
 - a ticked item is not true: a file is missing or empty, `spec.md` lists no requirement
   IDs, `test-plan.md` names no test file that exists, or `decisions.md` still marks a
   question `BLOCKED` or `UNRESOLVED`;
-- a requirement in `docs/specifications/traceability.yaml` is `implemented`, `verified` or
-  `accepted` while its folder is not `ready` or later, fails its checklist, or is a spike;
+- a requirement whose status (in the registry, published in `specs/revision-manifest.json`) is
+  `implemented`, `verified` or `accepted` while its folder is not `ready` or later, fails its checklist, or is a spike;
 - a folder claims `verified` or `accepted` while one of its requirements is not verified.
 
 So the order is: write the spec, decisions, plan, tasks and test plan, tick the checklist and
 set `status: ready`, and only then move a requirement past `specified`.
+
+It also fails when a requirement ID used anywhere in `specs/` or in a commit message is not in
+`specs/revision-manifest.json`, when a requirement is not mapped to exactly one feature folder
+whose `spec.md` lists it, and when the `adapters/` and `labs/` catalogs do not match the code.
+
+## Public and internal mode
+
+The master specification, the constitution, the full requirement registry and the
+traceability matrix are maintained outside this repository. The spec gates read them from the
+directory named by `SF_INTERNAL_DIR`, with the same layout as there
+(`$SF_INTERNAL_DIR/docs/specifications/requirements.yaml`,
+`$SF_INTERNAL_DIR/.specify/memory/constitution.md`, ...). The default is `.internal/` at the
+repository root, which git ignores. (`internal/` is the Go source tree, so it is not used.) A
+relative `SF_INTERNAL_DIR` is taken from the repository root; a set `SF_INTERNAL_DIR` that lacks
+one of the files is an error, not a skip.
+
+The public record is [`specs/revision-manifest.json`](../../specs/revision-manifest.json):
+every stable requirement ID with its kind, feature folder and status; the SHA-256 of the master
+specification and of the constitution; the master revision record (edition, status and any
+approval it records, copied verbatim); and the directories that section 10 lists under
+`adapters/` and `labs/`. It holds no requirement text.
+
+| Check | Public mode (CI) | With `SF_INTERNAL_DIR` |
+|---|---|---|
+| Manifest structure, IDs mapped once to a folder that lists them, valid statuses | runs | runs |
+| Unknown IDs in `specs/` and commit messages; unknown IDs in a pull request (`sdd`) | runs | runs |
+| Feature readiness against requirement statuses (SD-03), adapters/labs catalogs | runs (manifest) | runs (internal files) |
+| Master checksum against the registry and the matrix (stale evidence) | SKIPPED | runs |
+| Test and evidence references of the matrix resolve; unverified requirements have a note | SKIPPED | runs |
+| Manifest drift: checksums, revision record, IDs, kinds, folders, statuses, section 10 lists | SKIPPED | runs (drift fails) |
+| Traceability report (`just spec-trace`) | SKIPPED; summary from the manifest | written into `$SF_INTERNAL_DIR` |
+
+A skipped check prints `SKIPPED: internal specification not available (set SF_INTERNAL_DIR)`
+with its name (a notice in GitHub Actions) and the summary line counts it; it is never reported
+as passed. After a change to the internal files, run `just spec-manifest` with
+`SF_INTERNAL_DIR` set and commit the regenerated manifest; `just spec-check` with
+`SF_INTERNAL_DIR` fails until the two agree.
 
 ## Test first (SD-05) and traceable changes (SD-10)
 
@@ -63,7 +100,8 @@ JavaScript, Svelte, SQL, protobuf outside `docs/` and `specs/`):
    `testdata/` or `fixtures/`, `test_*.py`, `*.test.ts`/`*.spec.ts`, or new `#[test]`
    functions in Rust sources.
 2. The PR title, body or a commit message must name a requirement ID (`SF-FR-NN`,
-   `SF-NFR-NN`, `SF-T-NN` or `SD-NN`).
+   `SF-NFR-NN`, `SF-T-NN` or `SD-NN`). Every ID named in the PR, for any change type, must
+   exist in `specs/revision-manifest.json` of the head commit.
 3. For a `fix`, the Go test functions the PR adds or changes are run twice: on the base
    commit with the PR's test files copied in, and on the head commit. At least one package
    must fail (or not compile) on base, and all must pass on head. A test that already passes

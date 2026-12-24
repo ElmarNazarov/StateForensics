@@ -10,7 +10,7 @@ Every `specs/NNN-*/spec.md` starts with a front matter block that declares the f
 and contains a `## Readiness` checklist with one checkbox per lifecycle gate (READINESS_ITEMS).
 A folder at `ready` or later must have every box ticked, and every ticked box is verified here
 (the file exists and is not empty, the spec lists requirement IDs, the test plan names tests
-that exist). A requirement that traceability.yaml marks implemented, verified or accepted
+that exist). A requirement that the registry marks implemented, verified or accepted
 must belong to a folder that is ready or later; a spike folder carries no such requirement.
 """
 

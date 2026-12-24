@@ -1,7 +1,7 @@
 # Source adapters
 
 One directory per source adapter named in section 10 of the
-[specification](../docs/specifications/technical-specification.md), plus `webhook`, which the
+master specification (the list is in `layout` of `specs/revision-manifest.json`), plus `webhook`, which the
 code registers but the section 10 tree does not list. Each README says what the adapter
 reads, its read-only guarantees, its configuration keys, where the code lives and which tests
 cover it.

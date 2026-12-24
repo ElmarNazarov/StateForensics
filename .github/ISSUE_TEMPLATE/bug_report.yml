@@ -19,7 +19,7 @@ body:
     id: requirements
     attributes:
       label: Requirement IDs
-      description: SF-FR / SF-NFR / SF-T / SD IDs from docs/specifications/technical-specification.md that this violates, if known.
+      description: SF-FR / SF-NFR / SF-T / SD IDs (see specs/revision-manifest.json) that this violates, if known.
       placeholder: "SF-FR-12, SF-NFR-09"
   - type: dropdown
     id: area

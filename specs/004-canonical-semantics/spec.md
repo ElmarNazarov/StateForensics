@@ -3,7 +3,7 @@ status: verified
 ---
 # 004 Canonical events and semantic normalisation
 
-Status: see `docs/specifications/traceability.yaml`.
+Status: see `specs/revision-manifest.json`.
 
 ## Scope
 
@@ -34,7 +34,7 @@ Typed values, exact decimals, explicit time zones and nulls, approved unit/curre
 
 ## Out of scope
 
-- Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
+- Any write to a production source, publication to a live topic, or free-form SQL/commands (CONTRIBUTING.md hard rules).
 
 ## Readiness
 

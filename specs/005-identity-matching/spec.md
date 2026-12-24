@@ -3,7 +3,7 @@ status: verified
 ---
 # 005 Identity and matching
 
-Status: see `docs/specifications/traceability.yaml`.
+Status: see `specs/revision-manifest.json`.
 
 ## Scope
 
@@ -40,7 +40,7 @@ Composite logical keys, versioned crosswalk, bounded fuzzy candidates that never
 
 ## Out of scope
 
-- Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
+- Any write to a production source, publication to a live topic, or free-form SQL/commands (CONTRIBUTING.md hard rules).
 
 ## Readiness
 

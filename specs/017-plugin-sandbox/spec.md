@@ -3,7 +3,7 @@ status: implemented
 ---
 # 017 Plugin sandbox, registry and scheduled alerts
 
-Status: see `docs/specifications/traceability.yaml` (SF-FR-37 is mapped to
+Status: see `specs/revision-manifest.json` (SF-FR-37 is mapped to
 `010-surfaces`; this folder specifies its plugin execution, registry and S10 alert parts).
 
 ## Scope

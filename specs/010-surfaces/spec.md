@@ -3,7 +3,7 @@ status: verified
 ---
 # 010 API, CLI, SDK, MCP and web UI
 
-Status: see `docs/specifications/traceability.yaml`.
+Status: see `specs/revision-manifest.json`.
 
 ## Scope
 
@@ -69,7 +69,7 @@ REST /v1 + OpenAPI, CLI with stable exit codes, Python/TS SDKs, 11-tool MCP serv
 
 ## Out of scope
 
-- Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
+- Any write to a production source, publication to a live topic, or free-form SQL/commands (CONTRIBUTING.md hard rules).
 
 ## Readiness
 

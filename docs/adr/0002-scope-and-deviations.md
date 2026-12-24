@@ -32,7 +32,7 @@ surface end to end on a single Docker host (ADR-0001), with no external clusters
 
 Correctness and safety properties are unaffected and are tested. The scale targets and the
 team profile were open when this ADR was written; their current state is in the update
-below and in `docs/specifications/traceability.yaml`.
+below and in the requirement statuses of `specs/revision-manifest.json`.
 
 ## Update 2026-12-21: web stack aligned with the specification
 

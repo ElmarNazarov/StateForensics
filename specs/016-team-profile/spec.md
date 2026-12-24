@@ -3,7 +3,7 @@ status: implemented
 ---
 # 016 Team profile: worker pools, quotas, Kafka and ClickHouse
 
-Status: see `docs/specifications/traceability.yaml` (the requirements stay mapped to
+Status: see `specs/revision-manifest.json` (the requirements stay mapped to
 `012-operations-release`; this folder holds the team-profile design and tests).
 
 ## Scope
