@@ -34,15 +34,19 @@ an existing S3 install is never moved to a new ReadWriteMany claim by an upgrade
 {{- if and .Values.labWorker.enabled (not .Values.lab.enabled) }}
 {{- fail "stateforensics: labWorker.enabled=true needs lab.enabled=true (lab workers run rehearsals against the lab profile)" }}
 {{- end }}
+{{- if and .Values.labWorker.enabled .Values.labWorker.networkPolicy.enabled (not .Values.labWorker.networkPolicy.egress) }}
+{{- fail "stateforensics: the lab worker NetworkPolicy allows only DNS and the lab unless labWorker.networkPolicy.egress lists the metadata database (and S3 when s3.enabled), e.g. [{to: [{ipBlock: {cidr: 10.0.12.5/32}}], ports: [{port: 5432}]}]; set it, or labWorker.networkPolicy.enabled=false on a cluster without NetworkPolicy enforcement" }}
+{{- end }}
 {{- if not (or (include "sf.sharedData" .) .Values.bundleSigning.existingSecret) }}
 {{- fail "stateforensics: pods would each generate their own bundle signing key; create a Secret from `stateforensics keygen` (SF_BUNDLE_SIGNING_KEY, SF_BUNDLE_PUBLIC_KEY) and set bundleSigning.existingSecret, or use a shared /data volume (persistence)" }}
 {{- end }}
 {{- end -}}
-{{- /* sf.env takes the root context, or a dict with root and noLab (pods that must not
-reach the lab: core workers and the connector when a separate lab worker pool exists). */ -}}
+{{- /* sf.env takes the root context, or a dict with root, noLab (pods that must not
+reach the lab: core workers and the connector when a separate lab worker pool exists) and
+scoped (lab workers: no source egress allowlist, no ClickHouse sync). */ -}}
 {{- define "sf.env" -}}
-{{- $root := . }}{{ $noLab := false }}
-{{- if hasKey . "root" }}{{ $root = .root }}{{ $noLab = .noLab }}{{ end }}
+{{- $root := . }}{{ $noLab := false }}{{ $scoped := false }}
+{{- if hasKey . "root" }}{{ $root = .root }}{{ $noLab = .noLab }}{{ $scoped = .scoped }}{{ end }}
 {{- with $root }}
 - name: SF_DATA_DIR
   value: /data
@@ -77,7 +81,7 @@ reach the lab: core workers and the connector when a separate lab worker pool ex
 - name: SF_S3_BUCKET
   value: {{ .Values.s3.bucket | quote }}
 {{- end }}
-{{- with .Values.kafka.allowHosts }}
+{{- with (ternary (list) .Values.kafka.allowHosts $scoped) }}
 - name: SF_ALLOW_HOSTS
   value: {{ join "," . | quote }}
 {{- end }}
@@ -96,7 +100,7 @@ reach the lab: core workers and the connector when a separate lab worker pool ex
   value: {{ join "," $pr | quote }}
 {{- end }}
 {{- end }}
-{{- if .Values.clickhouse.url }}
+{{- if and .Values.clickhouse.url (not $scoped) }}
 - name: SF_CLICKHOUSE_URL
   value: {{ .Values.clickhouse.url | quote }}
 - name: SF_CLICKHOUSE_DATABASE
@@ -117,6 +121,7 @@ annotations:
 {{- end -}}
 {{- define "sf.pod" -}}
 securityContext: {{- toYaml .root.Values.podSecurityContext | nindent 2 }}
+{{- include "sf.scheduling" (dict "root" .root "v" .sched "component" .name) }}
 automountServiceAccountToken: false
 containers:
   - name: {{ .name }}
@@ -124,18 +129,39 @@ containers:
     imagePullPolicy: {{ .root.Values.image.pullPolicy }}
     command: ["/usr/local/bin/stateforensics-{{ .command | default .name }}"]
     securityContext: {{- toYaml .root.Values.securityContext | nindent 6 }}
+    {{- if or (not .scoped) .root.Values.bundleSigning.existingSecret }}
     envFrom:
+      {{- if not .scoped }}
       - secretRef:
           name: {{ .root.Values.existingSecret }}
+      {{- end }}
       {{- with .root.Values.bundleSigning.existingSecret }}
       - secretRef:
           name: {{ . }}
       {{- end }}
+      {{- if not .scoped }}
       {{- with .root.Values.clickhouse.existingSecret }}
       - secretRef:
           name: {{ . }}
       {{- end }}
-    env: {{- include "sf.env" (dict "root" .root "noLab" (default false .noLab)) | nindent 6 }}
+      {{- end }}
+    {{- end }}
+    env: {{- include "sf.env" (dict "root" .root "noLab" (default false .noLab) "scoped" (default false .scoped)) | nindent 6 }}
+      {{- if .scoped }}
+      {{- /* Lab workers: single non-source keys of existingSecret, never the whole Secret. */}}
+      {{- $keys := list "SF_DATABASE_URL" "SF_LAB_SECRET" }}
+      {{- if .root.Values.s3.enabled }}{{ $keys = concat $keys (list "SF_S3_ACCESS_KEY" "SF_S3_SECRET_KEY") }}{{ end }}
+      {{- range $keys }}
+      - name: {{ . }}
+        valueFrom: { secretKeyRef: { name: {{ $.root.Values.existingSecret }}, key: {{ . }} } }
+      {{- end }}
+      {{- /* Deployment keys (not source credentials), when they are kept in existingSecret:
+      every replica must sign and verify with the same keys. */}}
+      {{- range (concat (list "SF_BUNDLE_SIGNING_KEY" "SF_BUNDLE_PUBLIC_KEY" "SF_SCHEDULE_SIGNING_KEY" "SF_AUDIT_TRUSTED_KEYS") .root.Values.labWorker.secretKeys | uniq) }}
+      - name: {{ . }}
+        valueFrom: { secretKeyRef: { name: {{ $.root.Values.existingSecret }}, key: {{ . }}, optional: true } }
+      {{- end }}
+      {{- end }}
       {{- with .extraEnv }}{{ toYaml . | nindent 6 }}{{ end }}
     {{- with .ports }}
     ports: {{- toYaml . | nindent 6 }}
@@ -145,6 +171,9 @@ containers:
     volumeMounts:
       - { name: data, mountPath: /data }
       - { name: imports, mountPath: /imports, readOnly: true }
+      {{- if .scoped }}
+      - { name: no-secrets, mountPath: /data/secrets, readOnly: true }
+      {{- end }}
       - { name: tmp, mountPath: /tmp }
       {{- if .tls }}
       - { name: tls, mountPath: /tls, readOnly: true }
@@ -157,15 +186,46 @@ volumes:
     emptyDir: {}
     {{- end }}
   - name: imports
-    {{- if .root.Values.imports.existingClaim }}
+    {{- if and .root.Values.imports.existingClaim (not .scoped) }}
     persistentVolumeClaim: { claimName: {{ .root.Values.imports.existingClaim }}, readOnly: true }
     {{- else }}
     emptyDir: {}
     {{- end }}
   - name: tmp
     emptyDir: {}
+  {{- if .scoped }}
+  - name: no-secrets
+    emptyDir: { sizeLimit: 1Mi }
+  {{- end }}
   {{- with .tls }}
   - name: tls
     secret: { secretName: {{ . }} }
   {{- end }}
+{{- end -}}
+
+{{- /* Scheduling of a pod template: the component's nodeSelector, tolerations and affinity
+(v), falling back to the chart-wide defaults, and a topology spread of the component's
+replicas across nodes. */ -}}
+{{- define "sf.scheduling" -}}
+{{- $v := .v | default dict }}
+{{- $g := .root.Values }}
+{{- with (get $v "nodeSelector" | default $g.nodeSelector) }}
+nodeSelector: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with (get $v "tolerations" | default $g.tolerations) }}
+tolerations: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with (get $v "affinity" | default $g.affinity) }}
+affinity: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with $g.topologySpread }}
+{{- if .enabled }}
+topologySpreadConstraints:
+  - maxSkew: {{ .maxSkew | default 1 }}
+    topologyKey: {{ .topologyKey | default "kubernetes.io/hostname" }}
+    whenUnsatisfiable: {{ .whenUnsatisfiable | default "ScheduleAnyway" }}
+    labelSelector:
+      matchLabels: { app.kubernetes.io/instance: {{ $.root.Release.Name }}, app.kubernetes.io/component: {{ $.component }} }
+{{- end }}
+{{- end }}
 {{- end -}}

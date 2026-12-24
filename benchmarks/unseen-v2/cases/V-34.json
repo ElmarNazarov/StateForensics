@@ -1,0 +1,188 @@
+{
+  "id": "V-34",
+  "family": "insufficient_evidence",
+  "title": "Comparison source with unknown completeness",
+  "description": "The CRM export declares completeness unknown (an export of undocumented scope). SUB-1 agrees, SUB-2 is absent from the export, SUB-3 differs.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "subs",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "subs-v1",
+      "scope": {
+        "entityType": "subscription"
+      },
+      "keys": {
+        "subscription": [
+          "sub_id"
+        ]
+      },
+      "fields": {
+        "sub_id": {
+          "type": "id"
+        },
+        "plan": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "sb-1",
+        "sub_id": "SUB-1",
+        "plan": "PRO",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "sb-2",
+        "sub_id": "SUB-2",
+        "plan": "TEAM",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "sb-3",
+        "sub_id": "SUB-3",
+        "plan": "PRO",
+        "ts": "2026-11-18T08:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "crm_plans",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "crm_plans-v1",
+      "scope": {
+        "entityType": "crm_subscription"
+      },
+      "keys": {
+        "crm_subscription": [
+          "contract_id"
+        ]
+      },
+      "fields": {
+        "contract_id": {
+          "type": "id"
+        },
+        "plan_code": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "unknown"
+    },
+    "records": [
+      {
+        "eid": "cp-1",
+        "contract_id": "SUB-1",
+        "plan_code": "PRO",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "cp-3",
+        "contract_id": "SUB-3",
+        "plan_code": "BASIC",
+        "ts": "2026-11-18T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-insufficient-completeness",
+    "entityTypes": {
+      "subscription_plan": {
+        "key": [
+          "sub_id"
+        ],
+        "sources": {
+          "subs": {
+            "entityType": "subscription",
+            "fieldMap": {
+              "plan": "plan"
+            }
+          },
+          "crm_plans": {
+            "entityType": "crm_subscription",
+            "fieldMap": {
+              "sub_id": "contract_id",
+              "plan_code": "plan_code"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "crm-plan-eq-billing-plan",
+        "version": 1,
+        "entityType": "subscription_plan",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "plan_code",
+              "source": "crm_plans"
+            },
+            {
+              "authority": "plan"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "subs",
+          "crm_plans"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "subscription_plan",
+        "field": "plan",
+        "source": "subs",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "subscription_plan:SUB-1": "NON_DEFINITIVE",
+      "subscription_plan:SUB-2": "NON_DEFINITIVE",
+      "subscription_plan:SUB-3": "NON_DEFINITIVE"
+    },
+    "knowable": true,
+    "rationale": "A source of unknown completeness may lack records and later changes: SUB-2 may simply be outside the export, and SUB-1 and SUB-3 may have newer CRM values. Classification stops at SOURCE_GAP before any comparison (spec 8.3)."
+  },
+  "baseline": {
+    "entityType": "subscription_plan",
+    "left": {
+      "key": [
+        "sub_id"
+      ],
+      "value": "plan"
+    },
+    "right": {
+      "key": [
+        "contract_id"
+      ],
+      "value": "plan_code"
+    }
+  }
+}

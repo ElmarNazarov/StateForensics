@@ -181,7 +181,7 @@ func TestSQLAndRabbitHostsMustBeAllowlisted(t *testing.T) {
 		t.Fatalf("allowlisted mysql host refused: %v", err)
 	}
 	c.Close()
-	rb := domain.SourceSpec{Adapter: "rabbitmq-mirror-v1", Location: "amqp://mq.internal:5672/", Scope: domain.SourceScope{Queue: "orders-mirror"}}
+	rb := domain.SourceSpec{Adapter: "rabbitmq-mirror-v1", Location: "amqp://mq.internal:5672/", Scope: domain.SourceScope{Queue: "orders-mirror", MirrorOf: "orders"}}
 	if _, err := Open(rb, Env{}); err == nil || !strings.Contains(err.Error(), "allowlist") {
 		t.Fatalf("rabbitmq host outside allowlist must be refused: %v", err)
 	}
