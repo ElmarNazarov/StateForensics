@@ -88,7 +88,9 @@ func TestSvc1SpecChangesCompatibility(t *testing.T) {
 		{"source id", func(s *domain.SourceSpec) { s.SourceID = "erp2" }, "spec.sourceId", "immutable"},
 		{"adapter", func(s *domain.SourceSpec) { s.Adapter = "jsonl-v1" }, "spec.adapter", "immutable"},
 		{"nothing", func(*domain.SourceSpec) {}, "spec", "changes nothing"},
-		{"fields without new version", func(s *domain.SourceSpec) { s.Fields = map[string]domain.FieldDef{"order_no": {Type: "id"}, "line": {Type: "id"}} }, "spec.schemaVersion", "immutable"},
+		{"fields without new version", func(s *domain.SourceSpec) {
+			s.Fields = map[string]domain.FieldDef{"order_no": {Type: "id"}, "line": {Type: "id"}}
+		}, "spec.schemaVersion", "immutable"},
 		{"redefine approved version", func(s *domain.SourceSpec) { s.SchemaVersion = "erp-v0" }, "spec.schemaVersion", "already approved"},
 		{"keys change", func(s *domain.SourceSpec) {
 			s.SchemaVersion, s.Keys = "erp-v2", map[string][]string{"order_line": {"order_no"}}
