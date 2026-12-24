@@ -12,6 +12,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 // Quarantine raw buffer (quarantine-dead-letter-not-reprocessable, SF-FR-10/SF-NFR-12).
@@ -130,6 +131,17 @@ func (s *Service) ReprocessQuarantine(ctx context.Context, project, sourceID str
 	}
 	if !src.Approved || src.Revoked {
 		return ReprocessResult{}, &Error{Code: CodeApprovalRequired, Status: 403, Message: "source owner approval required before reprocessing"}
+	}
+	// Reprocessing appends records to the ledger: it is refused while the storage or
+	// ingest-bytes quota is reached (the records stay quarantined, their gaps stay open).
+	quota, err := s.loadQuotaState(ctx, project)
+	if err != nil {
+		return ReprocessResult{}, err
+	}
+	if q := quota.reached(0, 0, QuotaStorageBytes, QuotaIngestBytes); q != "" {
+		s.Metrics.Inc(telemetry.MIngestQuotaRefused, project, q, "reprocess")
+		s.audit(ctx, project, "quarantine.reprocess.refused", sourceID, map[string]any{"quota": q, "used": quota.usage.of(q), "limit": quota.limits[q]})
+		return ReprocessResult{}, quotaRefusal(project, q, quota.describe(q), "nothing was reprocessed; the records stay quarantined and their gaps stay open")
 	}
 	var all []domain.QuarantineRecord
 	if err := listAll(ctx, s.Store, storage.KQuarantine, project, map[string]any{"source_id": sourceID}, &all); err != nil {

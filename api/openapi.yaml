@@ -1790,7 +1790,7 @@ paths:
     get:
       tags:
         - "projects"
-      summary: "Effective resource limits of the project (reconcile event budget and the deployment maximum)"
+      summary: "Effective resource limits of the project: reconcile event budget and ingest quotas (quarantine records, storage bytes, ingest bytes per period) with deployment maximums and current usage"
       operationId: "get_v1_projects_project_limits"
       parameters:
         - name: "project"
@@ -1838,7 +1838,7 @@ paths:
     put:
       tags:
         - "projects"
-      summary: "Set the project's reconcile event budget (project admin; 0 restores the default, never above the deployment maximum)"
+      summary: "Set the project's reconcile event budget and ingest quotas (project admin; 0 restores the deployment default, never negative or above the deployment maximum)"
       operationId: "put_v1_projects_project_limits"
       parameters:
         - name: "project"
@@ -7793,6 +7793,21 @@ components:
         reconcile_event_budget:
           type: "integer"
           minimum: 0
+        quarantine_records:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+          description: "max open quarantined records (0: deployment default)"
+        storage_bytes:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+          description: "max stored bytes: unexpired CAS artifacts plus ledger record bytes (0: deployment default)"
+        ingest_bytes:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+          description: "max ledger record bytes appended per ingest period (0: deployment default)"
     ProjectLimitsView:
       type: "object"
       properties:
@@ -7802,6 +7817,56 @@ components:
           type: "integer"
         reconcile_event_budget_default:
           type: "boolean"
+        quarantine_records:
+          type: "integer"
+          format: "int64"
+          description: "effective quarantine_records quota (0: unlimited)"
+        quarantine_records_max:
+          type: "integer"
+          format: "int64"
+          description: "deployment maximum of quarantine_records (0: unlimited)"
+        quarantine_records_used:
+          type: "integer"
+          format: "int64"
+          description: "current usage of quarantine_records"
+        storage_bytes:
+          type: "integer"
+          format: "int64"
+          description: "effective storage_bytes quota (0: unlimited)"
+        storage_bytes_max:
+          type: "integer"
+          format: "int64"
+          description: "deployment maximum of storage_bytes (0: unlimited)"
+        storage_bytes_used:
+          type: "integer"
+          format: "int64"
+          description: "current usage of storage_bytes"
+        ingest_bytes:
+          type: "integer"
+          format: "int64"
+          description: "effective ingest_bytes quota (0: unlimited)"
+        ingest_bytes_max:
+          type: "integer"
+          format: "int64"
+          description: "deployment maximum of ingest_bytes (0: unlimited)"
+        ingest_bytes_used:
+          type: "integer"
+          format: "int64"
+          description: "current usage of ingest_bytes"
+        storage_artifact_bytes:
+          type: "integer"
+          format: "int64"
+          description: "unexpired CAS artifact bytes in storage_bytes_used"
+        storage_record_bytes:
+          type: "integer"
+          format: "int64"
+          description: "ledger record bytes in storage_bytes_used"
+        ingest_period_seconds:
+          type: "integer"
+          format: "int64"
+        ingest_period_start:
+          type: "string"
+          format: "date-time"
     QuarantineRaw:
       type: "object"
       properties:

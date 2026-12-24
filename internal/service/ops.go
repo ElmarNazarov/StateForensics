@@ -127,8 +127,14 @@ type CapabilityLimits struct {
 	ReconcileEventBudget int `json:"reconcile_event_budget"`
 	// ReconcileEventBudgetMax is the highest budget a project may set (SF_MAX_EVENTS).
 	ReconcileEventBudgetMax int `json:"reconcile_event_budget_max"`
-	// ProjectOverride names the endpoint that sets a project's budget.
+	// ProjectOverride names the endpoint that sets a project's budget and quotas.
 	ProjectOverride string `json:"project_override"`
+	// Ingest quotas: the deployment default and maximum of each per-project quota (0 =
+	// unlimited) and the ingest-bytes accounting period.
+	QuarantineRecordsMax int64 `json:"quarantine_records_max"`
+	StorageBytesMax      int64 `json:"storage_bytes_max"`
+	IngestBytesMax       int64 `json:"ingest_bytes_max"`
+	IngestPeriodSeconds  int64 `json:"ingest_period_seconds"`
 }
 
 var Version = "0.9.0"
@@ -149,7 +155,9 @@ func (s *Service) Capabilities(ctx context.Context) Capabilities {
 		Categories:    []string{"MATCHED", "PENDING_WINDOW", "CONFIRMED_MISMATCH", "POSSIBLE_MISMATCH", "AMBIGUOUS_IDENTITY", "SOURCE_GAP", "EXPECTED_DIFFERENCE", "UNKNOWN_RULE", "INFRA_ERROR"},
 		ErrorCodes:    []string{CodeInvalidInput, CodePolicyDenied, CodeApprovalRequired, CodeConflict, CodeResourceLimit, CodeUnsupported, CodeInconclusive, CodeInternal},
 		BundleVersion: BundleVersion,
-		Limits:        CapabilityLimits{ReconcileEventBudget: s.Cfg.MaxEvents, ReconcileEventBudgetMax: s.Cfg.MaxEvents, ProjectOverride: "PUT /v1/projects/{project}/limits"}}
+		Limits: CapabilityLimits{ReconcileEventBudget: s.Cfg.MaxEvents, ReconcileEventBudgetMax: s.Cfg.MaxEvents, ProjectOverride: "PUT /v1/projects/{project}/limits",
+			QuarantineRecordsMax: s.Cfg.IngestQuotas.QuarantineRecords, StorageBytesMax: s.Cfg.IngestQuotas.StorageBytes, IngestBytesMax: s.Cfg.IngestQuotas.IngestBytes,
+			IngestPeriodSeconds: int64(s.ingestPeriod() / time.Second)}}
 }
 
 // sourceSecretsCheck lists stored sources whose secretRef cannot resolve: env:// names
@@ -193,6 +201,8 @@ func (s *Service) sourceSecretsCheck(ctx context.Context) (string, bool, string)
 }
 
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
+
+func i64toa(n int64) string { b, _ := json.Marshal(n); return string(b) }
 
 func (s *Service) requireAdmin(ctx context.Context) error {
 	p := auth.From(ctx)
