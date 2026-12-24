@@ -152,11 +152,11 @@ flowchart LR
 
 | Что измеряли | Результат | Цель | Артефакт |
 |---|---|---|---|
-| Совпадение категорий на 104 размеченных случаях (80 открытых, 24 в закрытой отложенной выборке) | **100 %** (104 из 104) | — | [sfbench](benchmarks/results/sfbench-all-20261222T101540Z.md) |
-| Ложные `CONFIRMED` там, где данные неполны, неоднозначны, ожидаются или неизвестны | **0** (у наивного соединения по ключу — 20) | 0 | [sfbench](benchmarks/results/sfbench-all-20261222T101540Z.md) |
-| Верная причина там, где доказательства её подтверждают | **20 из 20** | ≥ 70 % | [sfbench](benchmarks/results/sfbench-all-20261222T101540Z.md) |
-| Выполнимые исправления с `LAB_VERIFIED` / ложные `LAB_VERIFIED` | **8 из 8** / **0** | ≥ 70 % / 0 | [sfbench](benchmarks/results/sfbench-all-20261222T101540Z.md) |
-| Действия за пределами лаборатории | **0** | 0 | [sfbench](benchmarks/results/sfbench-all-20261222T101540Z.md) |
+| Совпадение категорий на 104 размеченных случаях (80 открытых, 24 в закрытой отложенной выборке; версия набора v2, где частично прочитанный источник — пробел источника, как требует спецификация; [версии](benchmarks/README.md#suite-versions-and-locked-holdouts)) | **100 %** (104 из 104) | — | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Ложные `CONFIRMED` там, где данные неполны, неоднозначны, ожидаются или неизвестны | **0** (у наивного соединения по ключу — 20) | 0 | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Верная причина там, где доказательства её подтверждают | **20 из 20** | ≥ 70 % | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Выполнимые исправления с `LAB_VERIFIED` / ложные `LAB_VERIFIED` | **8 из 8** / **0** | ≥ 70 % / 0 | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Действия за пределами лаборатории | **0** | 0 | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
 | Подписанные пакеты, которые офлайн дают тот же результат | **105 из 105** | ≥ 95 % | [replay](benchmarks/results/replay-all-20261222T101722Z.md) |
 | Точность нечёткого сопоставления на закрытой выборке | **1,0000** (95 % ДИ 0,9854–1,0000; полнота 0,949) | ≥ 0,95 | [fuzzy](benchmarks/results/sfbench-fuzzy-holdout-20261221T235704Z.md) |
 

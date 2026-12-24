@@ -154,3 +154,32 @@ V-06 orders an invoice by offsets in one partition while event times disagree; i
 labelled not knowable from the inputs. The spec (§8.1) orders by explicit offset before time,
 so the engine keeps the offset order (D-006-10). The outcome is spec-consistent and is not
 changed.
+
+## D-006-17 Labelled suite v2: a partly read feed is SOURCE_GAP for every entity that needs it
+
+Owner decision 2026-12-24, executed on the owner's instruction. In the generated labelled
+benchmark (`benchmarks/sfbench`), the truth label of the `partial_feed` variant follows §8.3:
+with a known source incomplete the result is `SOURCE_GAP` before any comparison, so the records
+of that case whose present values agree are `SOURCE_GAP`, not `MATCHED` (consistent with
+D-006-11). The change is a new suite version, `labelled/v2`, with its own lock
+(`benchmarks/labelled-v2-holdout.lock`, `sha256:a1e97222…094d1`) and artifact prefix
+`sfbench-labelled-v2-`; it is the default of `sfbench` and `just bench`. The original suite
+`labelled/v1` and `benchmarks/holdout.lock` (`sha256:1dde8045…36b1`) are unchanged and stay
+runnable (`-suite labelled-v1`, `just bench-v1`) as historical evidence; `sfbench -lock` now
+refuses to overwrite an existing lock.
+
+Only the labels of the 7 `partial_feed` cases change (5 public, 2 holdout; 21 agreeing
+records). Inputs, seeds, case ids and all other labels are identical
+(`labelled_versions_test.go`). The other variants were reviewed against §8.3 and keep their
+labels: `unknown_feed` (undeclared completeness) is already `SOURCE_GAP`, `pending` is
+`PENDING_WINDOW`, `key_collision` is `AMBIGUOUS_IDENTITY` (its background records resolve and
+stay `MATCHED`), `unit_mismatch` without an approved conversion is `UNKNOWN_RULE`, and the
+exact, tolerance, expected-difference, cause and recovery variants read complete sources.
+
+Measured 2026-12-24 with the same engine build (`benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z` and
+`sfbench-all-20261224T181505Z`): exact category agreement 100.0% (104/104; holdout 24/24) on v2 against 93.3%
+(97/104; holdout 22/24) on v1; `MATCHED` recall 1.000 against 0.930; confirmed-mismatch
+precision and recall 1.000 and 0 false `CONFIRMED` on both.
+
+*Why:* after D-006-11 the engine returns `SOURCE_GAP` for these records, as §8.3 requires; the v1
+label was the only source of the 93.3%.
