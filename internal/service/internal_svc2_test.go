@@ -16,9 +16,11 @@ import (
 	"github.com/stateforensics/stateforensics/internal/plugins"
 	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
+	"github.com/stateforensics/stateforensics/internal/telemetry/telemetrytest"
 )
 
-var svc2ErrStore = errors.New("svc2: store failure")
+var errSvc2Store = errors.New("svc2: store failure")
 
 // svc2InStore fails the calls for which fail returns an error.
 type svc2InStore struct {
@@ -108,12 +110,12 @@ func TestSvc2AppendAlertFailures(t *testing.T) {
 	s.Store = f
 	ctx := context.Background()
 	a := domain.ScheduleAlert{ProjectID: "prj_svc2", ScheduleID: "sch_1", JobID: "job_1", Status: domain.AlertCompleted, Severity: domain.SeverityInfo}
-	f.fail = svc2Only("List", storage.KScheduleAlert, svc2ErrStore)
-	if _, err := s.appendAlert(ctx, a); !errors.Is(err, svc2ErrStore) {
+	f.fail = svc2Only("List", storage.KScheduleAlert, errSvc2Store)
+	if _, err := s.appendAlert(ctx, a); !errors.Is(err, errSvc2Store) {
 		t.Fatalf("list failure: %v", err)
 	}
-	f.fail = svc2Only("Create", storage.KScheduleAlert, svc2ErrStore)
-	if _, err := s.appendAlert(ctx, a); !errors.Is(err, svc2ErrStore) {
+	f.fail = svc2Only("Create", storage.KScheduleAlert, errSvc2Store)
+	if _, err := s.appendAlert(ctx, a); !errors.Is(err, errSvc2Store) {
 		t.Fatalf("create failure: %v", err)
 	}
 	s.recordScheduleAlert(ctx, a)
@@ -355,7 +357,7 @@ func TestSvc2SourceSecretsCheck(t *testing.T) {
 	if _, _, detail := s.sourceSecretsCheck(ctx); !strings.Contains(detail, "more") {
 		t.Fatalf("long list is truncated: %q", detail)
 	}
-	s.Store = &svc2InStore{Store: s.Store, fail: svc2Only("List", storage.KSource, svc2ErrStore)}
+	s.Store = &svc2InStore{Store: s.Store, fail: svc2Only("List", storage.KSource, errSvc2Store)}
 	if _, ok, detail := s.sourceSecretsCheck(ctx); ok || !strings.Contains(detail, "cannot list sources") {
 		t.Fatalf("list failure: %v %q", ok, detail)
 	}
@@ -384,8 +386,8 @@ func TestSvc2ServicePlumbing(t *testing.T) {
 		t.Fatal("CAS failure ignored")
 	}
 	s.CAS = orig
-	s.Store = &svc2InStore{Store: s.Store, fail: svc2Only("Create", storage.KArtifact, svc2ErrStore)}
-	if _, err := s.putArtifact(ctx, "prj_svc2", "test", "sanitized", []byte("x"), time.Hour); !errors.Is(err, svc2ErrStore) {
+	s.Store = &svc2InStore{Store: s.Store, fail: svc2Only("Create", storage.KArtifact, errSvc2Store)}
+	if _, err := s.putArtifact(ctx, "prj_svc2", "test", "sanitized", []byte("x"), time.Hour); !errors.Is(err, errSvc2Store) {
 		t.Fatalf("artifact record failure: %v", err)
 	}
 	f := filepath.Join(t.TempDir(), "data-file")
@@ -418,20 +420,32 @@ func TestSvc2WebhookNonces(t *testing.T) {
 	if err := n.Release(ctx, "never-recorded"); err != nil {
 		t.Fatalf("release of an unknown key: %v", err)
 	}
-	bad := storeNonces{st: &svc2InStore{Store: s.Store, fail: svc2Only("Create", "", svc2ErrStore)}, project: "prj_svc2"}
-	if _, err := bad.Seen(ctx, "k2", time.Minute, now); !errors.Is(err, svc2ErrStore) {
+	bad := storeNonces{st: &svc2InStore{Store: s.Store, fail: svc2Only("Create", "", errSvc2Store)}, project: "prj_svc2"}
+	if _, err := bad.Seen(ctx, "k2", time.Minute, now); !errors.Is(err, errSvc2Store) {
 		t.Fatalf("create failure: %v", err)
 	}
-	bad.st = &svc2InStore{Store: s.Store, fail: svc2Only("Update", "", svc2ErrStore)}
-	if _, err := bad.Seen(ctx, "k1", time.Minute, now); !errors.Is(err, svc2ErrStore) {
+	bad.st = &svc2InStore{Store: s.Store, fail: svc2Only("Update", "", errSvc2Store)}
+	if _, err := bad.Seen(ctx, "k1", time.Minute, now); !errors.Is(err, errSvc2Store) {
 		t.Fatalf("renew failure: %v", err)
 	}
-	bad.st = &svc2InStore{Store: s.Store, fail: svc2Only("Delete", "", svc2ErrStore)}
-	if err := bad.Release(ctx, "k1"); !errors.Is(err, svc2ErrStore) {
+	bad.st = &svc2InStore{Store: s.Store, fail: svc2Only("Delete", "", errSvc2Store)}
+	if err := bad.Release(ctx, "k1"); !errors.Is(err, errSvc2Store) {
 		t.Fatalf("release failure: %v", err)
 	}
 	s.Now = func() time.Time { return now.Add(time.Hour) }
 	if got := s.purgeWebhookNonces(ctx, "prj_svc2"); got != 1 {
 		t.Fatalf("purged %d expired nonces, want 1", got)
+	}
+}
+
+// SF-FR-38: store-derived gauges report the collection as down when the store cannot be read.
+func TestSvc2StateMetricsStoreFailure(t *testing.T) {
+	s := newBareSvc(t)
+	s.Store = &svc2InStore{Store: s.Store, fail: svc2Only("List", "", errSvc2Store)}
+	if err := s.EnableStateMetrics(0); err != nil {
+		t.Fatal(err)
+	}
+	if v := telemetrytest.Value(t, s.Metrics.Registry(), telemetry.MStateUp, nil); v != 0 {
+		t.Fatalf("state metrics up = %v with an unreadable store", v)
 	}
 }
