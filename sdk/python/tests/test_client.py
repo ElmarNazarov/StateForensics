@@ -202,6 +202,10 @@ def test_tokens_list_issue_and_revoke(client):
         "sources": ["src_erp"],
         "ttl_hours": 24,
     }
+    # SF-FR-01: an administrator's token for a project member carries a break-glass reason.
+    client.issue_token(subject="alice", reason="support case SC-12: reproduce a view", ttl_hours=2)
+    post = [c for c in Fake.calls if c[0] == "POST" and c[1] == "/v1/tokens"][-1]
+    assert post[3]["subject"] == "alice" and post[3]["reason"] == "support case SC-12: reproduce a view"
     revoked = client.revoke_token("tok_1")
     assert revoked["revoked_at"] and revoked["revoked_by"] == "alice"
     with pytest.raises(APIError) as e:
