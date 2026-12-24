@@ -22,8 +22,10 @@ jobs:
       - name: spec gate unit tests
         run: python -m pytest -q -p no:cacheprovider scripts/spec
       - name: feature readiness (SD-03)
+        # public mode: checks that need the internal specification print SKIPPED
         run: python scripts/spec/check.py
       - name: test first (SD-05)
+        # Requirement IDs named in the PR must exist in specs/revision-manifest.json.
         # fix/feat changes to source code need tests and a requirement ID; Go tests added or
         # changed by a fix must fail on the base commit and pass on the head commit. The
         # no-test-needed label waives the test rule (a maintainer adds it with a reason).

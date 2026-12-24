@@ -13,9 +13,13 @@ concurrency:
 
 jobs:
   spec:
+    # Public mode: the internal specification is not in this repository, so the checks that need
+    # it print SKIPPED (and a notice) instead of passing; the rest run against
+    # specs/revision-manifest.json. Full history so commit messages are checked for unknown IDs.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
       - uses: actions/setup-python@v6
         with: { python-version: "3.12" }
       - run: pip install pyyaml jsonschema
