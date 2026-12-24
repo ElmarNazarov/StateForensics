@@ -1,0 +1,105 @@
+# scripts/dev/helm-multinode.sh, local run (Linux containers, 20 CPUs, 16 GB for Docker),
+# kind v0.33.0, kindest/node v1.37.0, Calico v3.33.1, chart and values of this change,
+# SF_MN_ROWS=200000, SF_MN_SOURCES=6. Check lines of the run (pod tables and kubectl
+# notices removed). The cluster was deleted afterwards.
+== placement: spread across nodes, lab on the lab node
+{
+  "api": {
+    "pods": 2,
+    "nodes": 2,
+    "pools": [
+      "core"
+    ]
+  },
+  "connector": {
+    "pods": 1,
+    "nodes": 1,
+    "pools": [
+      "core"
+    ]
+  },
+  "lab": {
+    "pods": 1,
+    "nodes": 1,
+    "pools": [
+      "lab"
+    ]
+  },
+  "lab-worker": {
+    "pods": 2,
+    "nodes": 1,
+    "pools": [
+      "lab"
+    ]
+  },
+  "worker": {
+    "pods": 2,
+    "nodes": 2,
+    "pools": [
+      "core"
+    ]
+  },
+  "distinct_nodes": 3
+}
+ok   api and worker replicas each spread over 2 core nodes
+ok   lab and lab workers on the lab node only; connector on a core node
+ok   release pods use all 3 worker nodes
+== network isolation, probed from inside the pods (Calico enforces NetworkPolicy)
+ok   control-plane client -> database: open
+ok   control-plane client -> connector-metrics: open
+ok   control-plane client -> source-endpoint: open
+ok   control-plane client -> api: open
+ok   control-plane client -> lab: blocked
+ok   connector -> source-endpoint: open
+ok   connector -> internet: open
+ok   connector -> database: open
+ok   connector -> lab: blocked
+ok   core worker -> lab: blocked
+ok   core worker -> database: open
+ok   api -> lab: open
+ok   lab worker -> dns: open
+ok   lab worker -> lab: open
+ok   lab worker -> database: open
+ok   lab worker -> connector-metrics: blocked
+ok   lab worker -> api: blocked
+ok   lab worker -> source-endpoint: blocked
+ok   lab worker -> internet: blocked
+ok   lab worker -> internet-by-name: blocked
+ok   lab -> database: blocked
+ok   lab -> connector-metrics: blocked
+ok   lab -> source-endpoint: blocked
+ok   lab -> api: blocked
+ok   lab -> internet: blocked
+ok   lab -> dns: blocked
+== secret scope: connector credentials are not in the lab worker
+ok   connector: SF_SECRET_PRJ_CANARY__DSN present
+ok   connector: SF_DATABASE_URL present
+ok   connector: file-secret present
+ok   connector: imports present
+ok   connector: shared-data present
+ok   lab worker sf-stateforensics-lab-worker-5b5c598685-kcfnt: SF_SECRET_PRJ_CANARY__DSN absent
+ok   lab worker sf-stateforensics-lab-worker-5b5c598685-kcfnt: SF_DATABASE_URL present
+ok   lab worker sf-stateforensics-lab-worker-5b5c598685-kcfnt: SF_LAB_SECRET present
+ok   lab worker sf-stateforensics-lab-worker-5b5c598685-kcfnt: file-secret absent
+ok   lab worker sf-stateforensics-lab-worker-5b5c598685-kcfnt: imports absent
+ok   lab worker sf-stateforensics-lab-worker-5b5c598685-kcfnt: shared-data present
+ok   lab worker sf-stateforensics-lab-worker-5b5c598685-zpt8g: SF_SECRET_PRJ_CANARY__DSN absent
+ok   lab worker sf-stateforensics-lab-worker-5b5c598685-zpt8g: SF_DATABASE_URL present
+ok   lab worker sf-stateforensics-lab-worker-5b5c598685-zpt8g: SF_LAB_SECRET present
+ok   lab worker sf-stateforensics-lab-worker-5b5c598685-zpt8g: file-secret absent
+ok   lab worker sf-stateforensics-lab-worker-5b5c598685-zpt8g: imports absent
+ok   lab worker sf-stateforensics-lab-worker-5b5c598685-zpt8g: shared-data present
+ok   lab worker deployment does not import the whole Secret
+== API and jobs
+ok   6 file sources registered and approved by a second admin (four eyes)
+{"pools":[{"name":"default","queue":{"BLOCKED":0,"FAILED":0,"QUEUED":0,"RUNNING":0}}],"projects":null,"scope":"deployment"}
+== baseline: one ingest job end to end
+ok   baseline ingest of 200000 rows took 34s
+== node loss: kill a core node while it runs an ingest job
+job job_01mam0eaxgzv43atj1hbnewsmy runs on sf-stateforensics-api-6fd47c78-29m5d (node sf-mn-worker2); killing the node
+ok   node sf-mn-worker2 NotReady after 19s
+{"state":"SUCCEEDED","attempts":2,"events":[{"type":"state","message":"QUEUED"},{"type":"state","message":"RUNNING (attempt 1)"},{"type":"reaper","message":"lease expired → QUEUED"},{"type":"state","message":"RUNNING (attempt 2)"},{"type":"state","message":"SUCCEEDED"}]}
+ok   in-flight job re-queued by the reaper after its lease expired and succeeded on a surviving node; all 6 jobs succeeded 99s after the node loss
+ok   a job submitted after the node loss succeeded
+API /readyz through the Service during the node loss: 144/157 ok, longest failure streak 1 probes
+ok   API Service kept answering (longest run of failed probes: 1, then every probe ok)

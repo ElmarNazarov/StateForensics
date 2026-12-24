@@ -1,0 +1,285 @@
+{
+  "id": "V-15",
+  "family": "crosswalk_split_merge",
+  "title": "Cutoff before the merge, with a pre-merge difference",
+  "description": "Same mapping history as a merge on 2026-11-10, evaluated at 2026-11-08. CRM raised CR-102 to 1800.00 on 2026-11-05; billing B-3 still shows 1500.00. The 2026-11-12 updates of C-100 are after the cutoff.",
+  "cutoff": "2026-11-08T12:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "crm",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "crm-v1",
+      "scope": {
+        "entityType": "crm_account"
+      },
+      "keys": {
+        "crm_account": [
+          "crm_id"
+        ]
+      },
+      "fields": {
+        "crm_id": {
+          "type": "id"
+        },
+        "credit_limit": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "crm-1",
+        "crm_id": "CR-100",
+        "credit_limit": "5000.00",
+        "ts": "2026-11-01T09:00:00Z"
+      },
+      {
+        "eid": "crm-2",
+        "crm_id": "CR-101",
+        "credit_limit": "2000.00",
+        "ts": "2026-11-01T09:00:00Z"
+      },
+      {
+        "eid": "crm-3",
+        "crm_id": "CR-102",
+        "credit_limit": "1500.00",
+        "ts": "2026-11-01T09:00:00Z"
+      },
+      {
+        "eid": "crm-4",
+        "crm_id": "CR-100",
+        "credit_limit": "7000.00",
+        "ts": "2026-11-12T08:00:00Z"
+      },
+      {
+        "eid": "crm-5",
+        "crm_id": "CR-102",
+        "credit_limit": "1800.00",
+        "ts": "2026-11-05T09:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "billing",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "billing-v1",
+      "scope": {
+        "entityType": "billing_account"
+      },
+      "keys": {
+        "billing_account": [
+          "bill_id"
+        ]
+      },
+      "fields": {
+        "bill_id": {
+          "type": "id"
+        },
+        "limit_amount": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "bil-1",
+        "bill_id": "B-1",
+        "limit_amount": "5000.00",
+        "ts": "2026-11-01T10:00:00Z"
+      },
+      {
+        "eid": "bil-2",
+        "bill_id": "B-2",
+        "limit_amount": "2000.00",
+        "ts": "2026-11-01T10:00:00Z"
+      },
+      {
+        "eid": "bil-3",
+        "bill_id": "B-3",
+        "limit_amount": "1500.00",
+        "ts": "2026-11-01T10:00:00Z"
+      },
+      {
+        "eid": "bil-4",
+        "bill_id": "B-1",
+        "limit_amount": "7000.00",
+        "ts": "2026-11-12T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-xw-before-merge",
+    "entityTypes": {
+      "customer": {
+        "key": [
+          "customer_no"
+        ],
+        "sources": {
+          "crm": {
+            "entityType": "crm_account",
+            "useCrosswalk": true,
+            "fieldMap": {
+              "credit_limit": "credit_limit"
+            }
+          },
+          "billing": {
+            "entityType": "billing_account",
+            "useCrosswalk": true,
+            "fieldMap": {
+              "limit": "limit_amount"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "billing-limit-eq-crm-credit-limit",
+        "version": 1,
+        "entityType": "customer",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "limit",
+              "source": "billing"
+            },
+            {
+              "authority": "credit_limit"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "crm",
+          "billing"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "customer",
+        "field": "credit_limit",
+        "source": "crm",
+        "version": 1
+      }
+    ]
+  },
+  "crosswalk": [
+    {
+      "reason": "initial account mapping",
+      "entries": [
+        {
+          "source": "crm",
+          "namespace": "",
+          "externalId": "CR-100",
+          "logicalId": "customer:C-100",
+          "status": "approved"
+        },
+        {
+          "source": "crm",
+          "namespace": "",
+          "externalId": "CR-101",
+          "logicalId": "customer:C-101",
+          "status": "approved"
+        },
+        {
+          "source": "crm",
+          "namespace": "",
+          "externalId": "CR-102",
+          "logicalId": "customer:C-102",
+          "status": "approved"
+        },
+        {
+          "source": "billing",
+          "namespace": "",
+          "externalId": "B-1",
+          "logicalId": "customer:C-100",
+          "status": "approved"
+        },
+        {
+          "source": "billing",
+          "namespace": "",
+          "externalId": "B-2",
+          "logicalId": "customer:C-101",
+          "status": "approved"
+        },
+        {
+          "source": "billing",
+          "namespace": "",
+          "externalId": "B-3",
+          "logicalId": "customer:C-102",
+          "status": "approved"
+        }
+      ]
+    },
+    {
+      "reason": "customer C-101 merged into C-100 on 2026-11-10",
+      "entries": [
+        {
+          "source": "crm",
+          "namespace": "",
+          "externalId": "CR-101",
+          "logicalId": "customer:C-101",
+          "status": "approved",
+          "validTo": "2026-11-10T00:00:00Z"
+        },
+        {
+          "source": "billing",
+          "namespace": "",
+          "externalId": "B-2",
+          "logicalId": "customer:C-101",
+          "status": "approved",
+          "validTo": "2026-11-10T00:00:00Z"
+        }
+      ]
+    }
+  ],
+  "truth": {
+    "categories": {
+      "customer:C-100": "MATCHED",
+      "customer:C-101": "MATCHED",
+      "customer:C-102": "CONFIRMED_MISMATCH"
+    },
+    "knowable": true,
+    "rationale": "On 2026-11-08 the C-101 mappings are still valid (validTo 2026-11-10), so C-101 is CR-101 2000.00 against B-2 2000.00. C-100 is 5000.00 in both (the 7000.00 updates are dated after the cutoff). C-102 is 1800.00 in CRM against 1500.00 in billing for three days before the cutoff."
+  },
+  "baseline": {
+    "entityType": "customer",
+    "left": {
+      "key": [
+        "crm_id"
+      ],
+      "value": "credit_limit"
+    },
+    "right": {
+      "key": [
+        "bill_id"
+      ],
+      "value": "limit_amount"
+    }
+  }
+}

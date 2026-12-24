@@ -10,5 +10,6 @@
 | Ledger page semantics (file store and PostgreSQL, `just go-test-pg`) | `internal/storage/store_test.go::TestFileStoreContract`, `::TestPGStoreContract` |
 | Concurrent startup migration (`just go-test-pg`) | `internal/storage/store_test.go::TestPGMigrateConcurrently` |
 | ClickHouse | `internal/analytics/clickhouse_test.go::TestSyncEventsIsIncrementalAndTenantScoped`, `::TestClickHouseConfigurationIsValidated`, `::TestClickHouseLive` (live, `just go-test-clickhouse`) |
-| Deployment | `scripts/dev/deploy-check.sh` (team profile render, lint, refusal, Compose overlay) |
+| Deployment | `scripts/dev/deploy-check.sh` (team profile render, lint, refusal, Compose overlay; lab worker secret scope and NetworkPolicy, topology spread, nodeSelector overrides, refusal without database egress) |
+| Multi-node cluster (CI `helm-multinode`, `just helm-multinode`) | `scripts/dev/helm-multinode.sh` with `deploy/helm/ci/kind-multinode.yaml`, `multinode-prereqs.yaml`, `values-multinode.yaml`: placement across 3 workers, network probes from inside the pods (Calico), lab worker secret scope, node loss with lease recovery and API availability → `benchmarks/results/helm-multinode-20261224T123232Z.json` (measured, local kind cluster) |
 | SF-NFR-03 | `benchmarks/stream/run.sh` → `benchmarks/results/nfr03-stream-*.json` (measured, single host) |

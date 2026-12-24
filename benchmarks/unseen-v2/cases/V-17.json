@@ -1,0 +1,246 @@
+{
+  "id": "V-17",
+  "family": "crosswalk_split_merge",
+  "title": "Billing account re-keyed; the new mapping is still a candidate",
+  "description": "Billing re-keys B-30 as B-30N on 2026-11-10. The crosswalk ends the B-30 mapping at that date and records B-30N -> C-300 only as a candidate awaiting review. C-301 is unaffected.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "crm",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "crm-v1",
+      "scope": {
+        "entityType": "crm_account"
+      },
+      "keys": {
+        "crm_account": [
+          "crm_id"
+        ]
+      },
+      "fields": {
+        "crm_id": {
+          "type": "id"
+        },
+        "credit_limit": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "crm-30",
+        "crm_id": "CR-300",
+        "credit_limit": "900.00",
+        "ts": "2026-11-01T09:00:00Z"
+      },
+      {
+        "eid": "crm-31",
+        "crm_id": "CR-301",
+        "credit_limit": "400.00",
+        "ts": "2026-11-01T09:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "billing",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "billing-v1",
+      "scope": {
+        "entityType": "billing_account"
+      },
+      "keys": {
+        "billing_account": [
+          "bill_id"
+        ]
+      },
+      "fields": {
+        "bill_id": {
+          "type": "id"
+        },
+        "limit_amount": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "bil-30",
+        "bill_id": "B-30",
+        "limit_amount": "900.00",
+        "ts": "2026-11-01T10:00:00Z"
+      },
+      {
+        "eid": "bil-31",
+        "bill_id": "B-31",
+        "limit_amount": "400.00",
+        "ts": "2026-11-01T10:00:00Z"
+      },
+      {
+        "eid": "bil-32",
+        "bill_id": "B-30N",
+        "limit_amount": "900.00",
+        "ts": "2026-11-10T12:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-xw-candidate",
+    "entityTypes": {
+      "customer": {
+        "key": [
+          "customer_no"
+        ],
+        "sources": {
+          "crm": {
+            "entityType": "crm_account",
+            "useCrosswalk": true,
+            "fieldMap": {
+              "credit_limit": "credit_limit"
+            }
+          },
+          "billing": {
+            "entityType": "billing_account",
+            "useCrosswalk": true,
+            "fieldMap": {
+              "limit": "limit_amount"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "billing-limit-eq-crm-credit-limit",
+        "version": 1,
+        "entityType": "customer",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "limit",
+              "source": "billing"
+            },
+            {
+              "authority": "credit_limit"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "crm",
+          "billing"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "customer",
+        "field": "credit_limit",
+        "source": "crm",
+        "version": 1
+      }
+    ]
+  },
+  "crosswalk": [
+    {
+      "reason": "initial account mapping",
+      "entries": [
+        {
+          "source": "crm",
+          "namespace": "",
+          "externalId": "CR-300",
+          "logicalId": "customer:C-300",
+          "status": "approved"
+        },
+        {
+          "source": "crm",
+          "namespace": "",
+          "externalId": "CR-301",
+          "logicalId": "customer:C-301",
+          "status": "approved"
+        },
+        {
+          "source": "billing",
+          "namespace": "",
+          "externalId": "B-30",
+          "logicalId": "customer:C-300",
+          "status": "approved"
+        },
+        {
+          "source": "billing",
+          "namespace": "",
+          "externalId": "B-31",
+          "logicalId": "customer:C-301",
+          "status": "approved"
+        }
+      ]
+    },
+    {
+      "reason": "billing re-keyed B-30 as B-30N on 2026-11-10 (mapping under review)",
+      "entries": [
+        {
+          "source": "billing",
+          "namespace": "",
+          "externalId": "B-30",
+          "logicalId": "customer:C-300",
+          "status": "approved",
+          "validTo": "2026-11-10T00:00:00Z"
+        },
+        {
+          "source": "billing",
+          "namespace": "",
+          "externalId": "B-30N",
+          "logicalId": "customer:C-300",
+          "status": "candidate",
+          "validFrom": "2026-11-10T00:00:00Z"
+        }
+      ]
+    }
+  ],
+  "truth": {
+    "categories": {
+      "customer:C-300": "NON_DEFINITIVE",
+      "customer:C-301": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "At the cutoff no approved mapping links any billing account to C-300, while billing holds unresolved accounts (B-30 retired, B-30N candidate). The account exists in billing (900.00 as B-30N), so a missing-record mismatch would be false; identity is unresolved. C-301 agrees."
+  },
+  "baseline": {
+    "entityType": "customer",
+    "left": {
+      "key": [
+        "crm_id"
+      ],
+      "value": "credit_limit"
+    },
+    "right": {
+      "key": [
+        "bill_id"
+      ],
+      "value": "limit_amount"
+    }
+  }
+}
