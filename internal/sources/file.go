@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
@@ -26,6 +27,7 @@ type row struct {
 	reject string
 	raw    []byte
 	item   string // table/sheet the row came from (entity type routing)
+	line   int    // 1-based source line of a text row (0: not line-addressed)
 }
 
 type fileConnector struct {
@@ -141,7 +143,13 @@ func (c *fileConnector) ReadPage(_ context.Context, cursor map[string]string, li
 		r := c.rows[i]
 		off := strconv.Itoa(i + 1)
 		if r.reject != "" {
-			pg.Rejects = append(pg.Rejects, Reject{Index: i, Reason: r.reject, RawDigest: digest(r.raw), Partition: c.partition(), Offset: off, Raw: r.raw})
+			// A quarantined text row is located by its source line, which is what an operator
+			// needs to find it in the file; Index still carries its ordinal.
+			pos := off
+			if r.line > 0 {
+				pos = "line:" + strconv.Itoa(r.line)
+			}
+			pg.Rejects = append(pg.Rejects, Reject{Index: i, Reason: r.reject, RawDigest: digest(r.raw), Partition: c.partition(), Offset: pos, Raw: r.raw})
 			continue
 		}
 		rec := buildRecordFor(c.spec, r.item, c.partition(), off, r.fields, now)
@@ -178,120 +186,149 @@ func (c *fileConnector) parseCSV(b []byte) error {
 	}
 	c.cols = append([]string(nil), header...)
 	for {
-		line, _ := r.FieldPos(0)
+		start := r.InputOffset()
 		rec, err := r.Read()
 		if err == io.EOF {
 			break
 		}
-		raw := []byte(fmt.Sprintf("line:%d:%q", line, rec))
+		raw := rawRow(b[start:r.InputOffset()])
 		if err != nil {
 			var pe *csv.ParseError
 			if !errors.As(err, &pe) {
 				return err
 			}
-			if err := c.push(row{reject: "malformed_csv_row", raw: []byte(err.Error())}); err != nil {
+			if err := c.push(row{reject: "malformed_csv_row", raw: raw, line: pe.StartLine}); err != nil {
 				return err
 			}
 			continue
 		}
-		if len(rec) != len(header) {
-			if err := c.push(row{reject: "column_count_mismatch", raw: raw}); err != nil {
+		line, _ := r.FieldPos(0) // a successful Read always returns at least one field
+		reject := ""
+		switch {
+		case len(rec) != len(header):
+			reject = "column_count_mismatch"
+		case !allValidUTF8(rec):
+			reject = "invalid_utf8"
+		case anyFormulaLike(rec):
+			reject = "formula_like_cell"
+		}
+		if reject != "" {
+			if err := c.push(row{reject: reject, raw: raw, line: line}); err != nil {
 				return err
 			}
 			continue
 		}
-		bad := false
-		f := map[string]*string{}
+		f := make(map[string]*string, len(rec))
 		for i, v := range rec {
-			if !utf8.ValidString(v) {
-				bad = true
-				break
-			}
 			s := v
 			f[header[i]] = &s
 		}
-		if bad {
-			if err := c.push(row{reject: "invalid_utf8", raw: raw}); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := c.push(row{fields: f, raw: raw}); err != nil {
+		if err := c.push(row{fields: f, raw: raw, line: line}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// flatten turns nested JSON into dotted keys, preserving number text exactly (no floats).
-func flatten(prefix string, v any, out map[string]*string) {
-	switch t := v.(type) {
-	case map[string]any:
-		for k, vv := range t {
-			key := k
-			if prefix != "" {
-				key = prefix + "." + k
-			}
-			flatten(key, vv, out)
-		}
-	case []any:
-		b, _ := json.Marshal(t)
-		s := string(b)
-		out[prefix] = &s
-	case nil:
-		out[prefix] = nil
-	case json.Number:
-		s := t.String()
-		out[prefix] = &s
-	case bool:
-		s := strconv.FormatBool(t)
-		out[prefix] = &s
-	case string:
-		s := t
-		out[prefix] = &s
-	}
+// rawRow is the input of one CSV record without its line terminator.
+func rawRow(b []byte) []byte {
+	b = bytes.TrimSuffix(b, []byte("\n"))
+	b = bytes.TrimSuffix(b, []byte("\r"))
+	return append([]byte(nil), b...)
 }
 
+func allValidUTF8(rec []string) bool {
+	for _, v := range rec {
+		if !utf8.ValidString(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func anyFormulaLike(rec []string) bool {
+	for _, v := range rec {
+		if formulaLike(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// formulaLike reports whether a text cell would be interpreted as a formula when the data
+// is opened in a spreadsheet (CSV/formula injection, SF-T-03). After leading whitespace:
+//   - a cell starting with '=' or '@' is formula-like;
+//   - a cell starting with '+' or '-' is formula-like when the sign is followed by a letter
+//     (+A1, -SUM(1)) or the cell contains '(' or '!' (a function call or a sheet/DDE
+//     reference such as "-2+3+cmd|'!A1").
+//
+// Signed numbers and phone numbers ("-5", "-12.50", "+7 999 123 45 67") and values with an
+// operator inside ("a-b", "x=y") stay ordinary text.
+func formulaLike(v string) bool {
+	s := strings.TrimLeft(v, " \t\r\n")
+	if s == "" {
+		return false
+	}
+	switch s[0] {
+	case '=', '@':
+		return true
+	case '+', '-':
+		next, _ := utf8.DecodeRuneInString(s[1:])
+		return unicode.IsLetter(next) || strings.ContainsAny(s, "(!")
+	}
+	return false
+}
+
+// parseJSON reads a JSON Lines file, or a JSON array document for json-v1. Each record is
+// decoded strictly (decodeStrict): a line holding two values, invalid UTF-8, a duplicate key
+// or a dotted-name collision quarantines that record with its raw bytes instead of being
+// dropped, repaired or overwritten. A malformed array document (including trailing data
+// after the array) fails the whole file.
 func (c *fileConnector) parseJSON(b []byte) error {
-	trim := bytes.TrimSpace(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")))
+	body := bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
+	trim := bytes.TrimSpace(body)
 	colset := map[string]bool{}
-	add := func(raw []byte) error {
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.UseNumber()
-		var v any
-		if err := dec.Decode(&v); err != nil {
-			return c.push(row{reject: "malformed_json", raw: raw})
+	add := func(raw []byte, line int) error {
+		raw = append([]byte(nil), raw...)
+		v, err := decodeStrict(raw)
+		if err != nil {
+			return c.push(row{reject: jsonRejectReason(raw, err), raw: raw, line: line})
 		}
 		obj, ok := v.(map[string]any)
 		if !ok {
-			return c.push(row{reject: "not_an_object", raw: raw})
+			return c.push(row{reject: "not_an_object", raw: raw, line: line})
 		}
-		f := map[string]*string{}
-		flatten("", obj, f)
+		f, err := flattenStrict(obj)
+		if err != nil {
+			return c.push(row{reject: "field_name_collision", raw: raw, line: line})
+		}
 		if len(f) > maxColumns(c.spec) {
-			return c.push(row{reject: "too_many_fields", raw: raw})
+			return c.push(row{reject: "too_many_fields", raw: raw, line: line})
 		}
 		for k := range f {
 			colset[k] = true
 		}
-		return c.push(row{fields: f, raw: raw})
+		return c.push(row{fields: f, raw: raw, line: line})
 	}
 	if c.spec.Adapter == "json-v1" && len(trim) > 0 && trim[0] == '[' {
+		// json.Unmarshal refuses syntax errors and any data after the array; the elements
+		// keep their raw bytes so each is then decoded strictly on its own.
 		var arr []json.RawMessage
 		if err := json.Unmarshal(trim, &arr); err != nil {
 			return fmt.Errorf("malformed JSON array: %w", err)
 		}
 		for _, raw := range arr {
-			if err := add(raw); err != nil {
+			if err := add(raw, 0); err != nil {
 				return err
 			}
 		}
 	} else {
-		for _, line := range bytes.Split(trim, []byte("\n")) {
-			if len(bytes.TrimSpace(line)) == 0 {
+		for i, line := range bytes.Split(body, []byte("\n")) {
+			line = bytes.TrimSpace(line)
+			if len(line) == 0 {
 				continue
 			}
-			if err := add(bytes.TrimSpace(line)); err != nil {
+			if err := add(line, i+1); err != nil {
 				return err
 			}
 		}
@@ -301,6 +338,20 @@ func (c *fileConnector) parseJSON(b []byte) error {
 	}
 	sort.Strings(c.cols)
 	return nil
+}
+
+// jsonRejectReason maps a strict-decoding failure to a quarantine reason code.
+func jsonRejectReason(raw []byte, err error) string {
+	msg := err.Error()
+	switch {
+	case !utf8.Valid(raw):
+		return "invalid_utf8"
+	case strings.HasPrefix(msg, "duplicate JSON key"):
+		return "duplicate_json_key"
+	case strings.HasPrefix(msg, "trailing data"):
+		return "trailing_json_data"
+	}
+	return "malformed_json"
 }
 
 // parseXLSX reads cached cell values only. Macro-enabled workbooks are refused, formulas are
@@ -355,21 +406,56 @@ func (c *fileConnector) parseSheet(x *excelize.File, sheet string, colset map[st
 	if len(header) > maxColumns(c.spec) {
 		return errors.New("too many columns")
 	}
+	// Header rules are those of CSV: names are trimmed and must be non-empty, valid UTF-8
+	// and unique within the sheet.
+	seen := map[string]bool{}
+	for i, h := range header {
+		h = strings.TrimSpace(h)
+		if h == "" || seen[h] || !utf8.ValidString(h) {
+			return fmt.Errorf("sheet %q: invalid or duplicate header %q at column %d", sheet, h, i+1)
+		}
+		seen[h] = true
+		header[i] = h
+	}
 	for _, h := range header {
 		if !colset[h] {
 			colset[h] = true
 			c.cols = append(c.cols, h)
 		}
 	}
+	width := sheetWidth(x, sheet, rows)
+	if width > maxColumns(c.spec) {
+		return fmt.Errorf("sheet %q: too many columns in use (%d)", sheet, width)
+	}
 	for ri, r := range rows[1:] {
-		f := map[string]*string{}
+		rowNum := ri + 2
 		reject := ""
-		for ci, h := range header {
-			cell, _ := excelize.CoordinatesToCellName(ci+1, ri+2)
+		// Formulas are looked for across the whole used width of the sheet, so a formula
+		// cell beyond the header (or one without a cached value) is never missed.
+		for ci := 0; ci < width; ci++ {
+			cell, _ := excelize.CoordinatesToCellName(ci+1, rowNum)
 			if fm, _ := x.GetCellFormula(sheet, cell); fm != "" {
 				reject = "formula_cell"
 				break
 			}
+		}
+		if reject == "" {
+			for _, v := range r[min(len(r), len(header)):] {
+				if v != "" {
+					reject = "column_count_mismatch" // a value without a column is never dropped
+					break
+				}
+			}
+		}
+		raw := []byte(fmt.Sprintf("%s!row%d:%q", sheet, rowNum, r))
+		if reject != "" {
+			if err := c.push(row{reject: reject, raw: raw, item: sheet}); err != nil {
+				return err
+			}
+			continue
+		}
+		f := make(map[string]*string, len(header))
+		for ci, h := range header {
 			if ci < len(r) {
 				s := r[ci]
 				f[h] = &s
@@ -377,18 +463,28 @@ func (c *fileConnector) parseSheet(x *excelize.File, sheet string, colset map[st
 				f[h] = nil
 			}
 		}
-		raw := []byte(fmt.Sprintf("%s!row%d:%q", sheet, ri+2, r))
-		if reject != "" {
-			if err := c.push(row{reject: reject, raw: raw, item: sheet}); err != nil {
-				return err
-			}
-			continue
-		}
 		if err := c.push(row{fields: f, raw: raw, item: sheet}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// sheetWidth is the number of columns in use: the widest row read, or the declared sheet
+// dimension when that is wider (cells such as formulas without a cached value).
+func sheetWidth(x *excelize.File, sheet string, rows [][]string) int {
+	w := 0
+	for _, r := range rows {
+		w = max(w, len(r))
+	}
+	if dim, err := x.GetSheetDimension(sheet); err == nil {
+		if _, last, ok := strings.Cut(dim, ":"); ok {
+			if col, _, err := excelize.CellNameToCoordinates(last); err == nil {
+				w = max(w, col)
+			}
+		}
+	}
+	return w
 }
 
 // parseOTLP imports an OTel trace JSON export; each span becomes an OBSERVE record with
@@ -413,6 +509,11 @@ func (c *fileConnector) parseOTLP(b []byte) error {
 				} `json:"spans"`
 			} `json:"scopeSpans"`
 		} `json:"resourceSpans"`
+	}
+	// Strict validation first: a second document, a duplicate key or invalid UTF-8 would
+	// otherwise be dropped, overwritten or replaced silently by the struct decoder.
+	if _, err := decodeStrict(b); err != nil {
+		return fmt.Errorf("otlp json: %w", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
