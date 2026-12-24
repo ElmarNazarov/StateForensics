@@ -76,7 +76,7 @@ promtool() { docker run --rm -v "$ROOT:/src" -w /src --entrypoint promtool "$PRO
 promtool check rules deploy/observability/prometheus/alerts.yaml >/dev/null 2>&1 && ok "promtool check rules" || bad "promtool check rules: $(promtool check rules deploy/observability/prometheus/alerts.yaml 2>&1 | tail -5)"
 
 # Team profile: separate lab worker pool, quotas and ClickHouse.
-team="--set labWorker.enabled=true --set quotas.projectRunning=4 --set quotas.projectQueued=200 --set quotas.poolRunning.core=8 --set quotas.poolRunning.lab=2 --set clickhouse.url=http://clickhouse.analytics.svc:8123 --set clickhouse.existingSecret=sf-clickhouse --set kafka.allowHosts={kafka-0.example.test}"
+team="--set labWorker.enabled=true --set-json labWorker.networkPolicy.egress=[{\"to\":[{\"ipBlock\":{\"cidr\":\"10.0.12.5/32\"}}],\"ports\":[{\"port\":5432}]}] --set quotas.projectRunning=4 --set quotas.projectQueued=200 --set quotas.poolRunning.core=8 --set quotas.poolRunning.lab=2 --set clickhouse.url=http://clickhouse.analytics.svc:8123 --set clickhouse.existingSecret=sf-clickhouse --set kafka.allowHosts={kafka-0.example.test}"
 out=$(helm template sf "$CHART" $team 2>&1)
 if [ $? -ne 0 ]; then bad "helm template (team profile): $out"; else
   ok "helm template (team profile)"
@@ -90,6 +90,35 @@ if [ $? -ne 0 ]; then bad "helm template (team profile): $out"; else
   has "$out" 'value: "kafka-0.example.test"' && ok "kafka broker allowlist rendered" || bad "kafka allowlist not rendered"
 fi
 helm lint "$CHART" $team >/dev/null 2>&1 && ok "helm lint (team profile)" || bad "helm lint (team profile)"
+
+# Team profile, spec §11 "separate networks and secret scope": lab workers get single
+# non-source keys instead of the whole Secret, no source egress allowlist, no /imports and
+# an empty /data/secrets, and a NetworkPolicy that allows only DNS, the lab and the listed
+# database egress. Every deployment spreads its replicas across nodes.
+out=$(helm template sf "$CHART" $team --set imports.existingClaim=sf-imports --set lab.nodeSelector.pool=lab --set labWorker.nodeSelector.pool=lab --set nodeSelector.pool=core 2>&1)
+if [ $? -ne 0 ]; then bad "helm template (team scope): $out"; else
+  lw=$(printf '%s\n' "$out" | awk '/^---/{p=0} /^  name: sf-stateforensics-lab-worker$/{p=1} p')
+  if printf '%s' "$lw" | grep -A1 'secretRef:' | grep -q 'name: stateforensics$'; then bad "lab worker must not get the whole existingSecret"; else ok "lab worker does not get the whole existingSecret"; fi
+  printf '%s' "$lw" | grep -q 'secretKeyRef: { name: stateforensics, key: SF_DATABASE_URL }' && printf '%s' "$lw" | grep -q 'key: SF_LAB_SECRET' && ok "lab worker gets SF_DATABASE_URL and SF_LAB_SECRET as single keys" || bad "lab worker must get SF_DATABASE_URL and SF_LAB_SECRET as single keys"
+  printf '%s' "$lw" | grep -q 'key: SF_SCHEDULE_SIGNING_KEY, optional: true' && printf '%s' "$lw" | grep -q 'key: SF_BUNDLE_SIGNING_KEY, optional: true' && printf '%s' "$lw" | grep -q 'key: SF_AUDIT_TRUSTED_KEYS, optional: true' && ok "lab worker shares the deployment keys kept in the Secret" || bad "lab worker must get the deployment signing keys (optional single keys)"
+  has "$lw" "SF_ALLOW_HOSTS" && bad "lab worker must not get the source egress allowlist" || ok "lab worker has no source egress allowlist"
+  has "$lw" "SF_CLICKHOUSE_URL" && bad "lab worker must not sync the ClickHouse index" || ok "lab worker does not sync ClickHouse"
+  has "$lw" "mountPath: /data/secrets, readOnly: true" && ok "lab worker hides /data/secrets" || bad "lab worker must hide /data/secrets"
+  has "$lw" "claimName: sf-imports" && bad "lab worker must not mount source imports" || ok "lab worker does not mount source imports"
+  printf '%s' "$out" | grep -q "claimName: sf-imports" && ok "core pods mount source imports" || bad "core pods must mount imports.existingClaim"
+  cw=$(printf '%s\n' "$out" | awk '/^---/{p=0} /^  name: sf-stateforensics-connector$/{p=1} p')
+  printf '%s' "$cw" | grep -A1 'secretRef:' | grep -q 'name: stateforensics$' && ok "connector keeps the source credentials Secret" || bad "connector must get existingSecret"
+  np=$(printf '%s\n' "$out" | awk '/^---/{p=0} /^  name: sf-stateforensics-lab-worker-egress$/{p=1} p')
+  if has "$np" "policyTypes: \[Ingress, Egress\]" && has "$np" "k8s-app: kube-dns" && has "$np" "app.kubernetes.io/component: lab }" && has "$np" "port: 8099" && has "$np" "cidr: 10.0.12.5/32" && has "$np" "port: 9464"; then
+    ok "lab worker NetworkPolicy: DNS, lab, listed database egress; metrics ingress only"; else bad "lab worker NetworkPolicy missing or incomplete"; fi
+  [ "$(printf '%s' "$out" | grep -c 'topologySpreadConstraints:')" -eq 5 ] && ok "every deployment spreads across nodes" || bad "api, worker, connector, lab worker and lab must have topologySpreadConstraints"
+  [ "$(printf '%s' "$out" | grep -A1 'nodeSelector:' | grep -c 'pool: lab')" -eq 2 ] && [ "$(printf '%s' "$out" | grep -A1 'nodeSelector:' | grep -c 'pool: core')" -eq 3 ] && ok "lab and lab worker on lab nodes, the rest on the default nodes" || bad "nodeSelector overrides not applied"
+fi
+out=$(helm template sf "$CHART" --set labWorker.enabled=true 2>&1) && bad "lab worker without database egress must be refused" || { has "$out" "labWorker.networkPolicy.egress" && ok "lab worker NetworkPolicy without database egress refused" || bad "unexpected error: $out"; }
+out=$(helm template sf "$CHART" --set labWorker.enabled=true --set labWorker.networkPolicy.enabled=false 2>&1)
+[ $? -eq 0 ] && ! has "$out" "lab-worker-egress" && ok "lab worker NetworkPolicy can be turned off" || bad "labWorker.networkPolicy.enabled=false must render without the policy"
+out=$(helm template sf "$CHART" 2>&1)
+has "$out" "whenUnsatisfiable: ScheduleAnyway" && ok "default spread is soft (single-node clusters stay schedulable)" || bad "default topology spread must be ScheduleAnyway"
 out=$(helm template sf "$CHART" --set labWorker.enabled=true --set lab.enabled=false 2>&1) && bad "lab worker without lab must be refused" || { has "$out" "labWorker.enabled" && ok "lab worker without lab refused" || bad "unexpected error: $out"; }
 out=$(helm template sf "$CHART" 2>&1)
 has "$out" "SF_WORKER_POOLS" && bad "default install must not restrict worker pools" || ok "default install keeps every pool on the worker"

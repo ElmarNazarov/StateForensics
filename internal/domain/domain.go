@@ -184,14 +184,21 @@ type EventIDSpec struct {
 	ParentSpanField  string `json:"parentSpanField,omitempty"`
 	TransactionField string `json:"transactionField,omitempty"`
 	OpField          string `json:"opField,omitempty"`
+	// MessageKeyField (kafka-v1, debezium-*) names a declared field that receives the Kafka
+	// record key (Debezium: the key payload as canonical JSON; binary keys base64:...).
+	MessageKeyField string `json:"messageKeyField,omitempty"`
 }
 
 type SourceScope struct {
-	Tables        []string `json:"tables,omitempty"`
-	EntitySets    []string `json:"entitySets,omitempty"`
-	Topics        []string `json:"topics,omitempty"`
-	Queue         string   `json:"queue,omitempty"`
-	ConsumerGroup string   `json:"consumerGroup,omitempty"`
+	Tables     []string `json:"tables,omitempty"`
+	EntitySets []string `json:"entitySets,omitempty"`
+	Topics     []string `json:"topics,omitempty"`
+	Queue      string   `json:"queue,omitempty"`
+	// MirrorOf (rabbitmq-mirror-v1) names the business queue that Queue mirrors. It is the
+	// approved declaration that Queue is a dedicated copy StateForensics may drain; the
+	// business queue itself is never read.
+	MirrorOf      string `json:"mirrorOf,omitempty"`
+	ConsumerGroup string `json:"consumerGroup,omitempty"`
 	// EntityType is the declared entity type of every record (or of records whose table,
 	// topic or entity set EntityTypeMap does not list).
 	EntityType string `json:"entityType,omitempty"`
@@ -243,6 +250,20 @@ type SourceSpec struct {
 	// Transform optionally maps raw records to canonical fields through an approved,
 	// sandboxed transform plugin (SF-FR-37).
 	Transform *SourceTransform `json:"transform,omitempty"`
+	// Delta declares how a rest-v1 source takes back the opaque delta token of its previous
+	// response (SF-FR-05). Without it such a token is recorded but not sent.
+	Delta *RESTDelta `json:"delta,omitempty"`
+}
+
+// RESTDelta declares the incremental-token protocol of a REST source: the response field that
+// carries the opaque token (default delta_token) and where the next pull sends it back, either
+// as a query parameter or as a request header (exactly one). A token the server answers with
+// 410 Gone has expired: the collection is re-read in full. Any other 4xx refusal of the token
+// is a gap; the next read re-reads the collection in full.
+type RESTDelta struct {
+	TokenField string `json:"tokenField,omitempty"`
+	QueryParam string `json:"queryParam,omitempty"`
+	Header     string `json:"header,omitempty"`
 }
 
 // HTTPAuth is the authentication of a REST/OData read adapter. bearer: the secret is the

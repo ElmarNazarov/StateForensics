@@ -100,6 +100,14 @@ func ValidateSpec(spec domain.SourceSpec) map[string]string {
 	if spec.Time.AllowedLateSeconds < 0 {
 		errs["time.allowedLateSeconds"] = "must be >= 0"
 	}
+	if p := sources.DeltaProblem(spec); p != "" {
+		errs["delta"] = p
+	}
+	if spec.Adapter == "rabbitmq-mirror-v1" {
+		if p := sources.RabbitScopeProblem(spec); p != "" {
+			errs["scope"] = p
+		}
+	}
 	validateEntityTypesAndFormat(spec, errs)
 	if t := spec.Transform; t != nil && (!transformPluginRe.MatchString(t.Plugin) || !transformDigestRe.MatchString(t.Digest)) {
 		errs["transform"] = "transform needs plugin <name>@<version> and its pinned digest sha256:<64 hex>"
@@ -1182,6 +1190,9 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 	if err != nil {
 		if errors.Is(err, sources.ErrWebhookReplay) {
 			return 0, Conflict("%v", err)
+		}
+		if errors.Is(err, sources.ErrWebhookBody) {
+			return 0, &Error{Code: CodeInvalidInput, Status: 400, Message: err.Error()}
 		}
 		return 0, errf(CodeUnauthenticated, 401, "%v", err)
 	}
