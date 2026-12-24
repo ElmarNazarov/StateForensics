@@ -59,6 +59,40 @@ func Build(t testing.TB, id Identity) []byte {
 	return b
 }
 
+// MinMemoryPages returns the minimum linear memory (64 KiB pages) that a module declares in
+// its memory section, 0 when it declares none.
+func MinMemoryPages(t testing.TB, module []byte) uint32 {
+	t.Helper()
+	if len(module) < 8 || string(module[:4]) != "\x00asm" {
+		t.Fatal("not a WebAssembly module")
+	}
+	uleb := func(b []byte, i int) (uint32, int) {
+		var v uint32
+		for shift := 0; i < len(b); shift += 7 {
+			c := b[i]
+			i++
+			v |= uint32(c&0x7f) << shift
+			if c&0x80 == 0 {
+				return v, i
+			}
+		}
+		t.Fatal("truncated LEB128 in module")
+		return 0, i
+	}
+	for i := 8; i < len(module); {
+		id := module[i]
+		size, next := uleb(module, i+1)
+		if id == 5 { // memory section: count, then flags and minimum of the first memory
+			_, j := uleb(module, next)
+			_, j = uleb(module, j) // limits flags
+			min, _ := uleb(module, j)
+			return min
+		}
+		i = next + int(size)
+	}
+	return 0
+}
+
 // Install writes the module (and conformance fixtures, when given) to
 // <dir>/<name>/<version>/ and returns a manifest pinning its digest.
 func Install(t testing.TB, dir string, id Identity, module, fixtures []byte) domain.PluginManifest {
