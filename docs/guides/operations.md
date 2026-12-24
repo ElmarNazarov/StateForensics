@@ -33,6 +33,9 @@ Every environment variable the Go binaries read:
 | `SF_AUDIT_TRUSTED_KEYS` | all | (none) | comma-separated base64 Ed25519 public keys of previous signing keys; their audit anchors and checkpoints still verify after a key rotation |
 | `SF_BACKUP_DIR` | worker | (off) | directory for scheduled backups (metadata snapshot plus a copy of every CAS object) |
 | `SF_BACKUP_INTERVAL` | worker | `10m` | scheduled backup period (at least `1m`); it bounds the recovery point |
+| `SF_BACKUP_S3_BUCKET` | worker | (off) | S3-compatible bucket for scheduled backups instead of `SF_BACKUP_DIR` (setting both is refused) |
+| `SF_BACKUP_S3_PREFIX` | worker | (none) | key prefix inside the backup bucket |
+| `SF_BACKUP_S3_ENDPOINT`, `SF_BACKUP_S3_ACCESS_KEY`, `SF_BACKUP_S3_SECRET_KEY`, `SF_BACKUP_S3_INSECURE` | worker | the `SF_S3_*` CAS values | backup bucket endpoint and credentials, when they differ from the CAS |
 | `SF_BACKUP_KEEP` | worker | `7` | number of scheduled backups kept |
 | `SF_BUNDLE_PUBLIC_KEY` | all | (derived) | optional; must match the seed, otherwise start-up of signing fails |
 | `SF_SCHEDULE_SIGNING_KEY` | all | (derived from `SF_BUNDLE_SIGNING_KEY`, else generated in `$SF_DATA_DIR/keys`) | base64 key (at least 32 bytes) for the HMAC that signs approved schedules; every API and worker pod must agree |
@@ -283,12 +286,14 @@ signed by such a key makes the trail `tampered` until its key is trusted again.
 
 ### Scheduled backups
 
-With `SF_BACKUP_DIR` set, the worker writes a backup every `SF_BACKUP_INTERVAL` (default
-10 minutes; one worker per interval when several share the directory):
+With `SF_BACKUP_DIR` (a directory) or `SF_BACKUP_S3_BUCKET` (an S3-compatible bucket) set,
+the worker writes a backup every `SF_BACKUP_INTERVAL` (default 10 minutes; one worker per
+interval when several share the target):
 
 - `sf-backup-<UTC time>.json` — one consistent metadata snapshot (PostgreSQL: one
-  `REPEATABLE READ` read-only transaction), published by rename, so a crash never leaves a
-  partial file under that name;
+  `REPEATABLE READ` read-only transaction), written last and published as a whole (rename in
+  a directory, a single PUT in a bucket), so a crash never leaves a partial snapshot under
+  that name;
 - `cas/<namespace>/<hex digest>` — every CAS object, copied once (content-addressed, never
   rewritten) and checked against its digest;
 - `sf-backup-<UTC time>.cas` — the objects that backup needs.
@@ -297,14 +302,21 @@ The newest `SF_BACKUP_KEEP` backups are kept; objects that no kept backup lists 
 with the backup that rotated out, so evidence deleted by retention leaves the backups within
 `SF_BACKUP_KEEP × SF_BACKUP_INTERVAL`. A restore from a scheduled backup puts its objects
 back into the CAS (an object already present is left alone) and then restores the metadata
-as above. Copy the backup directory off the host; the recovery point assumes it survives
-the failure.
+as above. In a bucket, every object is uploaded with `Content-MD5` and its SHA-256 in object
+metadata; the upload is read back, and a restore refuses an object whose bytes do not match
+(each CAS object is also checked against its digest) before any metadata is replaced. The
+recovery point assumes the backup target survives the failure: use a bucket on other
+infrastructure than the deployment, or copy the backup directory off the host. Restoring
+holds the metadata snapshot in memory (about 0.5 KB per ledger event; see the drill below).
 
 Measured with `just bench-ops` (`benchmarks/sfops`, artifact in `benchmarks/results/`):
 the lease recovery time of SF-NFR-17 with the production lease and reaper timings, and the
 backup duration, restore time and restored-state comparison of SF-NFR-18 for a reference
 dataset. The RPO bound is the backup interval plus the measured backup duration; results
-hold for the dataset size and machine recorded in the artifact.
+hold for the dataset size and machine recorded in the artifact. `just bench-backup-drill`
+runs the same drill on the team profile (PostgreSQL metadata, S3 CAS, S3 backup bucket, in
+throwaway containers) at fractions of a declared reference dataset and extrapolates to the
+reference size (`benchmarks/results/nfr18-backup-*`).
 
 The CAS holds immutable, content-addressed artifacts. Without scheduled backups, back it up
 with your object-store or volume tooling. Restoring metadata whose artifacts are missing is reported by `doctor`
