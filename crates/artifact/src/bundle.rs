@@ -156,7 +156,7 @@ pub fn create_bundle_with_tables(mut manifest: Manifest, files: &[BundleFile], t
     let mut buf = Cursor::new(Vec::new());
     {
         let mut zw = zip::ZipWriter::new(&mut buf);
-        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).unix_permissions(0o644);
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).unix_permissions(0o644).system(zip::System::Unix);
         zw.start_file("manifest.json", opts).map_err(|e| BundleError::Format(e.to_string()))?;
         zw.write_all(serde_json::to_string_pretty(&manifest).unwrap().as_bytes()).map_err(|e| BundleError::Format(e.to_string()))?;
         members.sort_by(|a, b| a.0.cmp(&b.0));
@@ -203,7 +203,12 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
 }
 
 /// "Version made by" of every central directory entry `create_bundle` writes (Unix, 2.0).
+/// The host system is pinned, so the container does not depend on the platform the engine
+/// was built for.
 const MADE_BY: u16 = 0x0314;
+/// The same version with the DOS host system: what an engine built for Windows wrote before
+/// the host system was pinned. Such bundles stay verifiable; the attributes are the same.
+const MADE_BY_LEGACY_WINDOWS: u16 = 0x0014;
 /// External attributes of every member: a regular file, mode 0644.
 const EXTERNAL_ATTRS: u32 = 0o100644 << 16;
 
@@ -252,7 +257,8 @@ fn canonical_container(b: &[u8]) -> Result<Vec<RawMember>, BundleError> {
             return Err(bad("central directory entry signature"));
         }
         let (n, x, c) = (f16(28)? as usize, f16(30)?, f16(32)?);
-        if f16(4)? != MADE_BY || x != 0 || c != 0 || f16(34)? != 0 || f16(36)? != 0 || f32(38)? != EXTERNAL_ATTRS {
+        let made_by = f16(4)?;
+        if (made_by != MADE_BY && made_by != MADE_BY_LEGACY_WINDOWS) || x != 0 || c != 0 || f16(34)? != 0 || f16(36)? != 0 || f32(38)? != EXTERNAL_ATTRS {
             return Err(bad("central directory entry attributes"));
         }
         let flags = f16(8)?;
@@ -441,6 +447,40 @@ mod tests {
             }
         }
         assert!(accepted.is_empty(), "{} tampered variants accepted, first at {:?} of {} bytes", accepted.len(), accepted.first(), z.len());
+    }
+
+    /// Offsets of the "version made by" field of every central directory entry.
+    fn made_by_offsets(z: &[u8]) -> Vec<usize> {
+        let eocd = z.len() - 22;
+        let mut p = u32_at(z, eocd + 16).unwrap() as usize;
+        let mut out = Vec::new();
+        while u32_at(z, p) == Some(0x0201_4b50) {
+            out.push(p + 4);
+            p += 46 + u16_at(z, p + 28).unwrap() as usize;
+        }
+        out
+    }
+
+    /// The container does not depend on the build platform: the host system is pinned to
+    /// Unix (an engine built for Windows used to write DOS), and a bundle written by such an
+    /// engine before the pin still verifies.
+    #[test]
+    fn container_is_platform_independent_and_legacy_windows_bundles_verify() {
+        let (sk, pk) = generate_keypair();
+        let z = create_bundle(manifest(), &[file("findings.json", "[]")], &sk).unwrap();
+        let offs = made_by_offsets(&z);
+        assert_eq!(offs.len(), 2);
+        for &o in &offs {
+            assert_eq!(u16_at(&z, o), Some(MADE_BY));
+        }
+        let mut legacy = z.clone();
+        for &o in &offs {
+            legacy[o + 1] = 0x00; // host system DOS
+        }
+        verify_bundle(&legacy, std::slice::from_ref(&pk), BundleLimits::default()).unwrap();
+        let mut other = z.clone();
+        other[offs[0] + 1] = 0x0a; // NTFS: never written by this exporter
+        assert!(verify_bundle(&other, std::slice::from_ref(&pk), BundleLimits::default()).is_err());
     }
 
     #[test]
