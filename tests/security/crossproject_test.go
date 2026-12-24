@@ -142,7 +142,7 @@ func TestCrossProjectAttackOnEveryRoute(t *testing.T) {
 		"source": a.Sources, "finding": {a.Finding}, "plan": {a.Plan}, "bundle": a.Bundles, "rec": {a.Reconciliation},
 		"ruleset": {a.RuleSet}, "job": a.Jobs, "gap": a.Gaps, "candidate": a.Candidates, "schedule": {a.Schedule},
 		"token": tokenIDs, "subject": {"alice", "bob", "carol"}, "revision": {"1"}, "version": {"0", "1"}, "record": {"1"},
-		"action": {"pause", "resume"}, "plugin": {"x"},
+		"action": {"pause", "resume"}, "plugin": {"x"}, "entity": {"order_line:10482|1"},
 	}
 	all := append(a.IDs(), tokenIDs...)
 	// Data only project A holds: its ids, and the clear business keys of the example.
@@ -158,6 +158,9 @@ func TestCrossProjectAttackOnEveryRoute(t *testing.T) {
 		"/members":               map[string]any{"subject": "mallory", "role": "owner"},
 		"/snapshot":              map[string]any{"max_pages": 0},
 		"/break-glass":           map[string]any{"reason": "x"},
+		"/review":                map[string]any{"decision": "accept"},
+		"/cancel":                map[string]any{"reason": "x"},
+		"/mappings":              map[string]any{"ruleset": "erp-warehouse", "spec": map[string]any{}},
 	}
 
 	before := projectState(t, w.Store, a.Project)
