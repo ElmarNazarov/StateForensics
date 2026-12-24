@@ -292,3 +292,8 @@ bench-unseen-check: engine
 # Unit tests of the adapters/ and labs/ catalog drift check (scripts/spec/layout.py, run by spec-check).
 spec-layout-test:
     {{spec_run}} test_layout.py
+
+# The Go test suite as Windows binaries under Wine in Docker (the CI job cli-windows runs it
+# natively on Windows). Optional package patterns narrow it down.
+go-test-windows *pkgs:
+    bash scripts/dev/go-test-windows.sh {{pkgs}}
