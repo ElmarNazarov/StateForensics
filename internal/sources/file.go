@@ -540,10 +540,24 @@ func (c *fileConnector) parseOTLP(b []byte) error {
 				if s.Status.Code != nil {
 					set("status", fmt.Sprint(s.Status.Code))
 				}
+				// An attribute never overwrites a span field or another attribute, and its value
+				// must be exactly one typed OTLP value: otherwise the span is quarantined.
+				reject := ""
 				for _, a := range s.Attributes {
+					if _, dup := f[a.Key]; dup || len(a.Value) != 1 {
+						reject = "otlp_attribute_conflict"
+						break
+					}
 					for _, v := range a.Value {
 						set(a.Key, fmt.Sprint(v))
 					}
+				}
+				if reject != "" {
+					raw, _ := json.Marshal(s)
+					if err := c.push(row{reject: reject, raw: raw}); err != nil {
+						return err
+					}
+					continue
 				}
 				if err := c.push(row{fields: f}); err != nil {
 					return err
@@ -572,7 +586,9 @@ func (c *fileConnector) parseOTLP(b []byte) error {
 	}
 	if c.spec.EventID.OpField == "" {
 		for i := range c.rows {
-			c.rows[i].fields["_op"] = sp("OBSERVE")
+			if c.rows[i].fields != nil {
+				c.rows[i].fields["_op"] = sp("OBSERVE")
+			}
 		}
 		c.spec.EventID.OpField = "_op"
 	}
