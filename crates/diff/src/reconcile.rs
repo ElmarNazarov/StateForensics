@@ -77,6 +77,23 @@ pub struct Completeness {
     /// e.g. quarantined records of a known type). Applies to rules reading that type.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub by_entity_type: BTreeMap<String, Completeness>,
+    /// Offset gaps behind a `gap` status (lost offsets, or a change missing inside a CDC
+    /// transaction): changes hidden in a partition before offset `to`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offset_gaps: Vec<OffsetGap>,
+    /// Completeness of the source apart from `offset_gaps`: applies to an entity whose last
+    /// observed change in every gapped partition is at or after the gap (the gap can only hide
+    /// older changes of it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beyond_gaps: Option<Box<Completeness>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct OffsetGap {
+    pub partition: String,
+    #[serde(default)]
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,14 +249,21 @@ fn source_entity_type(rules: &RuleSpec, et: &str, source: &str) -> String {
 /// and each bounded source's bound (`as_of` of a complete read, or the provider watermark),
 /// each lowered by the source's clock uncertainty and allowed lateness. Gaps scoped to an
 /// entity type the rule reads from a source (`by_entity_type`) count as that source's gap.
-fn coverage(p: &Prepared, input: &ReconcileInput, cutoff: DateTime<Utc>) -> Coverage {
+///
+/// `own`: the evaluated entity's own source states. A source gapped only by offset gaps
+/// (`offset_gaps` with a `beyond_gaps` completeness) is read with `beyond_gaps` for an entity
+/// that has a change at or after the end of every gap of each gapped partition: the gaps can
+/// only hide older changes of it. Child aggregates get no such relief.
+fn coverage(p: &Prepared, input: &ReconcileInput, cutoff: DateTime<Utc>, own: Option<&BTreeMap<String, SourceState>>) -> Coverage {
     let mut comparable = cutoff;
     let mut gaps = Vec::new();
     for s in &p.sources {
-        let Some(base) = input.completeness.get(s) else {
+        let Some(declared) = input.completeness.get(s) else {
             gaps.push(s.clone());
             continue;
         };
+        let relieved = beyond_offset_gaps(declared, own.and_then(|o| o.get(s))).filter(|_| !p.children.iter().any(|(_, cs)| cs == s));
+        let base = relieved.as_ref().unwrap_or(declared);
         let mut checks = vec![base];
         if !base.by_entity_type.is_empty() {
             let mut ets = BTreeSet::from([source_entity_type(&input.rules, &p.inv.entity_type, s)]);
@@ -269,6 +293,32 @@ fn coverage(p: &Prepared, input: &ReconcileInput, cutoff: DateTime<Utc>) -> Cove
     if gaps.is_empty() { Coverage::Ok { comparable } } else { Coverage::Gap { sources: gaps } }
 }
 
+/// The completeness of a source gapped only by offset gaps, for an entity whose state there
+/// has an observed change at or after the end of every gap (offset >= `to` in its partition).
+fn beyond_offset_gaps(c: &Completeness, st: Option<&SourceState>) -> Option<Completeness> {
+    let beyond = c.beyond_gaps.as_deref()?;
+    let st = st?;
+    if c.status != CompletenessStatus::Gap || c.offset_gaps.is_empty() {
+        return None;
+    }
+    let covered = |g: &OffsetGap| {
+        let Ok(to) = g.to.parse::<u128>() else { return false };
+        st.evidence.iter().any(|e| e.partition == g.partition && e.offset.as_deref().and_then(|o| o.parse::<u128>().ok()).is_some_and(|o| o >= to))
+    };
+    if !c.offset_gaps.iter().all(covered) {
+        return None;
+    }
+    Some(Completeness {
+        status: beyond.status.clone(),
+        watermark: beyond.watermark.clone(),
+        as_of: beyond.as_of.clone(),
+        offset_gaps: vec![],
+        beyond_gaps: None,
+        note: Some(format!("offset gaps precede the entity's last change: {}", c.note.as_deref().unwrap_or("gap"))),
+        ..c.clone()
+    })
+}
+
 /// Every source behind a coverage gap failed its latest read for infrastructure reasons.
 fn infra_only(sources: &[String], input: &ReconcileInput) -> bool {
     !sources.is_empty() && sources.iter().all(|s| input.completeness.get(s).is_some_and(|c| c.status == CompletenessStatus::InfraError))
@@ -279,7 +329,7 @@ fn infra_only(sources: &[String], input: &ReconcileInput) -> bool {
 fn evaluate_with_infra(p: &Prepared, view: &EntityView, children: &[ChildView], input: &ReconcileInput, cutoff: DateTime<Utc>, later: &Later) -> Option<Outcome> {
     let mut o = evaluate(p, view, children, input, cutoff, later)?;
     if o.category == Category::SourceGap
-        && let Coverage::Gap { sources } = coverage(p, input, cutoff)
+        && let Coverage::Gap { sources } = coverage(p, input, cutoff, Some(&view.sources))
         && infra_only(&sources, input)
     {
         o.category = Category::InfraError;
@@ -459,7 +509,7 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
         absences: RefCell::new(BTreeSet::new()),
         unresolved_children: RefCell::new(BTreeSet::new()),
     };
-    let cov = coverage(p, input, cutoff);
+    let cov = coverage(p, input, cutoff, Some(&view.sources));
     let comparable = match &cov {
         Coverage::Ok { comparable } => Some(*comparable),
         Coverage::Gap { .. } => None,
@@ -532,6 +582,9 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
                 let mut a = pre_absences.clone();
                 a.insert((view.entity_type.clone(), source.clone()));
                 return absence_block(&a).map(|(c, reason)| blocked(c, reason, vec![Unknown::MissingRecord { source }]));
+            }
+            Ev::Unknown(u @ Unknown::UnorderedChanges { .. }) => {
+                return Some(Outcome { unknowns: vec![u], ..base(Category::SourceGap, "precondition: the order of the latest changes it reads is not observable (overlapping clock uncertainty)") });
             }
             Ev::Unknown(u) => {
                 let mut o = base(Category::UnknownRule, "precondition undecidable");
@@ -611,6 +664,12 @@ fn evaluate(p: &Prepared, view: &EntityView, children: &[ChildView], input: &Rec
                 {
                     Some(mk(Category::SourceGap, format!("authority for {field}: record observed only after the cutoff (state at the cutoff unknown)"), vec![u], None))
                 }
+                Unknown::UnorderedChanges { source, field } => Some(mk(
+                    Category::SourceGap,
+                    format!("the order of the latest changes of {field} in {source} is not observable (overlapping clock uncertainty, no offset order); its value at the cutoff is unknown"),
+                    vec![u.clone()],
+                    None,
+                )),
                 Unknown::AmbiguousAuthority { .. } | Unknown::AmbiguousRate { .. } => Some(mk(Category::UnknownRule, u.describe(), vec![u], comparable)),
                 Unknown::NoAuthority { .. } | Unknown::UnitMismatch { .. } | Unknown::TypeError { .. } => Some(mk(Category::UnknownRule, reason, vec![u], comparable)),
             }
@@ -683,7 +742,7 @@ pub fn reconcile_with(input: &ReconcileInput, opts: &ReconcileOptions) -> Result
     let invariants: Vec<Prepared> =
         select_invariants(&input.rules).into_iter().map(|inv| Prepared { inv, sources: referenced_sources_at(inv, &input.rules, cutoff), children: invariant_refs(inv).children }).collect();
     for p in &invariants {
-        if !matches!(coverage(p, input, cutoff), Coverage::Ok { .. }) {
+        if !matches!(coverage(p, input, cutoff, None), Coverage::Ok { .. }) {
             for s in &p.sources {
                 if !summary.incomplete_sources.contains(s) && input.completeness.get(s).is_none_or(|c| !matches!(c.status, CompletenessStatus::Complete | CompletenessStatus::Watermark)) {
                     summary.incomplete_sources.push(s.clone());
@@ -784,7 +843,7 @@ pub fn reconcile_with(input: &ReconcileInput, opts: &ReconcileOptions) -> Result
         // unresolved identity): the claim is closed. Otherwise the entity may still exist
         // unseen, so the earlier result becomes unknown.
         let unknown_in = input.unknown_at_cutoff.get(&pf.logical_id).map(|u| u.sources.iter().cloned().collect::<Vec<_>>().join(","));
-        let (category, reason) = match coverage(p, input, cutoff) {
+        let (category, reason) = match coverage(p, input, cutoff, None) {
             _ if unknown_in.is_some() => {
                 (Category::SourceGap, format!("entity observed in {} only after the cutoff (state at the cutoff unknown); earlier finding is stale", unknown_in.unwrap_or_default()))
             }

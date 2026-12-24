@@ -83,6 +83,12 @@ pub enum Unknown {
     TypeError {
         detail: String,
     },
+    /// The latest value is not observable: changes ordered only by time overlap within their
+    /// clock uncertainty and disagree on this field (§8.1).
+    UnorderedChanges {
+        source: String,
+        field: String,
+    },
 }
 
 impl Unknown {
@@ -136,6 +142,7 @@ pub struct Ctx<'a> {
 impl Ctx<'_> {
     fn field(&self, source: &str, field: &str) -> Ev {
         match self.sources.get(source) {
+            Some(st) if st.unordered.contains(field) => Ev::Unknown(Unknown::UnorderedChanges { source: source.into(), field: field.into() }),
             Some(st) if st.present => {
                 let v = st.fields.get(field).cloned().unwrap_or(Value::Absent);
                 Ev::Val(v, Some((source.into(), field.into())))
@@ -151,6 +158,7 @@ impl Ctx<'_> {
         let apps = applicable_authorities(self.rules, self.entity_type, field, self.sources, self.cutoff);
         match apps.as_slice() {
             [] => Ev::Unknown(Unknown::NoAuthority { field: field.into() }),
+            [a] if self.sources[&a.source].unordered.contains(field) => Ev::Unknown(Unknown::UnorderedChanges { source: a.source.clone(), field: field.into() }),
             [a] => {
                 let st = &self.sources[&a.source];
                 *self.used_authority.borrow_mut() = Some((a.source.clone(), a.version));
