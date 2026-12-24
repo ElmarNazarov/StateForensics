@@ -45,6 +45,7 @@ func newSvcOn(t *testing.T, importRoot string, st storage.Store) *service.Servic
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = fs.Close() })
 		st = fs
 	}
 	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir, ImportRoot: importRoot})

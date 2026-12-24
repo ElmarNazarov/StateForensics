@@ -177,7 +177,11 @@ func TestAPIBrowserSessionCookieAndCSRF(t *testing.T) {
 // With TLS (or a TLS-terminating proxy) the session cookie is Secure and __Host- prefixed.
 func TestAPISessionCookieIsSecureBehindTLS(t *testing.T) {
 	dir := t.TempDir()
-	st, _ := storage.NewFileStore(dir + "/meta")
+	st, err := storage.NewFileStore(dir + "/meta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
 	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir, ImportRoot: dir})
 	srv := api.New(svc)
 	srv.SecureCookies = true
