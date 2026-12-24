@@ -1,10 +1,13 @@
 # RFC 0001: Lease-based job queue instead of Temporal
 
-- **Status:** proposed (for owner decision)
+- **Status:** accepted
 - **Requirements:** SF-NFR-17, SF-NFR-10, SF-FR-39; specification section 6 (stack)
 - **Decision level:** D2 (changes a component the specification names)
 - **Created:** 2026-12-22
-- **Decision:** pending
+- **Decision:** accepted by the owner on 2026-12-24; recorded on the owner's written
+  instruction of 2026-12-24 that everything required from the owner be done on the owner's
+  behalf ([decision record](../../specs/001-governance/decisions.md), OD-4). No signature; the
+  record does not claim a line-by-line review by the owner.
 - **Implemented in:** the lease queue is already in the code; this RFC documents that decision
   retroactively so the owner can accept it or ask for Temporal
 
@@ -89,7 +92,12 @@ If accepted: section 6 of the specification is amended by the owner; ADR-0002 po
 this RFC; no requirement status changes (SF-NFR-17 is already backed by tests and an
 artifact).
 
+On acceptance (2026-12-24): the specification file is kept byte for byte, so section 6 is not
+edited; this RFC and ADR-0002 (update of 2026-12-24) are the recorded amendment. SD-10 notes
+that this RFC followed the implementation instead of preceding it.
+
 ## Open questions
 
 - Does the owner want Temporal for the team profile regardless (for example for workflow
-  visibility), with the lease queue only for the local profile?
+  visibility), with the lease queue only for the local profile? Answered by the acceptance:
+  the lease queue is the design for both profiles; a later Temporal backend needs a new RFC.

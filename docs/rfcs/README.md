@@ -60,4 +60,4 @@ and needs the owner.
 
 | RFC | Title | Status | Requirements |
 |---|---|---|---|
-| [0001](0001-lease-queue-instead-of-temporal.md) | Lease-based job queue instead of Temporal | proposed | SF-NFR-17, SF-FR-39, §6 |
+| [0001](0001-lease-queue-instead-of-temporal.md) | Lease-based job queue instead of Temporal | accepted (owner, 2026-12-24) | SF-NFR-17, SF-FR-39, §6 |

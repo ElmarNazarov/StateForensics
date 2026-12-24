@@ -1,7 +1,8 @@
 # StateForensics Constitution
 
 Derived from Master Specification §16.2 (revision recorded in
-`docs/specifications/MASTER_REVISION.md`). Status: draft until owner approval (SD-01).
+`docs/specifications/MASTER_REVISION.md`). Status: approved by the owner; recorded on the owner's
+written instruction of 2026-12-24 (SD-01; see `specs/001-governance/decisions.md`).
 
 1. **Contracts over prose.** Expected behaviour comes from approved contracts and
    invariants (`schemas/`, `docs/specifications/requirements.yaml`), never from LLM
