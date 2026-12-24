@@ -91,7 +91,10 @@ type LabResult struct {
 	Observations       []string          `json:"observations"`
 	Effects            []string          `json:"effects"`
 	PolicyRejections   []string          `json:"policy_rejections"`
-	Conflicts          []string          `json:"conflicts"`
+	// Conflicts are the main run's refusals (409) of plan actions; Acknowledged counts the
+	// plan actions the lab accepted (2xx) in the main run.
+	Conflicts    []string `json:"conflicts"`
+	Acknowledged int      `json:"acknowledged"`
 }
 
 // LabExperimentRequest provisions Entities with Target in its pre-fault state and delivers
@@ -182,6 +185,10 @@ func (s *Service) CreatePlan(ctx context.Context, project, findingID string) (do
 		}
 	}
 	pre := hashJSON(c.Views)
+	evidence, err := s.evidencePin(ctx, project, findingID)
+	if err != nil {
+		return domain.RecoveryPlan{}, err
+	}
 	caseDigest := hashJSON([]any{c.Finding.Finding, inv.Graph, pre})
 	var res struct {
 		Candidates      []candidate     `json:"candidates"`
@@ -207,7 +214,7 @@ func (s *Service) CreatePlan(ctx context.Context, project, findingID string) (do
 	targets := []map[string]string{{"logical_id": f.LogicalID, "rule_id": f.RuleID}}
 	in := planInputs{Rules: c.Doc.engineRules(), Catalog: c.Doc.Catalog, Cutoff: c.Rec.Cutoff, Completeness: c.Completeness, Before: c.Views, Targets: targets,
 		Findings: []json.RawMessage{c.Finding.Finding}, Hypotheses: inv.Hypotheses}
-	plan := domain.RecoveryPlan{ID: domain.NewID("plan"), ProjectID: project, FindingIDs: []string{findingID}, CaseDigest: caseDigest, PreconditionHash: pre,
+	plan := domain.RecoveryPlan{ID: domain.NewID("plan"), ProjectID: project, FindingIDs: []string{findingID}, CaseDigest: caseDigest, PreconditionHash: pre, EvidenceHash: evidence,
 		State: "PROPOSED", Verdict: domain.VerdictUnknown, ExpiresAt: s.Now().Add(s.Cfg.ApprovalTTL), CreatedBy: p.Subject, CreatedAt: s.Now(), LiveWarning: liveWarning}
 	if in.Controls, in.ControlIDs, err = s.controlViews(ctx, project, plan.ID, c, controlCount); err != nil {
 		return domain.RecoveryPlan{}, err
@@ -355,6 +362,64 @@ func (s *Service) planInputs(ctx context.Context, plan domain.RecoveryPlan) (pla
 		return in, err
 	}
 	return in, json.Unmarshal(b, &in)
+}
+
+// evidencePin fingerprints the evidence a plan for findingID rests on, as it stands now. It
+// rebuilds the case from the current inputs (ledger, snapshot membership, crosswalk, at the
+// current time, as verify-current-state does) and keeps only what the evidence says about
+// the case entities: identity, parent, and per source presence and field values. Ingest
+// metadata (batch ids, read times) is left out, so re-reading an unchanged source keeps the
+// pin. It adds the spec hash and revision of every source of the case, the unresolved gaps
+// of those sources and the finding's category, revision and superseded flag (a newer
+// reconciliation that changed the finding changes the pin).
+func (s *Service) evidencePin(ctx context.Context, project, findingID string) (string, error) {
+	var f domain.FindingRecord
+	if err := s.Store.Get(ctx, storage.KFinding, project, findingID, &f); err != nil {
+		return "", err
+	}
+	c, err := s.loadCase(ctx, project, findingID, s.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		return "", err
+	}
+	type srcState struct {
+		Present bool                       `json:"present"`
+		Fields  map[string]json.RawMessage `json:"fields"`
+	}
+	type view struct {
+		LogicalID  string              `json:"logical_id"`
+		EntityType string              `json:"entity_type"`
+		Identity   json.RawMessage     `json:"identity"`
+		Parent     json.RawMessage     `json:"parent"`
+		Sources    map[string]srcState `json:"sources"`
+	}
+	views := make([]view, 0, len(c.Views))
+	for _, raw := range c.Views {
+		var v view
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return "", err
+		}
+		views = append(views, v)
+	}
+	sort.Slice(views, func(i, j int) bool { return views[i].LogicalID < views[j].LogicalID })
+	inCase := map[string]bool{}
+	specs := map[string]string{}
+	for _, name := range c.Rec.Sources {
+		inCase[name] = true
+		src, err := s.sourceByName(ctx, project, name)
+		if err != nil {
+			return "", err
+		}
+		specs[name] = fmt.Sprintf("%s#%d", src.SpecHash, src.SpecRevision)
+	}
+	gaps := []map[string]string{}
+	for _, g := range c.Gaps {
+		if inCase[g["source"]] {
+			gaps = append(gaps, g)
+		}
+	}
+	sort.Slice(gaps, func(i, j int) bool { return fmt.Sprint(gaps[i]) < fmt.Sprint(gaps[j]) })
+	return hashJSON(map[string]any{"views": views, "sources": specs, "gaps": gaps,
+		"finding": map[string]any{"category": f.Category, "revision": f.Revision, "superseded": f.Superseded}}), nil
 }
 
 func (s *Service) GetPlan(ctx context.Context, project, id string) (domain.RecoveryPlan, error) {
@@ -540,9 +605,26 @@ func (s *Service) runRehearsal(ctx context.Context, job *domain.Job, req Rehears
 	if err != nil {
 		return nil, errf(CodeInconclusive, 409, "cannot confirm the plan precondition: %s", AsError(err).Message)
 	}
-	if hashJSON(c.Views) != plan.PreconditionHash {
+	stale := func(why string) (any, error) {
 		_ = s.Store.Update(ctx, storage.KPlan, project, plan.ID, &plan, func() error { plan.State = "STALE"; return nil })
-		return nil, Conflict("precondition changed since the plan was created; re-plan")
+		s.audit(ctx, project, "plan.stale", plan.ID, map[string]any{"reason": why})
+		return nil, Conflict("precondition changed since the plan was created (%s); re-plan", why)
+	}
+	if hashJSON(c.Views) != plan.PreconditionHash {
+		return stale("the case as its reconciliation saw it changed")
+	}
+	// The current evidence must still be what the plan was made on: a newer snapshot or
+	// event, a crosswalk review, a source spec revision, a new gap or a newer reconciliation
+	// that changed the finding all make the plan STALE (docs/guides/recovery-lab.md).
+	if plan.EvidenceHash == "" {
+		return stale("the plan predates evidence pinning")
+	}
+	nowPin, err := s.evidencePin(sctx, project, plan.FindingIDs[0])
+	if err != nil {
+		return nil, errf(CodeInconclusive, 409, "cannot confirm the plan precondition against the current evidence: %s", AsError(err).Message)
+	}
+	if nowPin != plan.EvidenceHash {
+		return stale("the current evidence differs from the evidence at plan time")
 	}
 	trial := domain.LabTrial{ID: domain.NewID("trl"), ProjectID: project, PlanID: plan.ID, CandidateID: plan.Selected, Profile: req.Profile, Mode: "lab", Seed: req.Seed, JobID: job.ID, StartedAt: s.Now()}
 	fail := func(note string, err error) (any, error) {
@@ -576,7 +658,9 @@ func (s *Service) runRehearsal(ctx context.Context, job *domain.Job, req Rehears
 	vreq := map[string]any{"mode": "lab", "rules": in.Rules, "cutoff": in.Cutoff, "completeness": in.Completeness, "before": lp.Views, "lab_before": lr.LabBefore, "after": lr.After,
 		"idempotent_after": lr.IdempotentAfter, "fresh_after": lr.FreshAfter, "targets": lp.Targets, "controls": nonNilStr(lp.Controls), "ledger": nonNilMap(lr.Ledger),
 		"outbound": nonNilOut(lr.Outbound), "lab_profile": lr.Profile, "policy_rejections": nonNilStr(lr.PolicyRejections),
-		"negative_rejections": nonNilStr(lr.NegativeRejections), "reorder_rejections": nonNilStr(lr.ReorderRejections), "conflict_rejections": nonNilStr(lr.ConflictRejections)}
+		"negative_rejections": nonNilStr(lr.NegativeRejections), "reorder_rejections": nonNilStr(lr.ReorderRejections), "conflict_rejections": nonNilStr(lr.ConflictRejections),
+		// The acknowledgement ledger: the planned count comes from the plan, never from the lab.
+		"main_rejections": nonNilStr(lr.Conflicts), "actions_planned": len(lp.Actions), "actions_acknowledged": lr.Acknowledged}
 	for k, v := range map[string][]json.RawMessage{"negative_after": lr.NegativeAfter, "restart_after": lr.RestartAfter, "reorder_after": lr.ReorderAfter, "conflict_base": lr.ConflictBase, "conflict_after": lr.ConflictAfter} {
 		if v != nil {
 			vreq[k] = v

@@ -194,15 +194,27 @@ func TestRehearsalStaleGuardFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	job, err := c.svc.StartRehearsal(c.alice, c.prj, service.RehearseRequest{PlanID: c.plan.ID}, "")
-	if err == nil && job.State == domain.JobSucceeded {
-		t.Fatal("rehearsal ran although the precondition could not be re-checked")
+	got := code(err)
+	if err == nil {
+		if job.State == domain.JobSucceeded {
+			t.Fatal("rehearsal ran although the precondition could not be re-checked")
+		}
+		got = job.ErrorCode
 	}
-	if err == nil && job.ErrorCode != service.CodeInconclusive {
-		t.Fatalf("job error code = %s (%s), want INCONCLUSIVE", job.ErrorCode, job.Error)
+	if got != service.CodeInconclusive {
+		t.Fatalf("rehearsal without a re-checkable precondition ended with %q, want INCONCLUSIVE", got)
 	}
-	if plan := m(c.svc.GetPlan(c.alice, c.prj, c.plan.ID)); plan.Verdict == domain.VerdictLabVerified || plan.State == "REHEARSED" {
-		t.Fatalf("plan rehearsed without a precondition check: %s %s", plan.State, plan.Verdict)
+	plan := m(c.svc.GetPlan(c.alice, c.prj, c.plan.ID))
+	if plan.Verdict == domain.VerdictLabVerified || plan.State == "REHEARSED" || plan.State == "STALE" {
+		t.Fatalf("plan state %s verdict %s: an unconfirmable precondition is INCONCLUSIVE, neither rehearsed nor STALE", plan.State, plan.Verdict)
 	}
+	for _, tr := range m(c.svc.ListTrials(c.alice, c.prj, c.plan.ID)) {
+		if tr.Mode == "lab" {
+			t.Fatalf("a lab trial ran without a precondition check: %+v", tr)
+		}
+	}
+	// The STALE path itself is covered by recovery_stale_test.go (newer snapshot, source
+	// revision, newer reconciliation).
 }
 
 // SF-T-30: after a human repairs the source, verify-current-state re-reads the

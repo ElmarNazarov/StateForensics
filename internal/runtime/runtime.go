@@ -277,8 +277,11 @@ func Open(ctx context.Context, o Options) (_ *Runtime, err error) {
 		runner = r
 	}
 	if svc.Plugins != nil {
-		// Approved lab-adapter plugins serve the plugin-lab@1 profile on loopback.
-		base, stop, err := plugins.StartLabProfile(&plugins.LabProfile{Host: svc.Plugins, Resolve: svc.LabPlugin})
+		// Approved lab-adapter plugins serve the plugin-lab@1 profile on loopback. It checks
+		// the runner's per-trial signatures (same secret) and pins actions to the authority
+		// source named by SF_PLUGIN_LAB_AUTHORITY_SOURCE (unset: the whole entity).
+		base, stop, err := plugins.StartLabProfile(&plugins.LabProfile{Host: svc.Plugins, Resolve: svc.LabPlugin, List: svc.LabPlugins,
+			Secret: runner.Secret, AuthoritySource: os.Getenv("SF_PLUGIN_LAB_AUTHORITY_SOURCE")})
 		if err != nil {
 			return nil, err
 		}
@@ -289,8 +292,9 @@ func Open(ctx context.Context, o Options) (_ *Runtime, err error) {
 		if runner.HTTP == nil {
 			runner.HTTP = defaultHTTP()
 		}
-		// Lab calls carry the job's traceparent; rehearsal time and actions are measured.
-		runner.HTTP.Transport = telemetry.Transport(runner.HTTP.Transport)
+		// Lab calls carry the job's traceparent (wrapping the runner's own proxy-free,
+		// address-checked transport); rehearsal time and actions are measured.
+		runner.Wrap = telemetry.Transport
 		svc.Lab = service.InstrumentLab(runner, svc.Metrics)
 	}
 	if slices.Contains(svc.Jobs.Pools, service.PoolLab) && svc.Lab == nil {

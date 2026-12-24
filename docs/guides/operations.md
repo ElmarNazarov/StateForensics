@@ -44,7 +44,8 @@ Every environment variable the Go binaries read:
 | `SF_MAX_EVENTS` | all | `5000000` | reconciliation event budget: the default for every project and the most a project may set (see [Project limits](#project-limits)); a value that is not a positive integer stops start-up |
 | `SF_LAB_PROFILES` | all | (none) | `profile=url` pairs, for example `compose-demo@1=http://lab:8099,shipping-demo@1=http://lab-shipping:8099` |
 | `SF_LAB_SECRET` | all, labsvc | (none; required by labsvc, at least 16 bytes) | shared key signing every runner → lab call per project and trial (HMAC-SHA256); the lab refuses unsigned calls. Local in-process labs use a random key |
-| `SF_LAB_ALLOW_HOSTS` | all | (loopback only) | comma-separated lab hostnames accepted besides loopback; required when `SF_LAB_PROFILES` points at another host |
+| `SF_LAB_ALLOW_HOSTS` | all | (loopback only) | comma-separated lab hosts accepted besides loopback: hostnames, IP addresses or CIDR ranges; required when `SF_LAB_PROFILES` points at another host. An allowlisted hostname must resolve to loopback, private or allowlisted addresses; lab calls ignore `HTTP_PROXY`/`HTTPS_PROXY` |
+| `SF_PLUGIN_LAB_AUTHORITY_SOURCE` | api, worker | (whole entity) | source whose record version `plugin-lab@1` pins actions to (stale-precondition refusals); unset pins the whole entity |
 | `SF_LAB_PROFILE` | all | `compose-demo@1` | profile used when a rehearsal names none |
 | `SF_LAB_INPROCESS` | all | `0` | `1` starts the lab fixture in-process on loopback when no `SF_LAB_PROFILES` is set (local CLI mode always does) |
 | `SF_AI_CMD` | all | (off) | AI helper command; see [integrations](integrations.md#ai-assistance) |

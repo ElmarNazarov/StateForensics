@@ -5,17 +5,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stateforensics/stateforensics/internal/auth"
 	"github.com/stateforensics/stateforensics/internal/cas"
 )
 
-// Evidence purged by retention is a known condition, not an infrastructure failure.
+// Evidence purged by retention is a known condition, not an infrastructure failure: a
+// missing CAS object (also when wrapped) is INCONCLUSIVE / 409 with a retention hint. The
+// rehearsal path (plan inputs purged before a lab run) is covered end to end by
+// recovery_stale_test.go::TestRehearsalWithPurgedPlanInputsIsInconclusive.
 func TestMissingCASObjectIsNotInternal(t *testing.T) {
-	e := AsError(fmt.Errorf("plan inputs: %w", cas.ErrNotFound))
-	if e.Code == CodeInternal || e.Status >= 500 {
-		t.Fatalf("missing CAS object mapped to %s/%d", e.Code, e.Status)
+	for _, err := range []error{cas.ErrNotFound, fmt.Errorf("plan inputs: %w", cas.ErrNotFound), fmt.Errorf("lab: %w", fmt.Errorf("artifact: %w", cas.ErrNotFound))} {
+		e := AsError(err)
+		if e.Code != CodeInconclusive || e.Status != 409 || !strings.Contains(e.Message, "retention") {
+			t.Fatalf("%v mapped to %s/%d %q, want INCONCLUSIVE/409 naming retention", err, e.Code, e.Status, e.Message)
+		}
 	}
 }
 
