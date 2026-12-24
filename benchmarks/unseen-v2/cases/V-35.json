@@ -1,0 +1,182 @@
+{
+  "id": "V-35",
+  "family": "insufficient_evidence",
+  "title": "Authority for the compared field is only a draft",
+  "description": "The rule set declares the billing system as the authority for the plan, but that authority is still a draft; no approved authority exists for the field.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "subs",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "subs-v1",
+      "scope": {
+        "entityType": "subscription"
+      },
+      "keys": {
+        "subscription": [
+          "sub_id"
+        ]
+      },
+      "fields": {
+        "sub_id": {
+          "type": "id"
+        },
+        "plan": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "sb-4",
+        "sub_id": "SUB-4",
+        "plan": "PRO",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "sb-5",
+        "sub_id": "SUB-5",
+        "plan": "TEAM",
+        "ts": "2026-11-18T08:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "crm_plans",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "crm_plans-v1",
+      "scope": {
+        "entityType": "crm_subscription"
+      },
+      "keys": {
+        "crm_subscription": [
+          "contract_id"
+        ]
+      },
+      "fields": {
+        "contract_id": {
+          "type": "id"
+        },
+        "plan_code": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "cp-4",
+        "contract_id": "SUB-4",
+        "plan_code": "PRO",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "cp-5",
+        "contract_id": "SUB-5",
+        "plan_code": "BASIC",
+        "ts": "2026-11-18T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-insufficient-authority",
+    "entityTypes": {
+      "subscription_plan": {
+        "key": [
+          "sub_id"
+        ],
+        "sources": {
+          "subs": {
+            "entityType": "subscription",
+            "fieldMap": {
+              "plan": "plan"
+            }
+          },
+          "crm_plans": {
+            "entityType": "crm_subscription",
+            "fieldMap": {
+              "sub_id": "contract_id",
+              "plan_code": "plan_code"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "crm-plan-eq-billing-plan",
+        "version": 1,
+        "entityType": "subscription_plan",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "plan_code",
+              "source": "crm_plans"
+            },
+            {
+              "authority": "plan"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "subs",
+          "crm_plans"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "subscription_plan",
+        "field": "plan",
+        "source": "subs",
+        "version": 1,
+        "status": "draft"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "subscription_plan:SUB-4": "NON_DEFINITIVE",
+      "subscription_plan:SUB-5": "NON_DEFINITIVE"
+    },
+    "knowable": true,
+    "rationale": "Without an approved authority there is no expected value (spec 8.3: no approved authority/invariant -> UNKNOWN_RULE), even where the two values happen to agree."
+  },
+  "baseline": {
+    "entityType": "subscription_plan",
+    "left": {
+      "key": [
+        "sub_id"
+      ],
+      "value": "plan"
+    },
+    "right": {
+      "key": [
+        "contract_id"
+      ],
+      "value": "plan_code"
+    }
+  }
+}

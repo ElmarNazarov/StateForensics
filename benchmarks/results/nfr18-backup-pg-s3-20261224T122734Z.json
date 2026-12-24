@@ -1,0 +1,146 @@
+{
+  "kind": "nfr18-backup-drill",
+  "requirement": "SF-NFR-18",
+  "measured": true,
+  "time": "2026-12-24T12:20:19Z",
+  "environment": {
+    "arch": "amd64",
+    "backup_target": "s3",
+    "cas": "s3",
+    "cpus": "20",
+    "go": "go1.27.5",
+    "minio_image": "bitnamilegacy/minio:2025.4.22",
+    "os": "linux",
+    "pg_image": "postgres:17-alpine",
+    "store": "pg"
+  },
+  "config": {
+    "backup_interval": "10m0s",
+    "backup_keep": "7",
+    "scales": "0.05,0.1,0.25"
+  },
+  "reference_dataset": {
+    "audit_events": 100000,
+    "basis": "SF-NFR-01 local reference workload (1,000,000 synthetic rows per side, two sources) held by one deployment; the specification states no backup dataset size",
+    "cas_bytes": 286000000,
+    "cas_object_bytes": 262144,
+    "documents": 10000,
+    "ledger_events": 2000000,
+    "projects": 20
+  },
+  "points": [
+    {
+      "scale": 0.05,
+      "ledger_events": 100000,
+      "docs": 500,
+      "audit_events": 5000,
+      "cas_objects": 54,
+      "cas_bytes": 14155776,
+      "seed_seconds": 11.660164018,
+      "source_db_bytes": 76838579,
+      "restored_db_bytes": 76781235,
+      "backup_seconds": 2.249428358,
+      "backup_metadata_bytes": 53803998,
+      "backup_objects_copied": 54,
+      "backup_location": "s3://sf-drill-backup-1798114819823735485-50/deployment/sf-backup-20261224T122032.864662159Z.json",
+      "restore_seconds": 13.551544648,
+      "restored_objects": 54,
+      "verify_seconds": 1.126261678,
+      "peak_heap_bytes": 284205056,
+      "rpo_bound_seconds": 602.249428358,
+      "compare": {
+        "ledger_digest_equal": true,
+        "documents_digest_equal": true,
+        "cas_digest_equal": true,
+        "audit_head_restored": true,
+        "audit_chain_verified": true,
+        "trusted_anchors": 5
+      },
+      "pass": true
+    },
+    {
+      "scale": 0.1,
+      "ledger_events": 200000,
+      "docs": 1000,
+      "audit_events": 10000,
+      "cas_objects": 109,
+      "cas_bytes": 28573696,
+      "seed_seconds": 59.571345008,
+      "source_db_bytes": 144900623,
+      "restored_db_bytes": 144826895,
+      "backup_seconds": 8.318004752,
+      "backup_metadata_bytes": 107742077,
+      "backup_objects_copied": 109,
+      "backup_location": "s3://sf-drill-backup-1798114819823735485-100/deployment/sf-backup-20261224T122154.281609468Z.json",
+      "restore_seconds": 50.410749875,
+      "restored_objects": 109,
+      "verify_seconds": 5.619133796,
+      "peak_heap_bytes": 621879296,
+      "rpo_bound_seconds": 608.318004752,
+      "compare": {
+        "ledger_digest_equal": true,
+        "documents_digest_equal": true,
+        "cas_digest_equal": true,
+        "audit_head_restored": true,
+        "audit_chain_verified": true,
+        "trusted_anchors": 5
+      },
+      "pass": true
+    },
+    {
+      "scale": 0.25,
+      "ledger_events": 500000,
+      "docs": 2500,
+      "audit_events": 25000,
+      "cas_objects": 272,
+      "cas_bytes": 71303168,
+      "seed_seconds": 122.871652752,
+      "source_db_bytes": 349410995,
+      "restored_db_bytes": 349165235,
+      "backup_seconds": 11.309595498,
+      "backup_metadata_bytes": 269886309,
+      "backup_objects_copied": 272,
+      "backup_location": "s3://sf-drill-backup-1798114819823735485-250/deployment/sf-backup-20261224T122509.663680154Z.json",
+      "restore_seconds": 81.244491512,
+      "restored_objects": 272,
+      "verify_seconds": 50.953474559,
+      "peak_heap_bytes": 1771659264,
+      "rpo_bound_seconds": 611.309595498,
+      "compare": {
+        "ledger_digest_equal": true,
+        "documents_digest_equal": true,
+        "cas_digest_equal": true,
+        "audit_head_restored": true,
+        "audit_chain_verified": true,
+        "trusted_anchors": 5
+      },
+      "pass": true
+    }
+  ],
+  "extrapolation": {
+    "label": "EXTRAPOLATED (linear and power-law least-squares fits through the measured points, the larger value counts; not measured at scale 1)",
+    "backup": {
+      "intercept": 2.0324436701538384,
+      "per_reference": 39.44924399384621,
+      "at_reference": 41.48168766400005,
+      "power_exponent": 0.9685045606100765,
+      "power_at_reference": 51.57011479330693
+    },
+    "restore": {
+      "intercept": 7.363060207153808,
+      "per_reference": 307.7940135338464,
+      "at_reference": 315.1570737410002,
+      "power_exponent": 1.0818366757747393,
+      "power_at_reference": 424.9374766393253
+    },
+    "backup_metadata_bytes_at_reference": 1082507886.019297,
+    "peak_heap_bytes_at_reference": 8560212370.9735985,
+    "rpo_bound_seconds_at_reference": 651.570114793307,
+    "rto_seconds_at_reference": 424.9374766393253,
+    "within_targets_at_reference": true
+  },
+  "backup_interval_seconds": 600,
+  "rpo_target_seconds": 900,
+  "rto_target_seconds": 7200,
+  "pass": true
+}

@@ -1,0 +1,187 @@
+{
+  "id": "V-37",
+  "family": "insufficient_evidence",
+  "title": "Compared field declared but never populated",
+  "description": "Both specs declare the customs tariff code, but neither the export system nor the broker filled it for these shipments (the rows carry only country and port).",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "export",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "export-v1",
+      "scope": {
+        "entityType": "export_line"
+      },
+      "keys": {
+        "export_line": [
+          "shipment_no"
+        ]
+      },
+      "fields": {
+        "shipment_no": {
+          "type": "id"
+        },
+        "hs_code": {
+          "type": "id"
+        },
+        "country": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "ex-1",
+        "shipment_no": "EXP-1",
+        "country": "NO",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "ex-2",
+        "shipment_no": "EXP-2",
+        "country": "CH",
+        "ts": "2026-11-18T08:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "broker",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "broker-v1",
+      "scope": {
+        "entityType": "customs_entry"
+      },
+      "keys": {
+        "customs_entry": [
+          "entry_ref"
+        ]
+      },
+      "fields": {
+        "entry_ref": {
+          "type": "id"
+        },
+        "tariff_code": {
+          "type": "id"
+        },
+        "port": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "br-1",
+        "entry_ref": "EXP-1",
+        "port": "Oslo",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "br-2",
+        "entry_ref": "EXP-2",
+        "port": "Basel",
+        "ts": "2026-11-18T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-insufficient-unpopulated",
+    "entityTypes": {
+      "customs": {
+        "key": [
+          "shipment_no"
+        ],
+        "sources": {
+          "export": {
+            "entityType": "export_line",
+            "fieldMap": {
+              "hs_code": "hs_code"
+            }
+          },
+          "broker": {
+            "entityType": "customs_entry",
+            "fieldMap": {
+              "shipment_no": "entry_ref",
+              "tariff_code": "tariff_code"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "broker-tariff-eq-export-hs",
+        "version": 1,
+        "entityType": "customs",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "tariff_code",
+              "source": "broker"
+            },
+            {
+              "authority": "hs_code"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "export",
+          "broker"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "customs",
+        "field": "hs_code",
+        "source": "export",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "customs:EXP-1": "NON_DEFINITIVE",
+      "customs:EXP-2": "NON_DEFINITIVE"
+    },
+    "knowable": true,
+    "rationale": "Both operands are absent: the statement is unknown, never true (no equality of two missing values) and never false (rules guide, three-valued evaluation)."
+  },
+  "baseline": {
+    "entityType": "customs",
+    "left": {
+      "key": [
+        "shipment_no"
+      ],
+      "value": "hs_code"
+    },
+    "right": {
+      "key": [
+        "entry_ref"
+      ],
+      "value": "tariff_code"
+    }
+  }
+}

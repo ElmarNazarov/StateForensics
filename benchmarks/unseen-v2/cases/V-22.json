@@ -1,0 +1,209 @@
+{
+  "id": "V-22",
+  "family": "null_missing_default",
+  "title": "Declared null token against zero and a non-zero value",
+  "description": "Marketing writes N/A for an unknown discount and declares it as a null token. CUST-6 has profile 0, CUST-8 has profile 3; CUST-7 is 0.0 against 0.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "profile",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "profile-v1",
+      "scope": {
+        "entityType": "customer_profile"
+      },
+      "keys": {
+        "customer_profile": [
+          "cust_id"
+        ]
+      },
+      "fields": {
+        "cust_id": {
+          "type": "id"
+        },
+        "discount_pct": {
+          "type": "decimal"
+        },
+        "tier": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "pro-6",
+        "cust_id": "CUST-6",
+        "discount_pct": "0",
+        "tier": "standard",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "pro-7",
+        "cust_id": "CUST-7",
+        "discount_pct": "0.0",
+        "tier": "standard",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "pro-8",
+        "cust_id": "CUST-8",
+        "discount_pct": "3",
+        "tier": "standard",
+        "ts": "2026-11-18T08:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "marketing",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "marketing-v1",
+      "scope": {
+        "entityType": "audience_member"
+      },
+      "keys": {
+        "audience_member": [
+          "member_id"
+        ]
+      },
+      "fields": {
+        "member_id": {
+          "type": "id"
+        },
+        "discount": {
+          "type": "decimal",
+          "nullTokens": [
+            "N/A"
+          ]
+        },
+        "segment": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "mkt-6",
+        "member_id": "CUST-6",
+        "discount": "N/A",
+        "segment": "newsletter",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "mkt-7",
+        "member_id": "CUST-7",
+        "discount": "0",
+        "segment": "newsletter",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "mkt-8",
+        "member_id": "CUST-8",
+        "discount": "N/A",
+        "segment": "newsletter",
+        "ts": "2026-11-18T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-null-token",
+    "entityTypes": {
+      "member": {
+        "key": [
+          "cust_id"
+        ],
+        "sources": {
+          "profile": {
+            "entityType": "customer_profile",
+            "fieldMap": {
+              "discount_pct": "discount_pct"
+            }
+          },
+          "marketing": {
+            "entityType": "audience_member",
+            "fieldMap": {
+              "cust_id": "member_id",
+              "discount": "discount"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "marketing-discount-eq-profile",
+        "version": 1,
+        "entityType": "member",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "discount",
+              "source": "marketing"
+            },
+            {
+              "authority": "discount_pct"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "profile",
+          "marketing"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "member",
+        "field": "discount_pct",
+        "source": "profile",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "member:CUST-6": "NON_DEFINITIVE",
+      "member:CUST-7": "MATCHED",
+      "member:CUST-8": "NON_DEFINITIVE"
+    },
+    "knowable": true,
+    "rationale": "N/A is a declared null token, so marketing holds null for CUST-6 and CUST-8; null is neither the default 0 nor 3, and the comparison is unknown. 0.0 and 0 are the same decimal."
+  },
+  "baseline": {
+    "entityType": "member",
+    "left": {
+      "key": [
+        "cust_id"
+      ],
+      "value": "discount_pct"
+    },
+    "right": {
+      "key": [
+        "member_id"
+      ],
+      "value": "discount"
+    }
+  }
+}
