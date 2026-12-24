@@ -296,6 +296,7 @@ func TestIdempotencyClaimReleasedWhenJobCreationFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	fs := &failingJobs{Store: st}
 	svc := service.New(fs, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir})
 	alice := as("alice")
