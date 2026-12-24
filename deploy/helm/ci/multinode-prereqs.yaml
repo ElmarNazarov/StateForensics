@@ -1,0 +1,165 @@
+# Prerequisites for the multi-node CI install (scripts/dev/helm-multinode.sh). Everything is
+# synthetic and test-only: a throwaway PostgreSQL without persistence on the control plane
+# (so stopping a worker node never takes the database down), ReadWriteMany /data and
+# ReadOnlyMany /imports volumes backed by a host directory mounted on every kind node, the
+# Secret the chart expects with a canary source credential, a stand-in source endpoint and a
+# probe pod on the control plane. Never use this file for a real installation.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: stateforensics
+type: Opaque
+stringData:
+  SF_DATABASE_URL: postgres://stateforensics:ci-only-not-secret@postgres:5432/stateforensics?sslmode=disable
+  SF_LAB_SECRET: ci-only-lab-secret-not-real
+  # Canary source credential (env:// scope of a project): the connector and core workers get
+  # it, the lab workers must not.
+  SF_SECRET_PRJ_CANARY__DSN: sf-canary-source-credential-not-real
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  labels: { app: postgres }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: postgres }
+  template:
+    metadata:
+      labels: { app: postgres }
+    spec:
+      nodeSelector: { node-role.kubernetes.io/control-plane: "" }
+      tolerations: [{ key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule }]
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - { name: POSTGRES_USER, value: stateforensics }
+            - { name: POSTGRES_PASSWORD, value: ci-only-not-secret }
+            - { name: POSTGRES_DB, value: stateforensics }
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec: { command: [pg_isready, -U, stateforensics] }
+            periodSeconds: 3
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector: { app: postgres }
+  ports:
+    - { port: 5432, targetPort: 5432 }
+---
+# A stand-in for a source endpoint (an HTTP server on a core node). The connector may reach
+# it; the lab and the lab workers must not.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: source-fixture
+  labels: { app: source-fixture }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: source-fixture }
+  template:
+    metadata:
+      labels: { app: source-fixture }
+    spec:
+      nodeSelector: { stateforensics.io/pool: core }
+      securityContext: { runAsNonRoot: true, runAsUser: 65534 }
+      containers:
+        - name: httpd
+          image: busybox:1.37
+          command: [sh, -c, "mkdir -p /tmp/www && echo '{\"value\":[]}' > /tmp/www/orders && exec httpd -f -p 8080 -h /tmp/www"]
+          ports:
+            - containerPort: 8080
+          resources:
+            requests: { cpu: 5m, memory: 8Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: source-fixture
+spec:
+  selector: { app: source-fixture }
+  ports:
+    - { port: 8080, targetPort: 8080 }
+---
+# In-cluster client on the control plane: calls the API Service while a worker node is
+# stopped.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe
+  labels: { app: probe }
+spec:
+  nodeSelector: { node-role.kubernetes.io/control-plane: "" }
+  tolerations: [{ key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule }]
+  securityContext: { runAsNonRoot: true, runAsUser: 65534 }
+  containers:
+    - name: probe
+      image: busybox:1.37
+      command: [sleep, "86400"]
+      resources:
+        requests: { cpu: 5m, memory: 8Mi }
+---
+# /data shared by every pod on every node: the same host directory is mounted on each kind
+# node (deploy/helm/ci/kind-multinode.yaml). The script creates it owned by uid 10001.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: sf-ci-data
+spec:
+  capacity: { storage: 2Gi }
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  hostPath:
+    path: /var/local/sf-shared/data
+    type: Directory
+  claimRef:
+    namespace: sf-mn
+    name: sf-ci-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sf-ci-data
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: sf-ci-data
+  resources:
+    requests: { storage: 2Gi }
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: sf-ci-imports
+spec:
+  capacity: { storage: 1Gi }
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  hostPath:
+    path: /var/local/sf-shared/imports
+    type: Directory
+  claimRef:
+    namespace: sf-mn
+    name: sf-ci-imports
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sf-ci-imports
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: sf-ci-imports
+  resources:
+    requests: { storage: 1Gi }

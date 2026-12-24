@@ -3,6 +3,7 @@ package service_test
 import (
 	"testing"
 
+	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/service"
 )
 
@@ -41,5 +42,26 @@ func TestValidateBeforeApprovalReadsNoData(t *testing.T) {
 	d = m(svc.ValidateSource(alice, prj.ID, src.ID))
 	if len(d.Fields) == 0 || d.Sample != 3 {
 		t.Fatalf("approved validation must discover fields: %+v", d)
+	}
+}
+
+// SF-FR-05: a REST delta-token declaration is checked statically: rest-v1 only, exactly one of
+// queryParam or header, and never a credential header.
+func TestValidateSpecChecksRESTDeltaDeclaration(t *testing.T) {
+	s := erpSpec()
+	s.Adapter, s.Location = "rest-v1", "https://api.example.test/orders"
+	s.Delta = &domain.RESTDelta{QueryParam: "since"}
+	if msg, bad := service.ValidateSpec(s)["delta"]; bad {
+		t.Fatalf("valid delta rejected: %s", msg)
+	}
+	for _, d := range []domain.RESTDelta{{Header: "Authorization"}, {}, {QueryParam: "a", Header: "X-B"}} {
+		s.Delta = &d
+		if _, bad := service.ValidateSpec(s)["delta"]; !bad {
+			t.Errorf("delta %+v accepted", d)
+		}
+	}
+	s.Adapter, s.Delta = "csv-v1", &domain.RESTDelta{QueryParam: "since"}
+	if _, bad := service.ValidateSpec(s)["delta"]; !bad {
+		t.Error("delta accepted for csv-v1")
 	}
 }
