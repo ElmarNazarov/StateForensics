@@ -170,3 +170,10 @@ Requirements: SF-FR-04, SF-T-04, SF-NFR-13.
   the SQLLive tests with `SF_REQUIRE_LIVE_TESTS=1`.
 - The CI job `sql-live` runs the same tests against service containers of the same images, so the
   READ ONLY transaction is checked on live PostgreSQL and MySQL for every pull request.
+
+## D-12 Out-of-order offsets are no gap; a missing change inside a CDC transaction is
+
+An offset discontinuity whose every offset arrives later in the same read (out-of-order
+delivery) is not a gap, and the cursor never moves backwards. A Debezium change whose
+transaction `total_order` jumps (offsets contiguous) is a gap at that offset: a change of the
+transaction is missing.
