@@ -61,13 +61,25 @@
   `internal/service/lifecycle_test.go::TestPGAuditRewriteDetectedBySignedAnchor`.
 - Scheduled backups (`internal/service/backupschedule.go`, worker loop in
   `internal/daemon`): metadata snapshot plus content-addressed CAS copy, rotation with
-  object garbage collection, restore of objects and metadata.
+  object garbage collection, restore of objects and metadata. Backup targets
+  (`internal/backupstore`): a directory (`SF_BACKUP_DIR`) or an S3-compatible bucket
+  (`SF_BACKUP_S3_BUCKET`, upload with Content-MD5 and a SHA-256 checked on read, so a
+  damaged object fails the restore before metadata is replaced). Tests:
+  `internal/backupstore/backupstore_test.go` (target contract on a directory and on MinIO),
+  `internal/service/backuptarget_test.go` (rotation, restore into a fresh deployment with a
+  verified anchored audit chain, damaged object refused; directory and MinIO),
+  `internal/runtime/lifecycle_test.go::TestBackupS3Config`.
 - Reaper re-queue of an expired lease: `internal/service/jobs_test.go::TestReaperRequeuesExpiredLease`.
 - PostgreSQL: `just go-test-pg` and the CI `postgres` job run every PG test
   (`scripts/dev/go-test-pg.sh`) and fail when one is skipped.
 - Measurements: `benchmarks/sfops` (`just bench-ops`) measures lease recovery with the
   production timings and backup/restore time with a restored-state comparison on a
-  reference dataset; artifacts in `benchmarks/results/sfops-*`.
+  reference dataset; artifacts in `benchmarks/results/sfops-*`. `just bench-backup-drill`
+  (`benchmarks/sfops/drill.go`) runs the SF-NFR-18 drill on PostgreSQL + S3 CAS + S3 backup
+  bucket at fractions of a declared reference dataset (the spec names no size: the SF-NFR-01
+  workload of 2 x 1M rows held by one deployment), compares ledger, document and CAS digests
+  and the anchored audit chain after the restore, and extrapolates to the reference size,
+  labelled as extrapolation; artifacts in `benchmarks/results/nfr18-backup-*`.
 
 ## Decisions
 
