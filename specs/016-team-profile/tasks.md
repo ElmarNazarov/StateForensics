@@ -11,5 +11,6 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] Compose team overlay, Helm lab worker / quotas / ClickHouse values, deploy-check
 - [x] Helm lab worker secret scope and NetworkPolicy, placement and topology spread values
 - [x] Multi-node kind check with Calico: spread, isolation probes, secret scope, node loss
+- [x] PostgreSQL session guards: idle-in-transaction timeout and keepalives, so locks of a lost node are released
 - [x] SF-NFR-03 measurement harness and a measured single-host artifact
 - [ ] SF-NFR-03 on a real 3-node reference cluster

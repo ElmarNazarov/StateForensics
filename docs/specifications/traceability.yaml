@@ -897,6 +897,8 @@ requirements:
   tests:
   - internal/service/jobs_test.go::TestReaperRequeuesExpiredLease
   - tests/recovery/worker_loss_test.go::TestWorkerLossMidJobRetriesWithoutDuplicates
+  - internal/storage/pg_session_test.go::TestPGSessionGuardsDefaultsAndDSNOverrides
+  - internal/storage/pg_session_test.go::TestPGAbandonedTransactionReleasesLocks
   evidence:
   - benchmarks/results/sfops-20261221T192838Z.json
   - benchmarks/results/sfops-20261221T192838Z.md
