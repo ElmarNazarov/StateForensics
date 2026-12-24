@@ -35,6 +35,7 @@ func telemetryServer(t *testing.T, configure func(*api.Server)) (*service.Servic
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir, ImportRoot: dir})
 	svc.Jobs.Inline = true
 	srv := api.New(svc)
