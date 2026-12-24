@@ -1,5 +1,5 @@
 {
-  "_comment": "Cross-surface parity scenario (SF-T-32, SF-FR-34/35). Every case runs on every surface against one API; tokens and ids come from var/parity/seed.json. expect is 'ok' or a stable error code.",
+  "_comment": "Cross-surface parity scenario (SF-T-32, SF-FR-34/35). Every case runs on every surface against one API; tokens and ids come from var/parity/seed.json. expect is 'ok' or a stable error code. A case with \"surfaces\": \"non-mcp\" is a write that has no MCP tool by design: it is required on every non-MCP surface and must not be reported by MCP surfaces.",
   "surfaces": [
     "rest",
     "go-sdk",
@@ -27,7 +27,9 @@
     "verify_current_state"
   ],
   "mcp_resource_templates": [
+    "stateforensics://projects/{project}/entities/{entity}/views",
     "stateforensics://projects/{project}/findings/{finding}",
+    "stateforensics://projects/{project}/rules/{component}",
     "stateforensics://projects/{project}/summary"
   ],
   "mcp_page_size": 1,
@@ -165,6 +167,90 @@
         "id": "job_missing"
       },
       "expect": "NOT_FOUND"
+    },
+    {
+      "id": "list-mappings-paged-read-only-token",
+      "token": "reader",
+      "op": "list_rule_components",
+      "args": {
+        "component": "mappings",
+        "limit": 1
+      },
+      "follow": true,
+      "expect": "ok"
+    },
+    {
+      "id": "list-invariants-token-scoped-to-other-project",
+      "token": "scoped",
+      "op": "list_rule_components",
+      "args": {
+        "component": "invariants"
+      },
+      "expect": "NOT_FOUND"
+    },
+    {
+      "id": "entity-views-unknown-entity",
+      "token": "agent",
+      "op": "entity_views",
+      "args": {
+        "entity": "order_line:PARITY-404"
+      },
+      "expect": "NOT_FOUND"
+    },
+    {
+      "id": "resume-reconciliation-unknown",
+      "token": "agent",
+      "op": "resume_reconciliation",
+      "args": {
+        "id": "rec_missing",
+        "idempotency_key": "parity-resume"
+      },
+      "surfaces": "non-mcp",
+      "expect": "NOT_FOUND"
+    },
+    {
+      "id": "resume-reconciliation-read-only-token",
+      "token": "reader",
+      "op": "resume_reconciliation",
+      "args": {
+        "id": "rec_missing",
+        "idempotency_key": "parity-resume-reader"
+      },
+      "surfaces": "non-mcp",
+      "expect": "POLICY_DENIED"
+    },
+    {
+      "id": "review-reconciliation-service-role-lacks-review",
+      "token": "agent",
+      "op": "review_reconciliation",
+      "args": {
+        "id": "rec_missing",
+        "decision": "accept",
+        "comment": "parity"
+      },
+      "surfaces": "non-mcp",
+      "expect": "POLICY_DENIED"
+    },
+    {
+      "id": "cancel-plan-unknown",
+      "token": "agent",
+      "op": "cancel_plan",
+      "args": {
+        "id": "plan_missing",
+        "reason": "parity"
+      },
+      "surfaces": "non-mcp",
+      "expect": "NOT_FOUND"
+    },
+    {
+      "id": "cancel-plan-read-only-token",
+      "token": "reader",
+      "op": "cancel_plan",
+      "args": {
+        "id": "plan_missing"
+      },
+      "surfaces": "non-mcp",
+      "expect": "POLICY_DENIED"
     }
   ]
 }

@@ -38,6 +38,17 @@ function tsSurface() {
     async getFinding(tok, id) { const [f, code] = await wrap(() => c(tok).finding(P, id)); return [f?.id ?? "", code]; },
     async reconciliationStatus(tok, id) { const [r, code] = await wrap(() => c(tok).reconciliation(P, id)); return [r?.id ?? "", code]; },
     async cancelJob(tok, id) { const [j, code] = await wrap(() => c(tok).cancel(id)); return [j?.id ?? "", code]; },
+    async listRuleComponents(tok, component, limit, cursor) {
+      const [p, code] = await wrap(() => c(tok).ruleComponentsPage(P, component, { limit, cursor }));
+      return code ? [null, "", code] : [ids(p), p.next ?? "", ""];
+    },
+    async entityViews(tok, entity) { const [v, code] = await wrap(() => c(tok).entityViews(P, entity)); return [v?.logical_id ?? "", code]; },
+    async resumeReconciliation(tok, id, key) { const [j, code] = await wrap(() => c(tok).resumeReconciliation(P, id, key)); return [j?.id ?? "", code]; },
+    async reviewReconciliation(tok, id, decision, comment) {
+      const [r, code] = await wrap(() => c(tok).reviewReconciliation(P, id, decision, comment));
+      return [r?.id ?? "", code];
+    },
+    async cancelPlan(tok, id, reason) { const [p, code] = await wrap(() => c(tok).cancelPlan(P, id, reason)); return [p?.id ?? "", code]; },
   };
 }
 
@@ -47,7 +58,11 @@ function tsSurface() {
 const transportCode = (e) => (e?.code === 401 || /\b401\b|unauthori[sz]ed/i.test(String(e?.message ?? e)) ? "UNAUTHENTICATED" : "CONNECT_ERROR: " + String(e?.message ?? e));
 const rpcCode = (e) => {
   const m = /^(?:MCP error -?\d+: )?([A-Z][A-Z_]+):/.exec(String(e?.message ?? ""));
-  return m ? m[1] : transportCode(e);
+  if (m) return m[1];
+  // resources/read of an unknown resource: "Resource not found", code -32602 (current MCP
+  // specification) or -32002 (earlier revisions).
+  if ((e?.code === -32602 || e?.code === -32002) && /not found/i.test(String(e?.message ?? ""))) return "NOT_FOUND";
+  return transportCode(e);
 };
 
 function mcpSurface(label, makeTransport) {
@@ -74,6 +89,13 @@ function mcpSurface(label, makeTransport) {
     const text = r.content?.[0]?.text ?? "";
     if (r.isError) { try { return [null, JSON.parse(text).error]; } catch { return [null, "MCP_BAD_ERROR"]; } }
     try { return [JSON.parse(text.slice(text.indexOf("\n") + 1)), ""]; } catch { return [null, "MCP_BAD_RESULT"]; }
+  }
+  async function resource(tok, uri) {
+    const [cs, code] = await session(tok);
+    if (code) return [null, code];
+    let r;
+    try { r = await cs.readResource({ uri }); } catch (e) { return [null, rpcCode(e)]; }
+    try { return [JSON.parse(r.contents?.[0]?.text ?? "").data ?? {}, ""]; } catch { return [null, "MCP_BAD_RESULT"]; }
   }
   return {
     name: label,
@@ -102,6 +124,15 @@ function mcpSurface(label, makeTransport) {
       return [r?.reconciliation?.id ?? "", code];
     },
     async cancelJob(tok, id) { const [j, code] = await tool(tok, "cancel_job", { job_id: id }); return [j?.id ?? "", code]; },
+    // The rules resource: the whole (capped) version list, no cursor.
+    async listRuleComponents(tok, component) {
+      const [data, code] = await resource(tok, `stateforensics://projects/${P}/rules/${component}`);
+      return code ? [null, "", code] : [ids(data.versions ?? {}), "", ""];
+    },
+    async entityViews(tok, entity) {
+      const [data, code] = await resource(tok, `stateforensics://projects/${P}/entities/${encodeURIComponent(entity)}/views`);
+      return [data?.entity_views?.logical_id ?? "", code];
+    },
     async host(tok) {
       const [cs, code] = await session(tok);
       if (code) return [{ case: "host:connect", surface: label, outcome: code }];
@@ -148,6 +179,30 @@ async function run(s, c) {
     case "get_finding": { const [id, code] = await s.getFinding(tok, a.id); return set(code, { id }); }
     case "reconciliation_status": { const [id, code] = await s.reconciliationStatus(tok, a.id); return set(code, { id }); }
     case "cancel_job": { const [id, code] = await s.cancelJob(tok, a.id); return set(code, { id }); }
+    case "list_rule_components": {
+      // Full id list everywhere; non-MCP surfaces follow the cursors and must respect the page size.
+      let cursor = a.cursor ?? "";
+      const all = [];
+      for (let i = 0; i < 20; i++) {
+        const [got, next, code] = await s.listRuleComponents(tok, a.component, a.limit ?? 0, cursor);
+        if (code) return set(code);
+        if (a.limit && got.length > a.limit && !s.name.startsWith("mcp-")) return set("PAGE_LIMIT_EXCEEDED");
+        all.push(...got);
+        if (!next) return set("", { ids: all });
+        cursor = next;
+      }
+      return set("PAGINATION_DID_NOT_END");
+    }
+    case "entity_views": { const [id, code] = await s.entityViews(tok, a.entity); return set(code, { logical_id: id }); }
+    case "resume_reconciliation": {
+      const [id, code] = await s.resumeReconciliation(tok, a.id, a.idempotency_key ?? "");
+      return set(code, { job_id: id });
+    }
+    case "review_reconciliation": {
+      const [id, code] = await s.reviewReconciliation(tok, a.id, a.decision, a.comment ?? "");
+      return set(code, { id });
+    }
+    case "cancel_plan": { const [id, code] = await s.cancelPlan(tok, a.id, a.reason ?? ""); return set(code, { id }); }
   }
   return set("UNKNOWN_OP");
 }
@@ -166,6 +221,8 @@ const results = [];
 let failures = 0;
 for (const c of sc.cases) {
   for (const s of surfaces) {
+    // Writes with no MCP tool by design run on non-MCP surfaces only.
+    if (c.surfaces === "non-mcp" && s.name.startsWith("mcp-")) continue;
     const r = await run(s, c);
     results.push(r);
     if (r.outcome !== c.expect) { failures++; console.error(`${c.id} on ${s.name}: got ${r.outcome}, want ${c.expect}`); }
