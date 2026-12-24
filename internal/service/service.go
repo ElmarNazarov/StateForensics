@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/stateforensics/stateforensics/internal/auth"
+	"github.com/stateforensics/stateforensics/internal/backupstore"
 	"github.com/stateforensics/stateforensics/internal/cas"
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/engine"
@@ -193,6 +194,9 @@ type Config struct {
 	AuditDays int
 	// BackupDir receives scheduled backups (SF_BACKUP_DIR); empty disables them.
 	BackupDir string
+	// BackupTarget receives scheduled backups instead of BackupDir when set (an S3-compatible
+	// bucket: SF_BACKUP_S3_BUCKET).
+	BackupTarget backupstore.Target
 	// BackupKeep is how many scheduled backups are kept (SF_BACKUP_KEEP; default 7).
 	BackupKeep int
 	// BackupInterval is the scheduled backup period (SF_BACKUP_INTERVAL; default 10m), which

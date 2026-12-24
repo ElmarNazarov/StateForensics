@@ -80,13 +80,12 @@ go-test-sql-live:
 # S3 CAS contract against a throwaway S3-compatible (MinIO) container. SF_MINIO_IMAGE
 # overrides the pinned image; the credentials are throwaway test values.
 minio_image := env_var_or_default("SF_MINIO_IMAGE", "bitnamilegacy/minio:2025.4.22")
-go-test-s3:
+go-test-s3: engine
     docker network create sf-test >/dev/null 2>&1 || true
     docker rm -f sf-test-minio >/dev/null 2>&1 || true
     docker run -d --name sf-test-minio --network sf-test -e MINIO_ROOT_USER=sftestaccess -e MINIO_ROOT_PASSWORD=sftestsecret-not-real {{minio_image}} >/dev/null
     sleep 8
-    docker run --rm --network sf-test -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -e GOFLAGS -e SF_TEST_S3_ENDPOINT=http://sf-test-minio:9000 -e SF_TEST_S3_ACCESS_KEY=sftestaccess -e SF_TEST_S3_SECRET_KEY=sftestsecret-not-real -w /src {{go_image}} go test -count=1 -run S3 ./internal/cas/ ./internal/service/
-    docker rm -f -v sf-test-minio >/dev/null
+    docker run --rm --network sf-test -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v {{target_vol}}:/target -e SF_ENGINE_BIN=/target/release/sf-engine -e GOFLAGS -e SF_TEST_S3_ENDPOINT=http://sf-test-minio:9000 -e SF_TEST_S3_ACCESS_KEY=sftestaccess -e SF_TEST_S3_SECRET_KEY=sftestsecret-not-real -w /src {{go_image}} go test -count=1 -run S3 ./internal/cas/ ./internal/backupstore/ ./internal/service/; rc=$?; docker rm -f -v sf-test-minio >/dev/null; exit $rc
 
 # Team profile: Kafka read-only consumer against a throwaway local Redpanda broker.
 go-test-kafka:
