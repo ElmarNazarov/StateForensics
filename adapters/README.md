@@ -18,7 +18,7 @@ The adapters are built into the connector process; their Go code lives in
 | [mysql](mysql/README.md) | `mysql-snapshot-v1` | supported |
 | [rest](rest/README.md) | `rest-v1` | supported |
 | [odata](odata/README.md) | `odata-v4`, `odata-v3` | supported |
-| [debezium](debezium/README.md) | `debezium-postgres-v1`, `debezium-mysql-v1` | partial |
+| [debezium](debezium/README.md) | `debezium-postgres-v1`, `debezium-mysql-v1` | partial (PostgreSQL live-tested; MySQL fixtures only) |
 | [kafka](kafka/README.md) | `kafka-v1` | supported |
 | [rabbitmq](rabbitmq/README.md) | `rabbitmq-mirror-v1` | supported |
 | [otlp](otlp/README.md) | `otlp-json-v1` | supported |

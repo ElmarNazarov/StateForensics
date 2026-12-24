@@ -1,7 +1,7 @@
 # Debezium change events
 
 - **Adapter ids:** `debezium-postgres-v1`, `debezium-mysql-v1`
-- **Status:** partial
+- **Status:** partial (PostgreSQL connector tested live in CI; MySQL envelope with fixtures only)
 - **Capabilities:** see `SupportedAdapters` in `internal/sources/connector.go`
 
 Debezium change events (PostgreSQL or MySQL connector envelope) from approved Kafka topics, or from a JSON Lines fixture file.
@@ -46,5 +46,5 @@ Schema: `schemas/source/source-spec.v1.schema.json`. Full reference: [sources gu
 
 ## Limits
 
-- Partial until the live test `TestDebeziumLiveChangeEvents` has passed in the CI job `stream-live`; the change pipeline, snapshot and operation order were exercised locally, the full assertion set has not yet completed a green run. The live test covers the PostgreSQL connector (snapshot, inserts, updates, deletes with their tombstones, a multi-row transaction, a schema change). The MySQL envelope is tested with fixtures only; MySQL schema-change events (the schema history topic) are not read.
+- The live test `TestDebeziumLiveChangeEvents` passed in the CI job `stream-live` on `main` on 2026-12-24 (ci run 51641225837); `stream-live` is not a required check. It covers the PostgreSQL connector (snapshot, inserts, updates, deletes with their tombstones, a multi-row transaction, a schema change). The status stays partial because the MySQL envelope is tested with fixtures only; MySQL schema-change events (the schema history topic) are not read.
 - A schema change shows as new fields in later events; undeclared fields are quarantined until a reviewed schema revision declares them (SF-FR-10).
