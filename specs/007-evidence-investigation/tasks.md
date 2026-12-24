@@ -37,3 +37,9 @@ Checked = implemented and verified by the tests listed in the test plan.
       `benchmarks/unseen-v2-holdout.lock` before the first run): every fixture is valid against its
       declared source spec, and `-check` refuses ingest quarantine or gaps a case does not declare as
       its mechanic (SF-NFR-08).
+
+## Review defects
+
+- [x] Failure links directed; duplicate processing needs unflagged, repeated effects
+- [x] Truncated graph non-definitive; experiments skip counter-hypotheses and record the fixture version
+- [x] Lookup errors fail the investigation; AI rejections from every layer kept
