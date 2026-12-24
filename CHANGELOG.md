@@ -130,6 +130,12 @@ Measured results are listed only with the artifact that backs them.
 
 ### Changed
 
+- Labelled benchmark suite v2 is the default (`just bench`): the `partial_feed` variant labels
+  every entity of the partly read feed `SOURCE_GAP` (spec §8.3; owner decision 2026-12-24),
+  with its own lock `benchmarks/labelled-v2-holdout.lock`. Suite v1 and `benchmarks/holdout.lock`
+  are unchanged and run with `just bench-v1`. Measured 2026-12-24 with one engine build: v2
+  100.0% exact category agreement (104/104), v1 93.3% (97/104)
+  (`benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z`, `sfbench-all-20261224T181505Z`).
 - `main` is protected: required CI checks, no force-push or deletion, resolved
   conversations.
 

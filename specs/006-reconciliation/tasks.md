@@ -10,7 +10,8 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SF-FR-23 — verified
 - [x] SF-FR-24 — verified
 - [x] SF-NFR-05 — verified
-- [x] SF-NFR-06 — verified (Measured on the synthetic suite only (0 false CONFIRMED, 0 false LAB_VERIFIED); committed artifact benchmarks/results/sfbench-all-20261219T112024Z.json.)
+- [x] SF-NFR-06 — verified (Measured on the synthetic suite only (0 false CONFIRMED, 0 false LAB_VERIFIED); first artifact benchmarks/results/sfbench-all-20261219T112024Z.json (labelled/v1). Current suite labelled/v2 (partial_feed labelled SOURCE_GAP per spec 8.3, owner decision 2026-12-24, D-006-17), benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.json - 104/104 exact, 0 false CONFIRMED, 0 false LAB_VERIFIED.)
+- [x] D-006-17 — labelled benchmark suite v2 with its own lock; v1 and `benchmarks/holdout.lock` unchanged and runnable (`just bench-v1`).
 - [x] SF-T-14 — verified
 - [x] SF-T-15 — verified
 - [x] SF-T-16 — verified
