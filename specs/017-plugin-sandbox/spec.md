@@ -36,8 +36,10 @@ Status: see `docs/specifications/traceability.yaml` (SF-FR-37 is mapped to
 2. Limits: linear memory ≤ `memory_mb`; the run is stopped at min(`timeout_ms`,
    `cpu_ms`) of wall time (the guest is single-threaded, so CPU ≤ wall); stdout ≤
    `output_bytes`. Breaches are `TIMEOUT` / `QUOTA_EXCEEDED`; a crash or trap is
-   `PLUGIN_FAILED`; a caller cancellation is `CANCELLED`. Compilation is host work outside
-   the plugin's budget.
+   `PLUGIN_FAILED`; a caller cancellation is `CANCELLED`. A Go guest that reports "out of
+   memory" or "runtime: cannot allocate memory" hit the memory cap (`QUOTA_EXCEEDED`). A
+   module whose declared minimum memory exceeds `memory_mb` is refused as `ARTIFACT_INVALID`.
+   Compilation is host work outside the plugin's budget.
 3. No capability is grantable (`capabilities` must be empty).
 4. The artifact digest is verified at registration and before every run.
 5. The contract suite (preflight, normal, denied, mismatch, timeout, cancel, retry, cleanup)

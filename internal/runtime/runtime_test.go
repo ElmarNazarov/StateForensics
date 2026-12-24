@@ -34,6 +34,20 @@ func TestCommandAIForwardsOnlyAllowlistedEnvAndParsesTypedOutput(t *testing.T) {
 	}
 }
 
+// The AI helper's own rejections (schema, limits) are passed on, not dropped.
+func TestCommandAIPassesOnRejections(t *testing.T) {
+	needSh(t)
+	t.Setenv("SF_AI_PROVIDER", "local")
+	ai := &CommandAI{Command: []string{"sh", "-c", `cat >/dev/null; echo '{"hypotheses":[{"id":"h1"}],"rejected":[{"id":"h2","reason":"invalid evidence reference"}]}'`}, Timeout: 5 * time.Second}
+	hyps, rejected, err := ai.ProposeWithRejections(context.Background(), service.AIRequest{Provider: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hyps) != 1 || len(rejected) != 1 || !strings.Contains(string(rejected[0]), `"reason":"invalid evidence reference"`) {
+		t.Fatalf("hypotheses %s rejected %s", hyps, rejected)
+	}
+}
+
 // The project's provider is used, never the process-wide one, and a
 // local project never receives external provider credentials.
 func TestCommandAIUsesTheProjectProviderOnly(t *testing.T) {

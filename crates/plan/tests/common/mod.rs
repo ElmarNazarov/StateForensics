@@ -29,7 +29,7 @@ pub fn rules() -> RuleSpec {
 
 pub fn st(fields: &[(&str, i64)]) -> SourceState {
     let f: BTreeMap<_, _> = fields.iter().map(|(k, v)| (k.to_string(), Value::dec(Decimal::from(*v), None))).collect();
-    SourceState { present: true, fields: f.clone(), last_change: Some("2026-12-20T00:00:00Z".into()), history: vec![f], evidence: vec![], order_basis: "offset".into() }
+    SourceState { present: true, fields: f.clone(), last_change: Some("2026-12-20T00:00:00Z".into()), history: vec![f], evidence: vec![], order_basis: "offset".into(), ..Default::default() }
 }
 
 pub fn line(lid: &str, qty: i64, reserved: i64) -> EntityView {

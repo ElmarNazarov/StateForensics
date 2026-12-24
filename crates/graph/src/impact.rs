@@ -105,7 +105,9 @@ pub fn impact_scope(focus: &Finding, all: &[Finding], incomplete_sources: &[Stri
     let uncertain: BTreeSet<&str> = all
         .iter()
         .filter(same_rule)
-        .filter(|f| matches!(f.category, Category::SourceGap | Category::AmbiguousIdentity | Category::PendingWindow | Category::PossibleMismatch))
+        // Every non-decisive result is undetermined, rule and infrastructure unknowns included
+        // (the same reading as the graph-linked count below).
+        .filter(|f| !matches!(f.category, Category::Matched | Category::ExpectedDifference | Category::ConfirmedMismatch))
         .map(|f| f.logical_id.as_str())
         .collect();
     let complete = incomplete_sources.is_empty() && uncertain.is_empty();

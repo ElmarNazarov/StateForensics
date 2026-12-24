@@ -360,12 +360,19 @@ var aiProviderEnv = map[string][]string{
 	"anthropic": {"SF_AI_MODEL", "SF_AI_BASE_URL", "ANTHROPIC_API_KEY"},
 }
 
-func (c *CommandAI) Propose(ctx context.Context, req service.AIRequest) (hyps []json.RawMessage, err error) {
+func (c *CommandAI) Propose(ctx context.Context, req service.AIRequest) ([]json.RawMessage, error) {
+	hyps, _, err := c.ProposeWithRejections(ctx, req)
+	return hyps, err
+}
+
+// ProposeWithRejections runs the AI helper and returns its proposals and the proposals it
+// rejected itself (kept for the audit trail).
+func (c *CommandAI) ProposeWithRejections(ctx context.Context, req service.AIRequest) (hyps, rejected []json.RawMessage, err error) {
 	if len(c.Command) == 0 {
-		return nil, errors.New("no AI command")
+		return nil, nil, errors.New("no AI command")
 	}
 	if !c.Supports(req.Provider) {
-		return nil, fmt.Errorf("AI provider %q is not configured on this deployment", req.Provider)
+		return nil, nil, fmt.Errorf("AI provider %q is not configured on this deployment", req.Provider)
 	}
 	ctx, span := telemetry.Start(ctx, "ai propose", telemetry.SpanAttributes(attribute.String("sf.ai.provider", req.Provider)))
 	defer span.End()
@@ -396,13 +403,14 @@ func (c *CommandAI) Propose(ctx context.Context, req service.AIRequest) (hyps []
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return nil, fmt.Errorf("%v: %s", err, msg)
+		return nil, nil, fmt.Errorf("%v: %s", err, msg)
 	}
 	if out.Len() > 1<<20 {
-		return nil, errors.New("AI output exceeds 1 MiB")
+		return nil, nil, errors.New("AI output exceeds 1 MiB")
 	}
 	var resp struct {
 		Hypotheses []json.RawMessage `json:"hypotheses"`
+		Rejected   []json.RawMessage `json:"rejected"`
 		// Usage is the token count the provider reported, when the helper passes it on.
 		Usage *struct {
 			InputTokens  int `json:"input_tokens"`
@@ -410,13 +418,13 @@ func (c *CommandAI) Propose(ctx context.Context, req service.AIRequest) (hyps []
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
-		return nil, fmt.Errorf("AI output is not typed JSON: %w", err)
+		return nil, nil, fmt.Errorf("AI output is not typed JSON: %w", err)
 	}
 	if u := resp.Usage; u != nil {
 		c.Metrics.Add(telemetry.MModelTokens, float64(max(u.InputTokens, 0)), req.Provider, "input")
 		c.Metrics.Add(telemetry.MModelTokens, float64(max(u.OutputTokens, 0)), req.Provider, "output")
 	}
-	return resp.Hypotheses, nil
+	return resp.Hypotheses, resp.Rejected, nil
 }
 
 func defaultHTTP() *http.Client { return &http.Client{Timeout: 2 * time.Minute} }

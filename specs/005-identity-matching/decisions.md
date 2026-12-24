@@ -79,3 +79,9 @@ one key (a collision inside one source is still a `key_collision`).
 
 *Why:* the unseen-failure holdout (`docs/bench/unseen-holdout.md`, U-07, U-08) confirmed a
 homoglyph key (Cyrillic Ka) and an NFD key as missing records.
+
+## D-005-6 Numeric key parts compare by value
+
+A numeric key part is keyed by its normalised value, so `7` and `7.00` are one key (the
+source text is kept on the record). Decimal tolerances in matching use exact, checked
+arithmetic.

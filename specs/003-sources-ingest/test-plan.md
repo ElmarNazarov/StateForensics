@@ -22,3 +22,9 @@ Positive, negative, missing-information and denial cases are covered where liste
 | SF-T-07 | verified | `internal/sources/sources_test.go::TestRabbitRefusesNonMirrorQueue`<br>`internal/sources/sources_test.go::TestWebhookSignatureReplayAndStale`<br>`internal/api/api_test.go::TestAPIWebhookSignatureAndReplay`<br>`examples/events-demo/run.sh`<br>`internal/service/webhook_test.go::TestWebhookRetryAfterFailedIngestIsAccepted`<br>`internal/sources/webhook_replay_test.go::TestWebhookReplayWithFreshNonceRejected`<br>`internal/service/webhook_test.go::TestWebhookReplayAcrossReplicasAndProjectScopedSecrets`<br>`internal/sources/egress_test.go::TestKafkaDialerEnforcesAllowlist`<br>`internal/sources/egress_test.go::TestSQLAndRabbitHostsMustBeAllowlisted`<br>`internal/service/webhook_test.go::TestWebhookBatchesUseMonotonicRevision` |
 | SF-T-09 | verified | `crates/canonical/src/envelope.rs::redelivery_has_same_content_digest_but_distinct_delivery`<br>`crates/engine/tests/dispatch.rs::pipeline_s1_end_to_end`<br>`internal/service/knowledge_time_test.go::TestCrossBatchLedgerConflictQuarantinesAndBlocksAbsence` |
 | SF-T-10 | verified | `crates/canonical/src/envelope.rs::unknown_schema_version_is_quarantined`<br>`crates/canonical/src/envelope.rs::undeclared_field_is_quarantined`<br>`internal/service/sources_lifecycle_test.go::TestSchemaVersionAcceptedAfterApprovedRevisionQuarantinedBefore` |
+
+## Stream ordering regression tests
+
+| Requirement | Tests |
+|---|---|
+| SF-FR-06, SF-FR-09, SF-T-06 | `internal/sources/sources_test.go::TestStreamOutOfOrderOffsetsWithinAReadAreNoGap`<br>`internal/sources/sources_test.go::TestDebeziumMissingChangeInsideTransactionIsGap` |
