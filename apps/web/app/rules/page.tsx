@@ -6,7 +6,92 @@ import { fmtTime, useI18n } from "@/lib/i18n";
 import { ProjectPage } from "@/components/ProjectPage";
 import { ConfirmAction, Empty, ErrorNote, Id, Load, Section } from "@/components/ui";
 import { mappingRows } from "@/lib/mapping";
-import { candidateGroups, externalIdText } from "@/lib/review";
+import { candidateGroups, componentChanges, externalIdText } from "@/lib/review";
+import type { Key } from "@/lib/dict";
+
+interface RuleComponent {
+  id: string;
+  component: string;
+  ruleset: string;
+  version: number;
+  status: string;
+  hash: string;
+  created_by: string;
+}
+
+const COMPONENTS = ["mappings", "authorities", "invariants"] as const;
+
+/**
+ * Mappings, authorities and invariants of every version of one rule set, with content hashes
+ * and whether each changed since the previous version: the reviewer sees what a new version
+ * touches. Approval stays the rule-set approval.
+ */
+function ComponentHistory({ p, name }: { p: string; name: string }) {
+  const { t } = useI18n();
+  const qs = COMPONENTS.map((c) => [c, useGet<{ items: RuleComponent[] }>(`${proj(p, c)}?ruleset=${encodeURIComponent(name)}`)] as const);
+  const err = qs.find(([, q]) => q.error)?.[1];
+  if (err?.error) return <ErrorNote error={err.error} onRetry={err.reload} />;
+  if (qs.some(([, q]) => !q.data)) return <p className="loading" role="status">{t("loading")}</p>;
+  const by = Object.fromEntries(qs.map(([c, q]) => [c, componentChanges(q.data!.items)])) as Record<(typeof COMPONENTS)[number], ReturnType<typeof componentChanges<RuleComponent>>>;
+  const versions = by.mappings.map((m) => m.version);
+  return (
+    <div className="table-wrap section">
+      <table className="table">
+        <caption>
+          {t("ruleComponents")}: {name}
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">{t("version")}</th>
+            <th scope="col">{t("state")}</th>
+            {COMPONENTS.map((c) => (
+              <th key={c} scope="col">
+                {t(`comp_${c}` as Key)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {versions.map((v) => {
+            const row = by.mappings.find((x) => x.version === v)!;
+            return (
+              <tr key={v}>
+                <th scope="row" className="num">
+                  v{v}
+                </th>
+                <td>
+                  <code className="mono">{row.status}</code>
+                </td>
+                {COMPONENTS.map((c) => {
+                  const x = by[c].find((y) => y.version === v);
+                  return (
+                    <td key={c}>
+                      {x ? (
+                        <>
+                          <Id v={x.hash} />{" "}
+                          <span className={x.change === "changed" ? "status tone-warn" : "dim"}>
+                            {x.change === "changed" ? (
+                              <span className="glyph" aria-hidden="true">
+                                ◆{" "}
+                              </span>
+                            ) : null}
+                            {t(`change_${x.change}` as Key)}
+                          </span>
+                        </>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 interface Candidate {
   id: string;
@@ -277,6 +362,18 @@ function Rules({ p }: { p: string }) {
       <Section title={t("mapping")} id="mapping">
         <p className="help">{t("mappingHelp")}</p>
         <Load q={q}>{(d) => (d.items.length === 0 ? <Empty>{t("empty")}</Empty> : <>{d.items.map((r) => <Mapping key={r.id} r={r} />)}</>)}</Load>
+      </Section>
+      <Section title={t("ruleComponents")} id="components">
+        <p className="help">{t("ruleComponentsHelp")}</p>
+        <Load q={q}>
+          {(d) => (
+            <>
+              {[...new Set(d.items.map((r) => r.name))].map((n) => (
+                <ComponentHistory key={n} p={p} name={n} />
+              ))}
+            </>
+          )}
+        </Load>
       </Section>
       <IdentityQueue p={p} />
       <Section title="RuleSpec v1 (JSON)" id="new">

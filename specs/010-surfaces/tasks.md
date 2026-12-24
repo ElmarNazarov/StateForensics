@@ -18,3 +18,5 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] Console: match-candidate accept/reject, gap attestation request/approve and close, source spec revision approval, schedule create/approve/revoke, finding disposition, experiment approve/reject/run; four-eyes refusals explained; EN/RU strings (SF-FR-33, SF-NFR-20).
 - [x] Keyboard-only e2e with axe-core for each new flow, including a four-eyes refusal (SF-T-31).
 - [x] Per-page hashed `script-src` without `'unsafe-inline'`; strict policy for API and non-HTML responses; e2e fails on any CSP violation (SF-NFR-20).
+- [x] Console for the section 9 additions (SF-FR-33, SF-FR-34): run review (accept/reject with comment, four eyes, final) and resume of failed or cancelled runs (Reconciliations), plan cancel with reason as a terminal state (Recovery lab), entity across sources with explicit NOT_FOUND/INCONCLUSIVE (case), rule components by version with content hashes (Rules). Logic in `apps/web/lib/review.ts` with unit tests.
+- [ ] Keyboard e2e for run review by a second user, plan cancel and the entity panel is written in `keyboard-review.spec.ts` (SF-T-31); not yet run (`just web-e2e`).

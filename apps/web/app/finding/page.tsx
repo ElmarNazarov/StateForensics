@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Suspense, useId, useState } from "react";
 import { ApiError, call, proj, useGet, useInvalidate } from "@/lib/api";
-import { DISPOSITIONS, experimentAllowed, experimentApprovalBody, type Disposition } from "@/lib/review";
+import { DISPOSITIONS, entityViewProblem, entityViewsPath, experimentAllowed, experimentApprovalBody, type Disposition } from "@/lib/review";
 import { fmtTime, useI18n } from "@/lib/i18n";
 import { findingExportable, meta, typedValue } from "@/lib/status";
 import type { GraphEdge, GraphNode, TimelineNode } from "@/lib/timeline";
@@ -12,7 +12,7 @@ import { divergenceNodes, linkedRows, type Divergence, type LinkedImpact } from 
 import type { Key } from "@/lib/dict";
 import { ProjectPage, qs } from "@/components/ProjectPage";
 import { Timeline } from "@/components/Timeline";
-import { ConfirmAction, DecisionAction, Empty, ErrorNote, Id, JobButton, KV, Load, Section, Status } from "@/components/ui";
+import { ConfirmAction, DecisionAction, Empty, ErrorNote, Id, JobButton, KV, Load, Section, StateBadge, Status } from "@/components/ui";
 import type { FindingRec } from "@/lib/types";
 
 interface Hyp {
@@ -188,6 +188,101 @@ function Experiments({ p, id }: { p: string; id: string }) {
           )
         }
       </Load>
+    </Section>
+  );
+}
+
+interface EntityViews {
+  logical_id: string;
+  entity_type: string;
+  identity: string;
+  reconciliation_id: string;
+  cutoff: string;
+  views: {
+    source: string;
+    present: boolean;
+    fields: Record<string, unknown>;
+    last_change?: string;
+    completeness?: { status?: string; note?: string } | string | null;
+    evidence: { source?: string; event_id?: string; partition?: string; offset?: string | number; digest?: string }[];
+  }[];
+}
+
+/**
+ * What each source says about the finding's entity at its reconciliation's cutoff, rebuilt from
+ * the run's frozen inputs. A missing or irreproducible view is said so, never shown as empty.
+ */
+function EntityPanel({ p, f }: { p: string; f: FindingRec }) {
+  const { t, lang } = useI18n();
+  const q = useGet<EntityViews>(entityViewsPath(p, f.logical_id, f.reconciliation_id));
+  const why = q.error ? entityViewProblem(q.error) : null;
+  return (
+    <Section title={t("entityAcrossSources")} id="entity">
+      <p className="help">{t("entityAcrossHelp")}</p>
+      {why ? (
+        <div className="note note-warn" role="status">
+          <StateBadge tone="neutral" glyph="?" text={q.error!.code} />{" "}
+          {t(why === "not_found" ? "entityNotFound" : why === "inconclusive" ? "entityInconclusive" : "entityNotCompleted")}
+          <p className="dim">{q.error!.detail}</p>
+        </div>
+      ) : (
+        <Load q={q}>
+          {(v) => (
+            <>
+              <p>
+                {t("identity")}: <code className="mono">{v.identity}</code> · {t("cutoff")}: {fmtTime(v.cutoff, lang)}
+              </p>
+              <div className="table-wrap">
+                <table className="table">
+                  <caption className="sr-only">{t("entityAcrossSources")}</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">{t("sources")}</th>
+                      <th scope="col">{t("state")}</th>
+                      <th scope="col">{t("fields")}</th>
+                      <th scope="col">{t("lastChange")}</th>
+                      <th scope="col">{t("completeness")}</th>
+                      <th scope="col">{t("evidence")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {v.views.map((s) => {
+                      const c = typeof s.completeness === "string" ? { status: s.completeness } : (s.completeness ?? {});
+                      return (
+                        <tr key={s.source}>
+                          <th scope="row">{s.source}</th>
+                          <td>{s.present ? <StateBadge tone="info" glyph="●" text={t("present")} /> : <StateBadge tone="gap" glyph="○" text={t("absent")} />}</td>
+                          <td>
+                            {Object.entries(s.fields ?? {}).map(([k, val]) => (
+                              <div key={k}>
+                                <code className="mono">{k}</code> = <code className="mono">{typedValue(val)}</code>
+                              </div>
+                            ))}
+                          </td>
+                          <td>{s.last_change ? fmtTime(s.last_change, lang) : "—"}</td>
+                          <td>
+                            <code className={c.status === "complete" || c.status === "watermark" ? "mono" : "mono tone-gap"}>{c.status ?? "—"}</code>
+                            {c.note ? <div className="dim">{c.note}</div> : null}
+                          </td>
+                          <td>
+                            <ul className="reflist">
+                              {s.evidence.map((e, i) => (
+                                <li key={e.digest ?? i}>
+                                  <code className="mono">{e.event_id ?? "—"}</code> <Id v={e.digest} />
+                                </li>
+                              ))}
+                            </ul>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </Load>
+      )}
     </Section>
   );
 }
@@ -490,6 +585,7 @@ function Case({ p, id }: { p: string; id: string }) {
               {err ? <ErrorNote error={err} /> : null}
             </Section>
             <FindingReview key={f.review ?? ""} p={p} f={f} onDone={() => q.reload()} />
+            <EntityPanel p={p} f={f} />
             <Investigation p={p} id={id} highlight={highlight} category={f.category} />
           </>
         );
