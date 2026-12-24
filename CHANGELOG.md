@@ -9,6 +9,109 @@ Measured results are listed only with the artifact that backs them.
 
 ## [Unreleased]
 
+### 0.9.0 release candidate: work merged on 2026-12-24 (#33–#45)
+
+The entries in this subsection were merged on 2026-12-24; the sections after it list the earlier
+work. Every number below names its artifact in `benchmarks/results/`; nothing here has been
+accepted by an independent reviewer (SD-08).
+
+#### Added
+
+- Scheduled backups to an S3-compatible bucket, with Content-MD5, a read-back check and SHA-256
+  verification on restore; `just bench-backup-drill` runs a backup and restore drill on
+  PostgreSQL, an S3 CAS and an S3 bucket in throwaway containers (#35).
+- Section 9 surface: entity views across sources, reconciliation resume and four-eyes review,
+  versioned `/mappings`, `/authorities` and `/invariants`, and plan cancel, in the API, CLI,
+  Python and TypeScript SDKs and the parity test; read-only MCP resources for entity views and
+  rule components (#44).
+- Per-project ingest quotas (quarantine records, storage bytes, ingest bytes per period) that
+  refuse with `RESOURCE_LIMIT` and record a gap instead of dropping data, with metrics and alerts,
+  and an `InvariantDrift` alert (#44).
+- Web console review and approval flows that the API and CLI already had: identity queue, gap
+  attestation, source revisions, schedules, experiment decisions, finding disposition, run review
+  and resume, plan cancel (#44).
+- REST delta tokens declared with `spec.delta`; RabbitMQ mirror queues declared with
+  `scope.mirrorOf`; Debezium event ids from the source position and row key, and transaction
+  markers as boundaries; live RabbitMQ and Debezium tests in the new CI job `stream-live` (#40).
+- Helm placement controls, lab-worker secret and network scoping, and the CI job
+  `helm-multinode` on a multi-node kind cluster with Calico (#38).
+- Unseen-failure holdout v2: 39 hand-authored cases in 11 families, locked before its first run
+  (#34).
+- Break-glass impersonation tokens for administrators: reason required, at most 24 hours,
+  restricted scopes, audited (#39).
+- The whole Go test suite runs natively on Windows in the CI job `cli-windows` (#37).
+- README and README.ru rewritten for non-specialist readers, with real screenshots (#33).
+
+#### Changed
+
+- The engine reconciles entity by entity and streams findings, and the file store keeps ledger
+  event bodies on disk, which lowers peak memory (#42).
+- Completeness-first verdicts: a holding statement, a false precondition or an expected
+  difference checks completeness and the window first, so a partly read source gives
+  `SOURCE_GAP` instead of `MATCHED` (#43). The generated suite's `partial_feed` labels still say
+  `MATCHED`, so its category agreement is 93.3 % until they are corrected.
+- The web UI sends a per-page hashed Content-Security-Policy without `'unsafe-inline'` (#44).
+- PostgreSQL sessions set `idle_in_transaction_session_timeout` and TCP keepalives, so a lost
+  node's locks are released (#45).
+- The Go coverage floor is raised to 90 % (#41).
+
+#### Fixed
+
+- Engine (#43): exact decimal parsing past 28 digits; numeric key parts compared by value;
+  `duplicate_processing` only on unflagged edges with repeated effects; `transition` on
+  sampled history is `UNKNOWN_RULE`; impact is complete only without `UNKNOWN_RULE` or
+  `INFRA_ERROR` siblings; missing rule operands are refused; decimal overflow no longer
+  panics; AI-layer rejections are kept; overlapping clock-uncertainty changes, Debezium
+  `total_order` jumps and file row order are handled as found by the v2 holdout.
+- Sources (#40): an HTTP 200 page without the collection is a gap; a bad first CSV field no
+  longer panics; strict JSON decoding (trailing data, invalid UTF-8, duplicate keys); XLSX
+  header checks; non-object webhook bodies refused before replay keys are recorded.
+- Recovery lab (#36): the stale guard compares current evidence; `LAB_VERIFIED` needs every
+  plan action acknowledged; `plugin-lab@1` works end to end with the lab guards.
+- Access and API (#39): event and alert streams end at credential expiry and see revocation;
+  source-restricted tokens cannot read other sources' profiles, schemas or revisions;
+  reconciliation summaries need `evidence.read`; field classifications and per-adapter scope
+  are validated; retention bounds and legal hold are enforced; an orphaned idempotency claim is
+  released; connector-health paging keeps every row; unknown routes return problem+json.
+- Evidence graph edges stay drawn after re-renders; bundle containers are verified byte for
+  byte; two intermittent CI failures (#45).
+
+#### Security
+
+- MCP tool identifiers must be opaque ids and every path segment is escaped; MCP results are
+  capped (#39).
+- Bundle replay needs a project role with export or evidence rights, is size- and
+  concurrency-limited and audited; anonymous `/metrics` scrapes omit project-labelled series
+  (#39).
+- Lab calls use their own transport: no HTTP(S) proxy, and addresses are checked after DNS
+  resolution (#36).
+
+#### Measured
+
+- SF-NFR-01: 1M rows per side, parse + exact match + compare 173.6 s (target 600 s) with 8 CPUs
+  and a 12 GiB memory limit, smaller than the 32 GiB reference (`nfr01-scale-1000000-20261224T153549Z`).
+- SF-NFR-17: on a multi-node kind cluster, all jobs finished 99 s after a core node was killed
+  (`helm-multinode-20261224T123232Z`).
+- SF-NFR-18: PostgreSQL + S3 drill PASS at 5, 10 and 25 % of the declared reference dataset; at
+  full size RPO 652 s and RTO 425 s are extrapolated, not measured (`nfr18-backup-pg-s3-20261224T122734Z`).
+- SF-NFR-19: critical set 92.84 %, Go 93.29 %, Rust 91.85 %, web 99.44 %, Python 87.30 %
+  (`coverage-20261224.json`).
+- SF-NFR-11: 127/127 fresh replays certified (`replay-all-20261224T153115Z`).
+- SF-NFR-06: not met on the curated holdouts: v2 blind 8/68 false definitive, after fixes (not
+  blind) 1/61; v1 after fixes (not blind) 3/32; the remaining cases are labelled not knowable
+  (`sfbench-unseen-v2-20261224T122509Z`, `sfbench-unseen-v2-post-fix-20261224T125256Z`,
+  `sfbench-unseen-post-fix-20261224T125227Z`).
+
+#### Governance
+
+- Owner decisions recorded on the owner's written instruction of 2026-12-24: master
+  specification, constitution and support matrix approved; RFC 0001 and the ADR-0002 stack
+  deviations accepted (`specs/001-governance/decisions.md`).
+- Requirement statuses brought in line with the artifacts: SF-NFR-01 and SF-NFR-19 verified;
+  SF-NFR-06, SF-FR-18 and SD-01 implemented, not verified. Two independent AI-assisted audits
+  recorded as review evidence (`docs/reviews/2026-12-24-independent-ai-audits.md`); SD-08 stays
+  planned.
+
 ### Added
 
 #### Engine (Rust)
