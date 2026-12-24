@@ -1,0 +1,197 @@
+{
+  "id": "V-12",
+  "family": "late_across_cutoff",
+  "title": "Items whose only observation in one system is after the cutoff",
+  "description": "Inventory first reports SKU-E at 20:05Z and POS first reports SKU-F at 19:00Z (both after the 18:00Z cutoff); the other system reported each item during the day.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "pos",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "pos-v1",
+      "scope": {
+        "entityType": "stock_line"
+      },
+      "keys": {
+        "stock_line": [
+          "store",
+          "sku"
+        ]
+      },
+      "fields": {
+        "store": {
+          "type": "id"
+        },
+        "sku": {
+          "type": "id"
+        },
+        "on_hand": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "pos-20",
+        "store": "ST-07",
+        "sku": "SKU-E",
+        "on_hand": "15",
+        "ts": "2026-11-18T10:00:00Z"
+      },
+      {
+        "eid": "pos-21",
+        "store": "ST-07",
+        "sku": "SKU-F",
+        "on_hand": "7",
+        "ts": "2026-11-18T19:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "inventory",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "inventory-v1",
+      "scope": {
+        "entityType": "stock_level"
+      },
+      "keys": {
+        "stock_level": [
+          "location",
+          "item"
+        ]
+      },
+      "fields": {
+        "location": {
+          "type": "id"
+        },
+        "item": {
+          "type": "id"
+        },
+        "level": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "inv-20",
+        "location": "ST-07",
+        "item": "SKU-E",
+        "level": "15",
+        "ts": "2026-11-18T20:05:00Z"
+      },
+      {
+        "eid": "inv-21",
+        "location": "ST-07",
+        "item": "SKU-F",
+        "level": "3",
+        "ts": "2026-11-18T11:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-late-only",
+    "entityTypes": {
+      "stock": {
+        "key": [
+          "store",
+          "sku"
+        ],
+        "sources": {
+          "pos": {
+            "entityType": "stock_line",
+            "fieldMap": {
+              "on_hand": "on_hand"
+            }
+          },
+          "inventory": {
+            "entityType": "stock_level",
+            "fieldMap": {
+              "store": "location",
+              "sku": "item",
+              "level": "level"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "inventory-level-eq-pos-on-hand",
+        "version": 1,
+        "entityType": "stock",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "level",
+              "source": "inventory"
+            },
+            {
+              "authority": "on_hand"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "pos",
+          "inventory"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "stock",
+        "field": "on_hand",
+        "source": "pos",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "stock:ST-07|SKU-E": "NON_DEFINITIVE",
+      "stock:ST-07|SKU-F": "NON_DEFINITIVE"
+    },
+    "knowable": true,
+    "rationale": "A record whose only observation in a source is after the cutoff says nothing about that source at the cutoff: the item is unknown there, not absent and not equal (rules guide, cutoffs). Neither a match nor a missing-record mismatch is supported; the latest-row join wrongly matches SKU-E."
+  },
+  "baseline": {
+    "entityType": "stock",
+    "left": {
+      "key": [
+        "store",
+        "sku"
+      ],
+      "value": "on_hand"
+    },
+    "right": {
+      "key": [
+        "location",
+        "item"
+      ],
+      "value": "level"
+    }
+  }
+}

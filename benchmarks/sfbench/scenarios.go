@@ -25,6 +25,9 @@ type Scenario struct {
 	Truth     Truth            `json:"truth"`
 	Recovery  bool             `json:"recovery"`
 	FocusLine string           `json:"focus_line,omitempty"`
+	// Crosswalk revisions applied, in order, after the rule set is approved (hand-authored
+	// cases only; the generator never sets it, so its digest is unchanged).
+	Crosswalk []CrosswalkRevisionInput `json:"crosswalk,omitempty"`
 }
 
 type Truth struct {
