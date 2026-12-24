@@ -3,22 +3,23 @@
 // (project, members, source specs, rule set) goes through the REST API; every review step
 // (approve scopes, pull snapshots, check the mapping, approve rules, reconcile, open the
 // case, walk the evidence graph, propose, approve, rehearse, verify) is done with the
-// keyboard, and each screen is checked with axe-core. Data is the synthetic erp-demo.
+// keyboard, and each screen is checked with axe-core. Data is the synthetic erp-demo. The
+// reviewer also records a disposition of the case and decides on a cause-injection experiment;
+// no page may violate its Content-Security-Policy (no inline script runs unless hashed).
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 import { en as t } from "../../web/lib/dict.ts";
-import { expectAccessible, press, tabTo } from "./keyboard.ts";
+import { ADMIN, api, confirmDialog, expectAccessible, nav, openDialog, openProject, press, signIn, signOut, tabTo, waitReady, watchCSP } from "./keyboard.ts";
 
-const ADMIN = process.env.SF_E2E_ADMIN_TOKEN ?? "";
 const CUTOFF = "2026-12-19T12:00:00Z";
 const rules = JSON.parse(readFileSync(fileURLToPath(new URL("../../../examples/erp-demo/rules.json", import.meta.url)), "utf8"));
 
 const erpSource = {
   sourceId: "erp",
   adapter: "csv-v1",
-  location: "erp_order_lines.csv",
+  location: "erp-demo/erp_order_lines.csv",
   schemaVersion: "erp-v1",
   scope: { entityType: "order_line" },
   keys: { order_line: ["order_no", "line"] },
@@ -29,7 +30,7 @@ const erpSource = {
 const warehouseSource = {
   sourceId: "warehouse",
   adapter: "jsonl-v1",
-  location: "wms_reservations.jsonl",
+  location: "erp-demo/wms_reservations.jsonl",
   schemaVersion: "wms-v1",
   scope: { entityType: "reservation" },
   keys: { reservation: ["external_order_id", "line_no"] },
@@ -39,56 +40,9 @@ const warehouseSource = {
   completeness: "declared-complete",
 };
 
-async function api<T>(rq: APIRequestContext, token: string, method: string, path: string, data?: unknown): Promise<T> {
-  const res = await rq.fetch(path, { method, data, headers: { Authorization: `Bearer ${token}` } });
-  expect(res.ok(), `${method} ${path}: ${res.status()} ${await res.text()}`).toBeTruthy();
-  return (await res.json()) as T;
-}
-
-async function signIn(page: Page, token: string) {
-  await page.goto("/");
-  await tabTo(page, page.getByLabel(t.tokenLabel));
-  await page.keyboard.type(token);
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("heading", { level: 1, name: t.projects })).toBeVisible();
-}
-
-async function signOut(page: Page) {
-  await press(page, page.getByRole("button", { name: t.signOut }));
-  // Project pages fall back to a sign-in link; nothing of the project stays on screen.
-  await expect(page.getByRole("link", { name: t.signIn }).or(page.getByLabel(t.tokenLabel))).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Project" })).toBeHidden();
-}
-
-async function openProject(page: Page, name: string) {
-  await press(page, page.getByRole("link", { name }));
-  await expect(page.getByRole("navigation", { name: "Project" })).toBeVisible();
-}
-
-async function nav(page: Page, section: string) {
-  const link = page.getByRole("navigation", { name: "Project" }).getByRole("link", { name: section, exact: true });
-  await press(page, link);
-  await expect(link).toHaveAttribute("aria-current", "page");
-}
-
-/** Opens a ConfirmAction dialog from `trigger` and confirms it with the keyboard. */
-async function confirmDialog(page: Page, trigger: ReturnType<Page["getByRole"]>, label: string, fill?: (page: Page) => Promise<void>) {
-  await press(page, trigger);
-  const dlg = page.getByRole("dialog", { name: label });
-  await expect(dlg).toBeVisible();
-  await expectAccessible(page, `dialog ${label}`);
-  if (fill) await fill(page);
-  await press(page, dlg.getByRole("button", { name: t.confirm }));
-  await expect(dlg).toBeHidden();
-}
-
 test("keyboard-only review: Source → Mapping → Case → Recovery", async ({ page, request }) => {
-  expect(ADMIN, "SF_E2E_ADMIN_TOKEN must hold the bootstrap admin token").toMatch(/^sf_/);
-  for (let i = 0; i < 60; i++) {
-    const r = await request.get("/readyz").catch(() => null);
-    if (r?.ok()) break;
-    await page.waitForTimeout(1000);
-  }
+  const csp = watchCSP(page);
+  await waitReady(page, request);
 
   // --- setup without a UI: personal tokens, project, members, source specs, a draft rule set ---
   // The administrator token only issues personal tokens: the console refuses administrator
@@ -191,6 +145,39 @@ test("keyboard-only review: Source → Mapping → Case → Recovery", async ({ 
     await pg.keyboard.type("lab rehearsal only");
   });
   await expect(page.locator(".page-head")).toContainText("APPROVED_FOR_LAB");
+
+  // --- Case review: the reviewer records a disposition and decides on a lab experiment ---
+  await nav(page, t.findings);
+  await press(page, page.getByRole("button", { name: /CONFIRMED_MISMATCH/ }));
+  await press(page, page.locator("tbody tr").first().getByRole("link"));
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("10482");
+  const review = page.getByRole("region", { name: t.findingReview });
+  await expect(review).toContainText(t.notReviewed);
+  await confirmDialog(page, review.getByRole("button", { name: t.recordReview }), t.recordReview, async (pg) => {
+    await tabTo(pg, pg.getByLabel(t.disposition));
+    await pg.keyboard.press("Home"); // first option: confirmed
+  });
+  await expect(review.getByRole("status")).toContainText(t.disp_confirmed);
+  await expect(review.getByRole("status")).toContainText("reviewer");
+  await expectAccessible(page, "case review");
+  // The example's hypotheses are rule hypotheses; the lab may have no fault that tests them.
+  // Either the decision is recorded, or the refusal is shown and nothing claims an approval.
+  const hyp = page.getByRole("region", { name: t.hypotheses });
+  const dlg = await openDialog(page, hyp.getByRole("button", { name: t.approveExperiment }).first(), t.approveExperiment);
+  await tabTo(page, dlg.getByLabel(t.comment));
+  await page.keyboard.type("lab only");
+  await press(page, dlg.getByRole("button", { name: t.confirm }));
+  const recorded = hyp.getByRole("status").filter({ hasText: t.decisionRecorded });
+  await expect(dlg.getByRole("alert").or(recorded)).toBeVisible();
+  if (await dlg.getByRole("alert").isVisible()) {
+    await expect(dlg.getByRole("alert")).toContainText(/UNSUPPORTED|INVALID_INPUT/);
+    await expectAccessible(page, "experiment refusal");
+    await page.keyboard.press("Escape");
+    await expect(dlg).toBeHidden();
+    await expect(recorded).toHaveCount(0);
+  } else {
+    await expect(recorded).toContainText("approve");
+  }
   await signOut(page);
 
   // --- Recovery: rehearse in the lab and check the live state is still not fixed (owner) ---
@@ -205,4 +192,5 @@ test("keyboard-only review: Source → Mapping → Case → Recovery", async ({ 
   // The rehearsal ran in the lab only, so production still disagrees: never shown as fixed.
   await expect(page.getByRole("status").filter({ hasText: "MISMATCH" })).toContainText("STILL_MISMATCHED");
   await expectAccessible(page, "recovery after rehearsal");
+  expect(csp, "Content-Security-Policy violations").toEqual([]);
 });
