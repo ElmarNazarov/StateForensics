@@ -279,6 +279,138 @@ fn children_sum_and_transition() {
     assert_eq!(by_rule["status-transitions"], Category::ConfirmedMismatch, "NEW→SHIPPED skips APPROVED");
 }
 
+fn transition_input(order_basis: &str, history: &[&str]) -> ReconcileInput {
+    let rules: RuleSpec = serde_json::from_value(json!({
+        "invariants": [{"id": "status-transitions", "version": 1, "entityType": "order", "status": "approved",
+            "statement": {"op": "transition", "args": [{"field": "status", "source": "erp"}], "allowed": [["NEW", "APPROVED"], ["APPROVED", "SHIPPED"]]},
+            "requires": ["erp"]}]
+    }))
+    .unwrap();
+    let mut header = view("order:1", vec![("erp", st(&[("status", Value::str(history.last().copied().unwrap_or("NEW")))], "2026-12-20T00:00:00Z"))]);
+    header.entity_type = "order".into();
+    let s = header.sources.get_mut("erp").unwrap();
+    s.history = history.iter().map(|h| [("status".to_string(), Value::str(*h))].into()).collect();
+    s.order_basis = order_basis.into();
+    ReconcileInput {
+        rules,
+        cutoff: "2026-12-21T00:00:00Z".into(),
+        entities: vec![header],
+        completeness: complete(&["erp"]),
+        previous: vec![],
+        include_matched: true,
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
+    }
+}
+
+/// SF-FR-15 / SF-FR-16: a transition rule is decisive only over a history ordered by offsets
+/// of one change feed. Snapshots sampled over time ([NEW, SHIPPED] seen at T1 and T2) or a
+/// history ordered by timestamps across partitions can hide intermediate states, so the
+/// result is never CONFIRMED_MISMATCH (nor MATCHED when the state changed).
+#[test]
+fn transition_needs_an_offset_ordered_change_history() {
+    let f = &reconcile(&transition_input("offset", &["NEW", "SHIPPED"])).unwrap().findings[0];
+    assert_eq!(f.category, Category::ConfirmedMismatch, "{}", f.reason);
+    for basis in ["time", "sampled", ""] {
+        let f = &reconcile(&transition_input(basis, &["NEW", "SHIPPED"])).unwrap().findings[0];
+        assert_eq!(f.category, Category::UnknownRule, "{basis}: {}", f.reason);
+        assert!(f.reason.contains("order"), "{basis}: {}", f.reason);
+        let f = &reconcile(&transition_input(basis, &["NEW", "APPROVED"])).unwrap().findings[0];
+        assert_eq!(f.category, Category::UnknownRule, "{basis}: {}", f.reason);
+    }
+    // A single observed state has no transition to judge, whatever the order basis.
+    assert_eq!(reconcile(&transition_input("time", &["SHIPPED"])).unwrap().findings[0].category, Category::Matched);
+    assert_eq!(reconcile(&transition_input("time", &["NEW", "NEW"])).unwrap().findings[0].category, Category::Matched);
+}
+
+fn cev(id: &str, partition: &str, offset: Option<&str>, op: sf_canonical::Op, status: &str, t: &str) -> sf_canonical::CanonicalEvent {
+    sf_canonical::CanonicalEvent {
+        event_id: id.into(),
+        source: "erp".into(),
+        partition: partition.into(),
+        offset: offset.map(Into::into),
+        transaction_ref: None,
+        op,
+        entity_type: "order".into(),
+        source_key_ref: "tok-1".into(),
+        source_key: None,
+        logical_entity_id: Some("order:1".into()),
+        schema_version: "v1".into(),
+        event_time: Some(t.into()),
+        observed_time: t.into(),
+        clock_uncertainty_ms: 0,
+        causation_ref: None,
+        correlation_ref: None,
+        trace_ref: None,
+        span_ref: None,
+        parent_span_ref: None,
+        before_ref: None,
+        after_ref: None,
+        fields: [("status".to_string(), Value::str(status))].into(),
+        classification: sf_canonical::Classification::Synthetic,
+        digest: format!("sha256:{id}"),
+    }
+}
+
+/// The projection records how a history was ordered: one partition with offsets is a change
+/// feed ("offset"); separate snapshot reads are ordered by time; a snapshot row after the
+/// first event of an offset-ordered feed (a re-read) makes the history "sampled".
+#[test]
+fn projection_marks_sampled_and_time_ordered_histories() {
+    use sf_canonical::Op;
+    let basis = |evs: Vec<sf_canonical::CanonicalEvent>| sf_diff::project_events(&evs)["order:1"]["erp"].order_basis.clone();
+    let t1 = "2026-12-20T00:00:00Z";
+    let t2 = "2026-12-20T01:00:00Z";
+    assert_eq!(basis(vec![cev("a", "p0", Some("1"), Op::Snapshot, "NEW", t1), cev("b", "p0", Some("2"), Op::Update, "APPROVED", t2)]), "offset");
+    assert_eq!(basis(vec![cev("a", "snapshot:1", Some("1"), Op::Snapshot, "NEW", t1), cev("b", "snapshot:2", Some("1"), Op::Snapshot, "SHIPPED", t2)]), "time");
+    assert_eq!(basis(vec![cev("a", "p0", Some("1"), Op::Snapshot, "NEW", t1), cev("b", "p0", Some("2"), Op::Snapshot, "SHIPPED", t2)]), "sampled");
+}
+
+/// SF-FR-15: decimal overflow in an aggregate or a comparison is an UNKNOWN result for that
+/// entity only; it never aborts the run (no panic) and never rounds or saturates.
+#[test]
+fn decimal_overflow_is_unknown_for_the_entity_not_a_panic() {
+    let max = "79228162514264337593543950335";
+    let kids = vec![child("order_line:1|1", "order_line", max, "2026-12-20T00:00:00Z"), child("order_line:1|2", "order_line", max, "2026-12-20T00:00:00Z")];
+    let out = reconcile(&header_input("1", header_rules("sum", 0), kids)).unwrap();
+    let f = out.findings.iter().find(|f| f.logical_id == "order:1").unwrap();
+    assert_eq!(f.category, Category::UnknownRule, "{}", f.reason);
+    assert!(f.reason.contains("overflow"), "{}", f.reason);
+    // eq of the largest and the smallest value: the difference overflows.
+    let rules: RuleSpec = serde_json::from_value(json!({
+        "invariants": [
+            {"id": "eq", "version": 1, "entityType": "order_line", "status": "approved",
+             "statement": {"op": "eq", "args": [{"field": "amount", "source": "a"}, {"field": "amount", "source": "b"}]}, "tolerance": {"abs": "1"}, "requires": ["a", "b"]},
+            {"id": "add", "version": 1, "entityType": "order_line", "status": "approved",
+             "statement": {"op": "eq", "args": [{"op": "add", "args": [{"field": "amount", "source": "a"}, {"field": "amount", "source": "a"}]}, {"field": "amount", "source": "b"}]}, "requires": ["a", "b"]},
+            {"id": "mul", "version": 1, "entityType": "order_line", "status": "approved",
+             "statement": {"op": "eq", "args": [{"op": "mul", "args": [{"field": "amount", "source": "a"}, {"lit": {"t": "dec", "v": "2"}}]}, {"field": "amount", "source": "b"}]}, "requires": ["a", "b"]}
+        ]
+    }))
+    .unwrap();
+    let mk = |lid: &str, a: &str, b: &str| view(lid, vec![("a", st(&[("amount", dec(a))], "2026-12-20T00:00:00Z")), ("b", st(&[("amount", dec(b))], "2026-12-20T00:00:00Z"))]);
+    let input = ReconcileInput {
+        rules,
+        cutoff: "2026-12-21T00:00:00Z".into(),
+        entities: vec![mk("order_line:big", max, &format!("-{max}")), mk("order_line:ok", "1", "2")],
+        completeness: complete(&["a", "b"]),
+        previous: vec![],
+        include_matched: true,
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
+    };
+    let out = reconcile(&input).unwrap();
+    for rule in ["eq", "add", "mul"] {
+        let big = out.findings.iter().find(|f| f.logical_id == "order_line:big" && f.rule_id == rule).unwrap();
+        assert_eq!(big.category, Category::UnknownRule, "{rule}: {}", big.reason);
+    }
+    // The other entity of the same run is still evaluated.
+    let ok = out.findings.iter().find(|f| f.logical_id == "order_line:ok" && f.rule_id == "add").unwrap();
+    assert_eq!(ok.category, Category::Matched, "{}", ok.reason);
+}
+
 /// T-16: same immutable input + rules → identical digest.
 #[test]
 fn deterministic_digest() {
@@ -302,10 +434,110 @@ proptest::proptest! {
         let statuses = [CompletenessStatus::Partial, CompletenessStatus::Gap, CompletenessStatus::Unavailable, CompletenessStatus::Unknown, CompletenessStatus::Heuristic];
         let mut input = s1_input("2026-12-22T00:00:00Z", &reserved.to_string());
         input.completeness.insert("warehouse".into(), Completeness { status: statuses[status_idx].clone(), watermark: None, clock_uncertainty_ms: 0, note: None, ..Default::default() });
-        for f in reconcile(&input).unwrap().findings {
+        let out = reconcile(&input).unwrap();
+        // The invariant applies (ERP status APPROVED): exactly one finding, never decisive.
+        proptest::prop_assert_eq!(out.findings.len(), 1);
+        for f in out.findings {
             proptest::prop_assert_ne!(f.category, Category::ConfirmedMismatch);
+            proptest::prop_assert_ne!(f.category, Category::Matched, "values that agree in an incomplete source prove nothing: {}", f.reason);
+            proptest::prop_assert_eq!(f.category, Category::SourceGap);
+            proptest::prop_assert_eq!(f.comparable_cutoff, None);
         }
     }
+}
+
+/// SF-FR-16 / SF-T-15: completeness and the window are checked before values that agree are
+/// classified. Agreeing values in a gapped source, inside the lag window or after a stale
+/// snapshot boundary are SOURCE_GAP / PENDING_WINDOW, never MATCHED.
+#[test]
+fn agreeing_values_are_not_matched_when_incomplete_or_in_window() {
+    // Coverage gap on the warehouse: the agreeing value may be stale.
+    let mut input = s1_input("2026-12-20T00:05:00Z", "10");
+    input.completeness.insert("warehouse".into(), gap());
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
+    assert!(f.reason.contains("warehouse"), "{}", f.reason);
+    assert_eq!(f.comparable_cutoff, None);
+    // A failed read (infrastructure error) is INFRA_ERROR, still not MATCHED.
+    input.completeness.insert("warehouse".into(), Completeness { status: CompletenessStatus::InfraError, ..Default::default() });
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::InfraError);
+    // Lag window still open (cutoff 60 s after the change, lag 120 s).
+    let f = &reconcile(&s1_input("2026-12-20T00:01:00Z", "10")).unwrap().findings[0];
+    assert_eq!(f.category, Category::PendingWindow, "{}", f.reason);
+    // Stale snapshot: complete only as of 00:00:30, before the change plus the lag.
+    let mut input = s1_input("2026-12-20T00:05:00Z", "10");
+    input.completeness.insert("warehouse".into(), bounded(CompletenessStatus::Complete, Some("2026-12-20T00:00:30Z"), None, 0));
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::PendingWindow, "{}", f.reason);
+    assert_eq!(f.comparable_cutoff.as_deref(), Some("2026-12-20T00:00:30.000Z"));
+    // Complete, read after the window: definitive MATCHED.
+    input.completeness.insert("warehouse".into(), bounded(CompletenessStatus::Complete, Some("2026-12-20T00:06:00Z"), None, 0));
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::Matched);
+}
+
+/// A precondition that does not hold on values read from an incomplete source is not proof
+/// that the invariant stopped applying: an open finding is not closed as "not applicable".
+#[test]
+fn false_precondition_in_incomplete_source_does_not_close_finding() {
+    let first = reconcile(&s1_input("2026-12-20T00:05:00Z", "8")).unwrap();
+    assert_eq!(first.findings[0].category, Category::ConfirmedMismatch);
+    let cancelled = |cutoff: &str| {
+        let mut input = s1_input(cutoff, "8");
+        input.previous = first.findings.clone();
+        input.entities[0].sources.get_mut("erp").unwrap().fields.insert("status".into(), Value::str("CANCELLED"));
+        input
+    };
+    // ERP (which the precondition reads) has a gap.
+    let mut input = cancelled("2026-12-20T00:10:00Z");
+    input.completeness.insert("erp".into(), gap());
+    let out = reconcile(&input).unwrap();
+    assert_eq!(out.findings.len(), 1);
+    let f = &out.findings[0];
+    assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
+    assert!(!f.reason.contains("not applicable"), "{}", f.reason);
+    assert_eq!(out.summary.not_applicable, 0);
+    // Without an earlier finding the gap is reported too, never silently skipped.
+    input.previous.clear();
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::SourceGap);
+    // Precondition change inside the lag window: pending, not closed.
+    let mut input = cancelled("2026-12-20T00:10:00Z");
+    input.entities[0].sources.get_mut("erp").unwrap().last_change = Some("2026-12-20T00:09:30.000Z".into());
+    let f = &reconcile(&input).unwrap().findings[0];
+    assert_eq!(f.category, Category::PendingWindow, "{}", f.reason);
+    // Complete sources, window passed: closed as not applicable (unchanged behaviour).
+    let f = &reconcile(&cancelled("2026-12-20T00:10:00Z")).unwrap().findings[0];
+    assert_eq!(f.category, Category::Matched);
+    assert!(f.reason.contains("not applicable"), "{}", f.reason);
+}
+
+/// Expected differences are classified only after completeness: an approved explanation of a
+/// difference read from a gapped source is not decisive either.
+#[test]
+fn expected_difference_needs_complete_sources() {
+    let rules: RuleSpec = serde_json::from_value(json!({
+        "invariants": [{"id": "amount-close", "version": 1, "entityType": "order_line", "status": "approved",
+            "statement": {"op": "eq", "args": [{"field": "amount", "source": "a"}, {"field": "amount", "source": "b"}]},
+            "expectedDifference": {"op": "eq", "args": [{"field": "kind", "source": "b"}, {"lit": {"t": "str", "v": "GIFT"}}]},
+            "requires": ["a", "b"]}]
+    }))
+    .unwrap();
+    let mut input = ReconcileInput {
+        rules,
+        cutoff: "2026-12-21T00:00:00Z".into(),
+        entities: vec![view(
+            "order_line:1",
+            vec![("a", st(&[("amount", dec("10"))], "2026-12-20T00:00:00Z")), ("b", st(&[("amount", dec("0")), ("kind", Value::str("GIFT"))], "2026-12-20T00:00:00Z"))],
+        )],
+        completeness: complete(&["a", "b"]),
+        previous: vec![],
+        include_matched: true,
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
+    };
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::ExpectedDifference);
+    input.completeness.insert("b".into(), gap());
+    assert_eq!(reconcile(&input).unwrap().findings[0].category, Category::SourceGap);
 }
 
 fn gap() -> Completeness {

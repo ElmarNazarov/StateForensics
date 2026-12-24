@@ -30,7 +30,9 @@ pub struct SourceState {
     pub history: Vec<BTreeMap<String, Value>>,
     #[serde(default)]
     pub evidence: Vec<EvidenceRef>,
-    /// "offset" when ordered by partition offsets, "time" when ordered by timestamps (weaker).
+    /// "offset" when ordered by partition offsets of one change feed, "time" when ordered by
+    /// timestamps (weaker), "sampled" when an offset-ordered history contains snapshot re-reads.
+    /// Transition rules are decisive only over "offset".
     #[serde(default)]
     pub order_basis: String,
 }
@@ -59,7 +61,17 @@ pub fn project_events(events: &[CanonicalEvent]) -> BTreeMap<String, BTreeMap<St
                 (ta, &a.partition, offset_num(a), &a.event_id).cmp(&(tb, &b.partition, offset_num(b), &b.event_id))
             });
         }
-        let mut st = SourceState { order_basis: if by_offset { "offset".into() } else { "time".into() }, ..Default::default() };
+        // A snapshot row after the first event of an offset-ordered feed is a re-read: the
+        // history between reads is sampled, not a complete change feed.
+        let resampled = by_offset && evs.iter().skip(1).any(|e| matches!(e.op, Op::Snapshot) && e.event_id != evs[0].event_id);
+        let order_basis = if resampled {
+            "sampled"
+        } else if by_offset {
+            "offset"
+        } else {
+            "time"
+        };
+        let mut st = SourceState { order_basis: order_basis.into(), ..Default::default() };
         let mut seen = BTreeSet::new();
         for e in evs {
             if !seen.insert(e.event_id.clone()) {
