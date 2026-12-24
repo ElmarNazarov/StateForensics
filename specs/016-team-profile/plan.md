@@ -10,7 +10,14 @@
 - Ledger append and startup migration lock: `internal/storage/pg.go` (`AppendEvents`, `Migrate`).
 - ClickHouse: `internal/analytics/clickhouse.go`, `internal/daemon/analytics.go`.
 - Deployment: `deploy/compose/docker-compose.team.yml`, `deploy/helm/stateforensics`
-  (`labWorker`, `quotas`, `clickhouse`, `kafka`), `scripts/dev/deploy-check.sh`.
+  (`labWorker` with `secretKeys` and `networkPolicy`, placement and `topologySpread`,
+  `quotas`, `clickhouse`, `kafka`), `scripts/dev/deploy-check.sh`.
+- Multi-node check: `scripts/dev/helm-multinode.sh` and `deploy/helm/ci/*multinode*`. kind
+  with kindnet disabled and Calico (manifest pinned by version and SHA-256); one host
+  directory mounted on every node backs the ReadWriteMany `/data` and ReadOnlyMany
+  `/imports` volumes. Network probes run in ephemeral busybox containers of the target pods
+  (same network namespace, so the pod's NetworkPolicy applies); secret scope is read with
+  `kubectl exec` in the application container.
 - Benchmark: `benchmarks/streambench`, `benchmarks/stream/`.
 
 ## Decisions
@@ -21,3 +28,8 @@
   field existed are served by the pool of their kind.
 - ClickHouse is spoken over its HTTP interface with the standard library: no new dependency.
 - The lease queue stays (ADR-0002 deviation is an owner decision).
+- Lab workers claim jobs from the metadata store, so their NetworkPolicy must allow the
+  database (and S3); the chart cannot know where it is and refuses to render a lab worker
+  policy without `labWorker.networkPolicy.egress` rather than render one that breaks them.
+- The default topology spread is `ScheduleAnyway` so single-node installs stay schedulable;
+  the multi-node check uses `DoNotSchedule`.
