@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -112,7 +113,28 @@ func (f FS) Put(_ context.Context, ns string, b []byte) (string, error) {
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	return d, os.Rename(tmp.Name(), p)
+	return d, settle(tmp.Name(), p, b)
+}
+
+// settle moves a complete temporary file into place. On Windows a rename onto an object
+// another writer is moving into place or reading at that moment fails with "access
+// denied"; an object that is already there with the same bytes is the success the caller
+// wanted (content addressing), so that is not an error.
+func settle(tmp, p string, b []byte) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		if err = os.Rename(tmp, p); err == nil {
+			return nil
+		}
+		if cur, rerr := os.ReadFile(p); rerr == nil {
+			if !bytes.Equal(cur, b) {
+				return ErrCorrupt
+			}
+			return nil
+		}
+		time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
+	}
+	return err
 }
 
 // List walks a namespace directory (temporary files are skipped).
