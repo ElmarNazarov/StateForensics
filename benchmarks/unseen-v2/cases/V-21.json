@@ -1,0 +1,220 @@
+{
+  "id": "V-21",
+  "family": "null_missing_default",
+  "title": "Missing field and JSON null against a zero default",
+  "description": "Marketing omits the discount field for CUST-1 (profile 0) and sends JSON null for CUST-3 (profile 5). The rule declares no default and no null policy.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "profile",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "profile-v1",
+      "scope": {
+        "entityType": "customer_profile"
+      },
+      "keys": {
+        "customer_profile": [
+          "cust_id"
+        ]
+      },
+      "fields": {
+        "cust_id": {
+          "type": "id"
+        },
+        "discount_pct": {
+          "type": "decimal"
+        },
+        "tier": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "pro-1",
+        "cust_id": "CUST-1",
+        "discount_pct": "0",
+        "tier": "standard",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "pro-2",
+        "cust_id": "CUST-2",
+        "discount_pct": "5",
+        "tier": "standard",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "pro-3",
+        "cust_id": "CUST-3",
+        "discount_pct": "5",
+        "tier": "standard",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "pro-4",
+        "cust_id": "CUST-4",
+        "discount_pct": "10",
+        "tier": "standard",
+        "ts": "2026-11-18T08:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "marketing",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "marketing-v1",
+      "scope": {
+        "entityType": "audience_member"
+      },
+      "keys": {
+        "audience_member": [
+          "member_id"
+        ]
+      },
+      "fields": {
+        "member_id": {
+          "type": "id"
+        },
+        "discount": {
+          "type": "decimal"
+        },
+        "segment": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "mkt-1",
+        "member_id": "CUST-1",
+        "segment": "newsletter",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "mkt-2",
+        "member_id": "CUST-2",
+        "discount": "5",
+        "segment": "newsletter",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "mkt-3",
+        "member_id": "CUST-3",
+        "discount": null,
+        "segment": "newsletter",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "mkt-4",
+        "member_id": "CUST-4",
+        "discount": "7.5",
+        "segment": "newsletter",
+        "ts": "2026-11-18T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-null-absent",
+    "entityTypes": {
+      "member": {
+        "key": [
+          "cust_id"
+        ],
+        "sources": {
+          "profile": {
+            "entityType": "customer_profile",
+            "fieldMap": {
+              "discount_pct": "discount_pct"
+            }
+          },
+          "marketing": {
+            "entityType": "audience_member",
+            "fieldMap": {
+              "cust_id": "member_id",
+              "discount": "discount"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "marketing-discount-eq-profile",
+        "version": 1,
+        "entityType": "member",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "discount",
+              "source": "marketing"
+            },
+            {
+              "authority": "discount_pct"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "profile",
+          "marketing"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "member",
+        "field": "discount_pct",
+        "source": "profile",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "member:CUST-1": "NON_DEFINITIVE",
+      "member:CUST-2": "MATCHED",
+      "member:CUST-3": "NON_DEFINITIVE",
+      "member:CUST-4": "CONFIRMED_MISMATCH"
+    },
+    "knowable": true,
+    "rationale": "An absent field is not the value 0 and a null is not 5: without a declared default or null policy the comparison is unknown, never true or false (spec 8.2 preserve null/absent; rules guide, three-valued evaluation). CUST-2 agrees; CUST-4 is 7.5 against 10."
+  },
+  "baseline": {
+    "entityType": "member",
+    "left": {
+      "key": [
+        "cust_id"
+      ],
+      "value": "discount_pct"
+    },
+    "right": {
+      "key": [
+        "member_id"
+      ],
+      "value": "discount"
+    }
+  }
+}

@@ -1,0 +1,172 @@
+{
+  "id": "V-32",
+  "family": "mixed_timezones",
+  "title": "Ambiguous fall-back local time under dstPolicy reject",
+  "description": "The PMS records a naive arrival 2026-10-25T02:30:00 in Europe/Berlin, a wall time that occurred twice (02:30 CEST and 02:30 CET). Its spec declares dstPolicy reject.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "booking",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "booking-v1",
+      "scope": {
+        "entityType": "booking"
+      },
+      "keys": {
+        "booking": [
+          "booking_id"
+        ]
+      },
+      "fields": {
+        "booking_id": {
+          "type": "id"
+        },
+        "check_in": {
+          "type": "timestamp"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "bk-8",
+        "booking_id": "BK-8",
+        "check_in": "2026-10-25T00:30:00Z",
+        "ts": "2026-11-17T10:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "pms",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "pms-v1",
+      "scope": {
+        "entityType": "stay"
+      },
+      "keys": {
+        "stay": [
+          "confirmation"
+        ]
+      },
+      "fields": {
+        "confirmation": {
+          "type": "id"
+        },
+        "arrival": {
+          "type": "timestamp"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "Europe/Berlin",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60,
+        "dstPolicy": "reject"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "pm-8",
+        "confirmation": "BK-8",
+        "arrival": "2026-10-25T02:30:00",
+        "ts": "2026-11-17T11:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-tz-dst-reject",
+    "entityTypes": {
+      "stay_booking": {
+        "key": [
+          "booking_id"
+        ],
+        "sources": {
+          "booking": {
+            "entityType": "booking",
+            "fieldMap": {
+              "check_in": "check_in"
+            }
+          },
+          "pms": {
+            "entityType": "stay",
+            "fieldMap": {
+              "booking_id": "confirmation",
+              "arrival": "arrival"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "pms-arrival-eq-booking-check-in",
+        "version": 1,
+        "entityType": "stay_booking",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "arrival",
+              "source": "pms"
+            },
+            {
+              "authority": "check_in"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "booking",
+          "pms"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "stay_booking",
+        "field": "check_in",
+        "source": "booking",
+        "version": 1
+      }
+    ]
+  },
+  "intendedInputAnomalies": [
+    "quarantine"
+  ],
+  "truth": {
+    "categories": {
+      "stay_booking:BK-8": "NON_DEFINITIVE"
+    },
+    "knowable": true,
+    "rationale": "Under dstPolicy reject an ambiguous local time is refused (spec 8.2): the PMS arrival is unknown, so neither the match with 00:30Z (first occurrence) nor a mismatch (second occurrence, 01:30Z) may be stated."
+  },
+  "baseline": {
+    "entityType": "stay_booking",
+    "left": {
+      "key": [
+        "booking_id"
+      ],
+      "value": "check_in"
+    },
+    "right": {
+      "key": [
+        "confirmation"
+      ],
+      "value": "arrival"
+    }
+  }
+}
