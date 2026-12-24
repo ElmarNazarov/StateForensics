@@ -8,12 +8,26 @@
       "Edition": "1.0-draft · 20.12.2026",
       "SHA-256": "`d14602be51e7dee21cac84c0f9db3482136fa34e376ae2742cc57c882a8d48cb`",
       "Imported": "2026-12-20, first commit of this repository",
-      "Status": "**draft — not owner-approved** (SD-01: a draft is not counted as approved)"
-    }
+      "Status": "**approved by the owner; recorded on the owner's written instruction of 2026-12-24**"
+    },
+    "approval_record": [
+      {
+        "item": "This edition (1.0-draft.1, SHA-256 above)",
+        "status": "approved by the owner; recorded on the owner's written instruction of 2026-12-24"
+      },
+      {
+        "item": "Final support matrix (section 2)",
+        "status": "approved by the owner; recorded on the owner's written instruction of 2026-12-24"
+      },
+      {
+        "item": "Constitution (`.specify/memory/constitution.md`)",
+        "status": "approved by the owner; recorded on the owner's written instruction of 2026-12-24"
+      }
+    ]
   },
   "constitution": {
-    "sha256": "4846f1b13769d9858b5c514ad7ee3373657c90bf2bb0b857e8e2b7cc50bba306",
-    "status": "draft until owner approval (SD-01)."
+    "sha256": "fcf017f8fd7dfa086cf9433b3ed156af0f60b845b2fa2c0cc91cfe7d1ed62386",
+    "status": "approved by the owner; recorded on the owner's written instruction of 2026-12-24 (SD-01; see `specs/001-governance/decisions.md`)."
   },
   "layout": {
     "adapters": [
@@ -53,7 +67,7 @@
     {"id": "SF-FR-15", "kind": "FR", "feature": "006-reconciliation", "status": "verified"},
     {"id": "SF-FR-16", "kind": "FR", "feature": "006-reconciliation", "status": "verified"},
     {"id": "SF-FR-17", "kind": "FR", "feature": "006-reconciliation", "status": "verified"},
-    {"id": "SF-FR-18", "kind": "FR", "feature": "006-reconciliation", "status": "verified"},
+    {"id": "SF-FR-18", "kind": "FR", "feature": "006-reconciliation", "status": "implemented"},
     {"id": "SF-FR-19", "kind": "FR", "feature": "007-evidence-investigation", "status": "verified"},
     {"id": "SF-FR-20", "kind": "FR", "feature": "007-evidence-investigation", "status": "verified"},
     {"id": "SF-FR-21", "kind": "FR", "feature": "007-evidence-investigation", "status": "verified"},
@@ -76,12 +90,12 @@
     {"id": "SF-FR-38", "kind": "FR", "feature": "012-operations-release", "status": "verified"},
     {"id": "SF-FR-39", "kind": "FR", "feature": "012-operations-release", "status": "implemented"},
     {"id": "SF-FR-40", "kind": "FR", "feature": "012-operations-release", "status": "implemented"},
-    {"id": "SF-NFR-01", "kind": "NFR", "feature": "012-operations-release", "status": "implemented"},
+    {"id": "SF-NFR-01", "kind": "NFR", "feature": "012-operations-release", "status": "verified"},
     {"id": "SF-NFR-02", "kind": "NFR", "feature": "005-identity-matching", "status": "verified"},
     {"id": "SF-NFR-03", "kind": "NFR", "feature": "012-operations-release", "status": "implemented"},
     {"id": "SF-NFR-04", "kind": "NFR", "feature": "012-operations-release", "status": "implemented"},
     {"id": "SF-NFR-05", "kind": "NFR", "feature": "006-reconciliation", "status": "verified"},
-    {"id": "SF-NFR-06", "kind": "NFR", "feature": "006-reconciliation", "status": "verified"},
+    {"id": "SF-NFR-06", "kind": "NFR", "feature": "006-reconciliation", "status": "implemented"},
     {"id": "SF-NFR-07", "kind": "NFR", "feature": "005-identity-matching", "status": "verified"},
     {"id": "SF-NFR-08", "kind": "NFR", "feature": "007-evidence-investigation", "status": "verified"},
     {"id": "SF-NFR-09", "kind": "NFR", "feature": "003-sources-ingest", "status": "verified"},
@@ -94,11 +108,11 @@
     {"id": "SF-NFR-16", "kind": "NFR", "feature": "010-surfaces", "status": "verified"},
     {"id": "SF-NFR-17", "kind": "NFR", "feature": "012-operations-release", "status": "verified"},
     {"id": "SF-NFR-18", "kind": "NFR", "feature": "012-operations-release", "status": "implemented"},
-    {"id": "SF-NFR-19", "kind": "NFR", "feature": "012-operations-release", "status": "implemented"},
+    {"id": "SF-NFR-19", "kind": "NFR", "feature": "012-operations-release", "status": "verified"},
     {"id": "SF-NFR-20", "kind": "NFR", "feature": "010-surfaces", "status": "verified"},
     {"id": "SF-NFR-21", "kind": "NFR", "feature": "001-governance", "status": "implemented"},
     {"id": "SF-NFR-22", "kind": "NFR", "feature": "012-operations-release", "status": "implemented"},
-    {"id": "SD-01", "kind": "SD", "feature": "001-governance", "status": "verified"},
+    {"id": "SD-01", "kind": "SD", "feature": "001-governance", "status": "implemented"},
     {"id": "SD-02", "kind": "SD", "feature": "001-governance", "status": "verified"},
     {"id": "SD-03", "kind": "SD", "feature": "001-governance", "status": "verified"},
     {"id": "SD-04", "kind": "SD", "feature": "001-governance", "status": "verified"},
