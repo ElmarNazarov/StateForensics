@@ -1,0 +1,207 @@
+{
+  "id": "V-30",
+  "family": "mixed_timezones",
+  "title": "Explicit UTC offsets on one side, Z on the other",
+  "description": "The booking engine writes local times with explicit offsets; the PMS writes UTC with Z. One PMS arrival was entered as local wall time with a Z suffix.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "booking",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "booking-v1",
+      "scope": {
+        "entityType": "booking"
+      },
+      "keys": {
+        "booking": [
+          "booking_id"
+        ]
+      },
+      "fields": {
+        "booking_id": {
+          "type": "id"
+        },
+        "check_in": {
+          "type": "timestamp"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "bk-1",
+        "booking_id": "BK-1",
+        "check_in": "2026-11-18T15:00:00+01:00",
+        "ts": "2026-11-17T10:00:00Z"
+      },
+      {
+        "eid": "bk-2",
+        "booking_id": "BK-2",
+        "check_in": "2026-11-18T15:00:00+01:00",
+        "ts": "2026-11-17T10:00:00Z"
+      },
+      {
+        "eid": "bk-3",
+        "booking_id": "BK-3",
+        "check_in": "2026-11-18T09:30:00-05:00",
+        "ts": "2026-11-17T10:00:00Z"
+      },
+      {
+        "eid": "bk-4",
+        "booking_id": "BK-4",
+        "check_in": "2026-11-19T00:30:00+05:30",
+        "ts": "2026-11-17T10:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "pms",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "pms-v1",
+      "scope": {
+        "entityType": "stay"
+      },
+      "keys": {
+        "stay": [
+          "confirmation"
+        ]
+      },
+      "fields": {
+        "confirmation": {
+          "type": "id"
+        },
+        "arrival": {
+          "type": "timestamp"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "pm-1",
+        "confirmation": "BK-1",
+        "arrival": "2026-11-18T14:00:00Z",
+        "ts": "2026-11-17T11:00:00Z"
+      },
+      {
+        "eid": "pm-2",
+        "confirmation": "BK-2",
+        "arrival": "2026-11-18T15:00:00Z",
+        "ts": "2026-11-17T11:00:00Z"
+      },
+      {
+        "eid": "pm-3",
+        "confirmation": "BK-3",
+        "arrival": "2026-11-18T14:30:00Z",
+        "ts": "2026-11-17T11:00:00Z"
+      },
+      {
+        "eid": "pm-4",
+        "confirmation": "BK-4",
+        "arrival": "2026-11-18T19:00:00Z",
+        "ts": "2026-11-17T11:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-tz-offsets",
+    "entityTypes": {
+      "stay_booking": {
+        "key": [
+          "booking_id"
+        ],
+        "sources": {
+          "booking": {
+            "entityType": "booking",
+            "fieldMap": {
+              "check_in": "check_in"
+            }
+          },
+          "pms": {
+            "entityType": "stay",
+            "fieldMap": {
+              "booking_id": "confirmation",
+              "arrival": "arrival"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "pms-arrival-eq-booking-check-in",
+        "version": 1,
+        "entityType": "stay_booking",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "arrival",
+              "source": "pms"
+            },
+            {
+              "authority": "check_in"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "booking",
+          "pms"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "stay_booking",
+        "field": "check_in",
+        "source": "booking",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "stay_booking:BK-1": "MATCHED",
+      "stay_booking:BK-2": "CONFIRMED_MISMATCH",
+      "stay_booking:BK-3": "MATCHED",
+      "stay_booking:BK-4": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "Timestamps compare as instants: 15:00+01:00 = 14:00Z; 09:30-05:00 = 14:30Z; 00:30+05:30 on the 19th = 19:00Z on the 18th. BK-2 is 15:00+01:00 (14:00Z) against 15:00Z, one hour apart. String comparison fails all four."
+  },
+  "baseline": {
+    "entityType": "stay_booking",
+    "left": {
+      "key": [
+        "booking_id"
+      ],
+      "value": "check_in"
+    },
+    "right": {
+      "key": [
+        "confirmation"
+      ],
+      "value": "arrival"
+    }
+  }
+}

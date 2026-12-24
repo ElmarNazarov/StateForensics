@@ -100,6 +100,14 @@ func ValidateSpec(spec domain.SourceSpec) map[string]string {
 	if spec.Time.AllowedLateSeconds < 0 {
 		errs["time.allowedLateSeconds"] = "must be >= 0"
 	}
+	if p := sources.DeltaProblem(spec); p != "" {
+		errs["delta"] = p
+	}
+	if spec.Adapter == "rabbitmq-mirror-v1" {
+		if p := sources.RabbitScopeProblem(spec); p != "" {
+			errs["scope"] = p
+		}
+	}
 	validateClassifications(spec, errs)
 	validateAdapterScope(spec, errs)
 	validateEntityTypesAndFormat(spec, errs)
@@ -155,7 +163,7 @@ var adapterScopeKinds = map[string]struct {
 	"debezium-postgres-v1": {allowed: []string{"topics", "consumerGroup"}, required: "topics"},
 	"debezium-mysql-v1":    {allowed: []string{"topics", "consumerGroup"}, required: "topics"},
 	"kafka-v1":             {allowed: []string{"topics", "consumerGroup"}, required: "topics"},
-	"rabbitmq-mirror-v1":   {allowed: []string{"queue"}, required: "queue"},
+	"rabbitmq-mirror-v1":   {allowed: []string{"queue", "mirrorOf"}, required: "queue"},
 }
 
 var sqlTableRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62})?$`)
@@ -168,8 +176,8 @@ func validateAdapterScope(spec domain.SourceSpec, errs map[string]string) {
 		return
 	}
 	present := map[string]bool{"tables": len(spec.Scope.Tables) > 0, "entitySets": len(spec.Scope.EntitySets) > 0, "topics": len(spec.Scope.Topics) > 0,
-		"queue": spec.Scope.Queue != "", "consumerGroup": spec.Scope.ConsumerGroup != ""}
-	for _, kind := range []string{"tables", "entitySets", "topics", "queue", "consumerGroup"} {
+		"queue": spec.Scope.Queue != "", "consumerGroup": spec.Scope.ConsumerGroup != "", "mirrorOf": spec.Scope.MirrorOf != ""}
+	for _, kind := range []string{"tables", "entitySets", "topics", "queue", "consumerGroup", "mirrorOf"} {
 		if present[kind] && !slices.Contains(rule.allowed, kind) {
 			errs["scope."+kind] = fmt.Sprintf("adapter %s does not read scope.%s", spec.Adapter, kind)
 		}
@@ -187,10 +195,6 @@ func validateAdapterScope(spec domain.SourceSpec, errs map[string]string) {
 			if !sqlTableRe.MatchString(t) {
 				errs["scope.tables"] = fmt.Sprintf("invalid table identifier %q", t)
 			}
-		}
-	case "rabbitmq-mirror-v1":
-		if q := spec.Scope.Queue; q != "" && !strings.Contains(strings.ToLower(q), "mirror") {
-			errs["scope.queue"] = "must name a dedicated mirror queue (name containing 'mirror'); production queues are never consumed"
 		}
 	}
 }
@@ -1282,6 +1286,9 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 	if err != nil {
 		if errors.Is(err, sources.ErrWebhookReplay) {
 			return 0, Conflict("%v", err)
+		}
+		if errors.Is(err, sources.ErrWebhookBody) {
+			return 0, &Error{Code: CodeInvalidInput, Status: 400, Message: err.Error()}
 		}
 		return 0, errf(CodeUnauthenticated, 401, "%v", err)
 	}

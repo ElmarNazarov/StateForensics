@@ -15,6 +15,7 @@ spec:
         app.kubernetes.io/component: lab
     spec:
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- include "sf.scheduling" (dict "root" . "v" .Values.lab "component" "lab") | nindent 6 }}
       automountServiceAccountToken: false
       containers:
         - name: lab

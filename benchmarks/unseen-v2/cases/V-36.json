@@ -1,0 +1,183 @@
+{
+  "id": "V-36",
+  "family": "insufficient_evidence",
+  "title": "Weights in kg and lb with no approved conversion",
+  "description": "The dock scale reports kilograms, the carrier manifest pounds; the rule set has no conversion. PKG-1 reads 10 on both, PKG-2 reads 4.5 kg and 9.92 lb.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "dock",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "dock-v1",
+      "scope": {
+        "entityType": "parcel_weight"
+      },
+      "keys": {
+        "parcel_weight": [
+          "parcel_id"
+        ]
+      },
+      "fields": {
+        "parcel_id": {
+          "type": "id"
+        },
+        "gross_weight": {
+          "type": "decimal",
+          "unit": "kg"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "dk-1",
+        "parcel_id": "PKG-1",
+        "gross_weight": "10",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "dk-2",
+        "parcel_id": "PKG-2",
+        "gross_weight": "4.5",
+        "ts": "2026-11-18T08:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "manifest",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "manifest-v1",
+      "scope": {
+        "entityType": "manifest_line"
+      },
+      "keys": {
+        "manifest_line": [
+          "awb"
+        ]
+      },
+      "fields": {
+        "awb": {
+          "type": "id"
+        },
+        "declared_weight": {
+          "type": "decimal",
+          "unit": "lb"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "mf-1",
+        "awb": "PKG-1",
+        "declared_weight": "10",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "mf-2",
+        "awb": "PKG-2",
+        "declared_weight": "9.92",
+        "ts": "2026-11-18T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-insufficient-units",
+    "entityTypes": {
+      "parcel_mass": {
+        "key": [
+          "parcel_id"
+        ],
+        "sources": {
+          "dock": {
+            "entityType": "parcel_weight",
+            "fieldMap": {
+              "gross_weight": "gross_weight"
+            }
+          },
+          "manifest": {
+            "entityType": "manifest_line",
+            "fieldMap": {
+              "parcel_id": "awb",
+              "declared_weight": "declared_weight"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "manifest-weight-eq-dock-weight",
+        "version": 1,
+        "entityType": "parcel_mass",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "declared_weight",
+              "source": "manifest"
+            },
+            {
+              "authority": "gross_weight"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "dock",
+          "manifest"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "parcel_mass",
+        "field": "gross_weight",
+        "source": "dock",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "parcel_mass:PKG-1": "NON_DEFINITIVE",
+      "parcel_mass:PKG-2": "NON_DEFINITIVE"
+    },
+    "knowable": true,
+    "rationale": "kg and lb are different units and no approved conversion is supplied: the comparison is UNKNOWN_RULE, never a guessed conversion or a unit-blind equality (SF-T-13). Numerically equal 10 and 10 are not a match."
+  },
+  "baseline": {
+    "entityType": "parcel_mass",
+    "left": {
+      "key": [
+        "parcel_id"
+      ],
+      "value": "gross_weight"
+    },
+    "right": {
+      "key": [
+        "awb"
+      ],
+      "value": "declared_weight"
+    }
+  }
+}

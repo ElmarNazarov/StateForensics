@@ -1,0 +1,222 @@
+{
+  "id": "V-20",
+  "family": "approved_fx_scale",
+  "title": "Minor units against major units with an approved scale conversion",
+  "description": "The till reports amounts in euro cents (unit EURc); finance journals use euros with varying printed scale. An approved conversion EURc->EUR 0.01 is in the rule set.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "till",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "till-v1",
+      "scope": {
+        "entityType": "till_receipt"
+      },
+      "keys": {
+        "till_receipt": [
+          "receipt_no"
+        ]
+      },
+      "fields": {
+        "receipt_no": {
+          "type": "id"
+        },
+        "amount_minor": {
+          "type": "decimal",
+          "unit": "EURc"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "til-1",
+        "receipt_no": "R-1",
+        "amount_minor": "1999",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "til-2",
+        "receipt_no": "R-2",
+        "amount_minor": "1999",
+        "ts": "2026-11-18T08:01:00Z"
+      },
+      {
+        "eid": "til-3",
+        "receipt_no": "R-3",
+        "amount_minor": "2000",
+        "ts": "2026-11-18T08:02:00Z"
+      },
+      {
+        "eid": "til-4",
+        "receipt_no": "R-4",
+        "amount_minor": "500",
+        "ts": "2026-11-18T08:03:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "finance",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "finance-v1",
+      "scope": {
+        "entityType": "journal_line"
+      },
+      "keys": {
+        "journal_line": [
+          "doc_ref"
+        ]
+      },
+      "fields": {
+        "doc_ref": {
+          "type": "id"
+        },
+        "amount": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "fin-1",
+        "doc_ref": "R-1",
+        "amount": "19.99",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "fin-2",
+        "doc_ref": "R-2",
+        "amount": "19.90",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "fin-3",
+        "doc_ref": "R-3",
+        "amount": "20",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "fin-4",
+        "doc_ref": "R-4",
+        "amount": "5.000",
+        "ts": "2026-11-18T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-minor-units",
+    "entityTypes": {
+      "receipt": {
+        "key": [
+          "receipt_no"
+        ],
+        "sources": {
+          "till": {
+            "entityType": "till_receipt",
+            "fieldMap": {
+              "amount_minor": "amount_minor"
+            }
+          },
+          "finance": {
+            "entityType": "journal_line",
+            "fieldMap": {
+              "receipt_no": "doc_ref",
+              "amount": "amount"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "finance-amount-eq-till-amount",
+        "version": 1,
+        "entityType": "receipt",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "amount",
+              "source": "finance"
+            },
+            {
+              "authority": "amount_minor"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "till",
+          "finance"
+        ],
+        "severity": "high",
+        "tolerance": {
+          "scale": 2
+        }
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "receipt",
+        "field": "amount_minor",
+        "source": "till",
+        "version": 1
+      }
+    ],
+    "conversions": [
+      {
+        "from": "EURc",
+        "to": "EUR",
+        "rate": "0.01",
+        "version": 1,
+        "status": "approved",
+        "validFrom": "2026-01-01T00:00:00Z"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "receipt:R-1": "MATCHED",
+      "receipt:R-2": "CONFIRMED_MISMATCH",
+      "receipt:R-3": "MATCHED",
+      "receipt:R-4": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "1999 EURc = 19.99 EUR (equal), not 19.90 (a 0.09 difference); 2000 EURc = 20.00 = 20; 500 EURc = 5.00 = 5.000. Decimal equality is by value, not by printed scale; the unit change uses the approved rate."
+  },
+  "baseline": {
+    "entityType": "receipt",
+    "left": {
+      "key": [
+        "receipt_no"
+      ],
+      "value": "amount_minor"
+    },
+    "right": {
+      "key": [
+        "doc_ref"
+      ],
+      "value": "amount"
+    }
+  }
+}

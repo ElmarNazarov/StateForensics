@@ -1,0 +1,251 @@
+{
+  "id": "V-23",
+  "family": "null_missing_default",
+  "title": "Explicit contract: an omitted discount means zero",
+  "description": "The approved rule states the default: marketing may omit the discount only when the profile discount is 0; otherwise the values must be equal.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "profile",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "profile-v1",
+      "scope": {
+        "entityType": "customer_profile"
+      },
+      "keys": {
+        "customer_profile": [
+          "cust_id"
+        ]
+      },
+      "fields": {
+        "cust_id": {
+          "type": "id"
+        },
+        "discount_pct": {
+          "type": "decimal"
+        },
+        "tier": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "pro-10",
+        "cust_id": "CUST-10",
+        "discount_pct": "0",
+        "tier": "standard",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "pro-11",
+        "cust_id": "CUST-11",
+        "discount_pct": "10",
+        "tier": "standard",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "pro-12",
+        "cust_id": "CUST-12",
+        "discount_pct": "4",
+        "tier": "standard",
+        "ts": "2026-11-18T08:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "marketing",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "marketing-v1",
+      "scope": {
+        "entityType": "audience_member"
+      },
+      "keys": {
+        "audience_member": [
+          "member_id"
+        ]
+      },
+      "fields": {
+        "member_id": {
+          "type": "id"
+        },
+        "discount": {
+          "type": "decimal"
+        },
+        "segment": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "mkt-10",
+        "member_id": "CUST-10",
+        "segment": "newsletter",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "mkt-11",
+        "member_id": "CUST-11",
+        "segment": "newsletter",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "mkt-12",
+        "member_id": "CUST-12",
+        "discount": "4",
+        "segment": "newsletter",
+        "ts": "2026-11-18T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-explicit-default",
+    "entityTypes": {
+      "member": {
+        "key": [
+          "cust_id"
+        ],
+        "sources": {
+          "profile": {
+            "entityType": "customer_profile",
+            "fieldMap": {
+              "discount_pct": "discount_pct"
+            }
+          },
+          "marketing": {
+            "entityType": "audience_member",
+            "fieldMap": {
+              "cust_id": "member_id",
+              "discount": "discount"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "marketing-discount-eq-profile",
+        "version": 1,
+        "entityType": "member",
+        "status": "approved",
+        "statement": {
+          "op": "and",
+          "args": [
+            {
+              "op": "or",
+              "args": [
+                {
+                  "op": "present",
+                  "args": [
+                    {
+                      "field": "discount",
+                      "source": "marketing"
+                    }
+                  ]
+                },
+                {
+                  "op": "eq",
+                  "args": [
+                    {
+                      "authority": "discount_pct"
+                    },
+                    {
+                      "lit": {
+                        "t": "dec",
+                        "v": "0"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "op": "or",
+              "args": [
+                {
+                  "op": "absent",
+                  "args": [
+                    {
+                      "field": "discount",
+                      "source": "marketing"
+                    }
+                  ]
+                },
+                {
+                  "op": "eq",
+                  "args": [
+                    {
+                      "field": "discount",
+                      "source": "marketing"
+                    },
+                    {
+                      "authority": "discount_pct"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "profile",
+          "marketing"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "member",
+        "field": "discount_pct",
+        "source": "profile",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "member:CUST-10": "MATCHED",
+      "member:CUST-11": "CONFIRMED_MISMATCH",
+      "member:CUST-12": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "The statement tests absence explicitly: CUST-10 omits the field with profile 0 (holds); CUST-11 omits it with profile 10, so the first conjunct is false and the statement is false whatever the second (violated, after the window, both sources complete); CUST-12 is present and equal."
+  },
+  "baseline": {
+    "entityType": "member",
+    "left": {
+      "key": [
+        "cust_id"
+      ],
+      "value": "discount_pct"
+    },
+    "right": {
+      "key": [
+        "member_id"
+      ],
+      "value": "discount"
+    }
+  }
+}
