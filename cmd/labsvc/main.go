@@ -6,6 +6,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -15,6 +17,19 @@ import (
 )
 
 func main() {
+	srv, err := newServer()
+	if err != nil {
+		slog.Error(err.Error())
+		os.Exit(2)
+	}
+	if err := srv.ListenAndServe(); err != nil {
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
+
+// newServer configures the fixture lab server from the environment.
+func newServer() (*http.Server, error) {
 	addr := os.Getenv("SF_LAB_LISTEN")
 	if addr == "" {
 		addr = "127.0.0.1:8099"
@@ -25,19 +40,13 @@ func main() {
 	}
 	mk, ok := lab.Fixtures()[name]
 	if !ok {
-		slog.Error("unknown lab fixture", "fixture", name)
-		os.Exit(2)
+		return nil, fmt.Errorf("unknown lab fixture %q", name)
 	}
 	secret := os.Getenv("SF_LAB_SECRET")
 	if len(secret) < 16 {
-		slog.Error("SF_LAB_SECRET (at least 16 bytes) is required: lab calls are authenticated per trial")
-		os.Exit(2)
+		return nil, errors.New("SF_LAB_SECRET (at least 16 bytes) is required: lab calls are authenticated per trial")
 	}
 	p := mk()
 	slog.Info("lab fixture listening", "addr", addr, "profile", p.Name, "fixture_version", p.FixtureVersion)
-	srv := &http.Server{Addr: addr, Handler: lab.NewFixture(p, []byte(secret)), ReadHeaderTimeout: 5 * time.Second}
-	if err := srv.ListenAndServe(); err != nil {
-		slog.Error("fatal", "err", err)
-		os.Exit(1)
-	}
+	return &http.Server{Addr: addr, Handler: lab.NewFixture(p, []byte(secret)), ReadHeaderTimeout: 5 * time.Second}, nil
 }
