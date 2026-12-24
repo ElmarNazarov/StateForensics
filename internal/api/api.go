@@ -357,5 +357,6 @@ func (s *Server) routes(r chi.Router) {
 		r.Post("/schedules/{schedule}/revoke", s.revokeSchedule)
 		r.Get("/alerts", s.listAlerts)
 		r.Get("/alerts/stream", s.alertStream)
+		s.surfaceRoutes(r)
 	})
 }

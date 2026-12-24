@@ -621,6 +621,16 @@ type Reconciliation struct {
 	ResultDigest   string `json:"result_digest,omitempty"`
 	LineageDigest  string `json:"lineage_digest,omitempty"`
 	PreviousDigest string `json:"previous_digest,omitempty"`
+	// ResumedFrom is the failed or cancelled reconciliation this run resumes (same rule set,
+	// cutoff and pinned knowledge time, submitted as a new job).
+	ResumedFrom string `json:"resumed_from,omitempty"`
+	// Review is a human sign-off of a completed run's result (accept or reject), made by a
+	// reviewer other than the run's creator unless the project allows self-approval.
+	Review        string     `json:"review,omitempty"`
+	ReviewedBy    string     `json:"reviewed_by,omitempty"`
+	ReviewedAt    *time.Time `json:"reviewed_at,omitempty"`
+	ReviewComment string     `json:"review_comment,omitempty"`
+	ReviewSelf    bool       `json:"review_self_approved,omitempty"`
 }
 
 // FindingRecord is one finding revision (a chain node). Its identity and Finding (the body
@@ -726,6 +736,10 @@ type RecoveryPlan struct {
 	LiveWarning      string          `json:"live_state_warning"`
 	// ManualProposals are manual-correction proposals for a reviewer: never executable.
 	ManualProposals json.RawMessage `json:"manual_proposals,omitempty"`
+	// Cancellation of the plan (state CANCELLED, terminal): who, when and why.
+	CancelledBy  string     `json:"cancelled_by,omitempty"`
+	CancelledAt  *time.Time `json:"cancelled_at,omitempty"`
+	CancelReason string     `json:"cancel_reason,omitempty"`
 }
 
 type LabTrial struct {
