@@ -27,7 +27,12 @@
 - Evidence graph: @xyflow/react, read-only (`apps/web/components/Timeline.tsx`), fed by the
   framework-free `apps/web/lib/flow.ts`. Meaning never depends on colour: edge strength is
   line style/width, evidence and missing events are shape plus accessible text, every node is
-  a keyboard button, and a table view carries the same data.
+  a keyboard button, and a table view carries the same data. Event nodes declare their
+  handles (`EVENT_HANDLES`) instead of relying on DOM measurement: @xyflow/react drops
+  measured handle bounds when the node objects are replaced right after mounting (the
+  hypotheses or a refetch arriving, a focus change) and then draws no edges at all, which
+  made the web-e2e edge check flaky. The e2e walkthrough also checks that edges stay drawn
+  while a node is focused and after Escape.
 - Rules screen shows the rule set's field mapping (`apps/web/lib/mapping.ts`) next to its
   approval, so the second reviewer sees what they approve (Source → Mapping step of SF-T-31).
 - Job-creating requests carry an Idempotency-Key that also works outside secure contexts

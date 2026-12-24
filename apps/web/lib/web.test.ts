@@ -5,7 +5,7 @@ import { CATEGORIES, meta, typedValue, short, findingExportable } from "./status
 import { layout, edgeStrength } from "./timeline.ts";
 import { divergenceNodes, linkedRows, type LinkedRow } from "./evidence.ts";
 import { ApiError, CSRF_HEADER, closeSession, currentSession, fetchBlob, idempotencyKey, openSession, queryKeyOf, sessionInit } from "./http.ts";
-import { toFlow, EDGE_STYLE } from "./flow.ts";
+import { toFlow, EDGE_STYLE, MARK } from "./flow.ts";
 import { mappingRows } from "./mapping.ts";
 import { chainCheck } from "./audit.ts";
 import { aiToggleBody } from "./ai.ts";
@@ -261,6 +261,28 @@ test("evidence graph: edge strength is carried by line style and width, never by
   const lanes = f.nodes.filter((n) => n.type === "lane").map((n) => n.data.label);
   assert.deepEqual(lanes, ["erp", "warehouse"]);
   for (const n of f.nodes) assert.equal(n.draggable, false, "the graph is a read-only view");
+});
+
+test("evidence graph: event nodes declare their handles, so edges never wait for a DOM measurement", () => {
+  // @xyflow/react draws an edge only when both end nodes have handle bounds. Measured bounds
+  // are lost when the node objects are replaced right after mounting (the hypotheses or a
+  // refetch arriving), which left the graph without edges; declared handles always count.
+  const f = toFlow(layout(timeline, graph), { highlight: [], focus: null });
+  const events = f.nodes.filter((n) => n.type === "event");
+  assert.ok(events.length > 0);
+  for (const n of events) {
+    const handles = n.handles ?? [];
+    const target = handles.find((h) => h.type === "target");
+    const source = handles.find((h) => h.type === "source");
+    assert.ok(target && source, `${n.id} declares a target and a source handle`);
+    assert.equal(target.position, "left");
+    assert.equal(source.position, "right");
+    // Same boxes as the rendered 1 px handles centred on the marker's left and right edges.
+    assert.deepEqual({ x: target.x, y: target.y, width: target.width, height: target.height }, { x: -0.5, y: MARK / 2 - 0.5, width: 1, height: 1 });
+    assert.deepEqual({ x: source.x, y: source.y, width: source.width, height: source.height }, { x: MARK - 0.5, y: MARK / 2 - 0.5, width: 1, height: 1 });
+  }
+  for (const n of f.nodes.filter((n) => n.type === "lane")) assert.equal(n.handles, undefined, "lanes take no edges");
+  for (const e of f.edges) assert.ok(events.some((n) => n.id === e.source) && events.some((n) => n.id === e.target), `edge ${e.id} joins two event nodes`);
 });
 
 test("evidence graph focus dims unrelated nodes and edges but keeps neighbours", () => {

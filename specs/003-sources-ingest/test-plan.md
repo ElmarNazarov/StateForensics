@@ -23,7 +23,7 @@ Positive, negative, missing-information and denial cases are covered where liste
 | SF-T-09 | verified | `crates/canonical/src/envelope.rs::redelivery_has_same_content_digest_but_distinct_delivery`<br>`crates/engine/tests/dispatch.rs::pipeline_s1_end_to_end`<br>`internal/service/knowledge_time_test.go::TestCrossBatchLedgerConflictQuarantinesAndBlocksAbsence` |
 | SF-T-10 | verified | `crates/canonical/src/envelope.rs::unknown_schema_version_is_quarantined`<br>`crates/canonical/src/envelope.rs::undeclared_field_is_quarantined`<br>`internal/service/sources_lifecycle_test.go::TestSchemaVersionAcceptedAfterApprovedRevisionQuarantinedBefore` |
 
-## Ingest quotas (D-16)
+## Ingest quotas (D-19)
 
 | Behaviour | Tests |
 |---|---|
@@ -42,3 +42,10 @@ Positive, negative, missing-information and denial cases are covered where liste
 | Requirement | Tests |
 |---|---|
 | SF-FR-06, SF-FR-09, SF-T-06 | `internal/sources/sources_test.go::TestStreamOutOfOrderOffsetsWithinAReadAreNoGap`<br>`internal/sources/sources_test.go::TestDebeziumMissingChangeInsideTransactionIsGap` |
+
+## Registration checks (added tests)
+
+| Requirement | Tests |
+|---|---|
+| SF-FR-02 | `internal/service/authz_hardening_test.go::TestValidateSpecRejectsUnknownClassifications`<br>`internal/service/authz_hardening_test.go::TestValidateSpecChecksScopePerAdapter` |
+| SF-T-02 | `internal/service/authz_hardening_test.go::TestValidateSpecRejectsUnknownClassifications`<br>`internal/service/authz_hardening_test.go::TestValidateSpecChecksScopePerAdapter` |

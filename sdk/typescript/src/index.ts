@@ -74,10 +74,13 @@ export interface APIToken {
   id: string; subject: string; scopes?: string[] | null; projects?: string[] | null; sources?: string[] | null; expires_at: string; created_at: string;
   /** "" for an API token, "session" for a browser session. */
   kind?: "" | "session"; parent_id?: string; origin?: string; revoked?: boolean; revoked_at?: string; revoked_by?: string;
+  /** Break-glass token an administrator issued for a project member, with its reason. */
+  impersonation?: boolean; reason?: string;
 }
 /** A newly issued token: `token` is the secret, shown once. */
 export interface TokenIssued { token: string; id: string; expires_at: string; scopes?: string[] | null; projects?: string[] | null; sources?: string[] | null }
-export interface TokenRequest { subject?: string; scopes?: string[]; projects?: string[]; sources?: string[]; ttl_hours?: number }
+/** `reason` is required when a global administrator issues a token for a human subject that is already a project member (break-glass impersonation: at most 24 hours, no evidence, export or approvals). */
+export interface TokenRequest { subject?: string; scopes?: string[]; projects?: string[]; sources?: string[]; ttl_hours?: number; reason?: string }
 /**
  * `trusted` is true only when the deployment's own key signed the bundle. A key passed to
  * `replay(zip, key)` is the caller's claim: a match is reported in `signer_matches_supplied_key`.
