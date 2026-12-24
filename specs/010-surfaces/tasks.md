@@ -10,3 +10,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SF-NFR-20 — verified (Keyboard-only walkthrough and axe-core WCAG 2.1 A/AA checks on every screen (CI job web-e2e); EN/RU dictionary and status glyphs unit-tested.)
 - [x] SF-T-31 — verified (Source, Mapping, Case and Recovery are reviewed keyboard-only against the real API, engine and lab fixture on an internal Docker network (CI job web-e2e).)
 - [x] SF-T-32 — verified (Parity across REST, CLI, SDKs and MCP runs in the CI job parity (just parity-test), not in just test.)
+
+## Regression fixes
+
+- [x] CLI `reconcile run --spec` reuses an approved rule set version whose spec matches apart from its version number, instead of approving a new version on every run (the server's rule hash covers the version) (SF-FR-34; `cmd/cli/rules_cli_test.go::TestCLIRulesReuseApprovedLocal`)

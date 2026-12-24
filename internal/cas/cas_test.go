@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,12 +129,31 @@ func casContract(t *testing.T, s Store, corrupt func(ns, digest string, b []byte
 
 func TestFSContract(t *testing.T) {
 	f := FS{Root: t.TempDir()}
-	casContract(t, f, func(ns, d string, b []byte) {
+	corrupt := func(ns, d string, b []byte) {
 		h := d[7:]
 		if err := os.WriteFile(filepath.Join(f.Root, ns, h[:2], h[2:]), b, 0o600); err != nil {
 			t.Fatal(err)
 		}
-	})
+	}
+	casContract(t, f, corrupt)
+	filePutContract(t, f, f, corrupt)
+	// Open streams an object and checks its digest at the end.
+	d, _ := f.Put(context.Background(), "sanitized", []byte("streamed object"))
+	rc, err := f.Open(context.Background(), "sanitized", d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil || string(b) != "streamed object" {
+		t.Fatalf("open: %q %v", b, err)
+	}
+	corrupt("sanitized", d, []byte("tampered"))
+	rc, _ = f.Open(context.Background(), "sanitized", d)
+	if _, err := io.ReadAll(rc); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("open of a tampered object: %v", err)
+	}
+	rc.Close()
 	// No temporary files are left behind.
 	_ = filepath.WalkDir(f.Root, func(p string, de os.DirEntry, err error) error {
 		if err == nil && strings.HasSuffix(p, ".tmp") {
@@ -163,12 +183,41 @@ func TestS3Contract(t *testing.T) {
 	if err := s.client.MakeBucket(ctx, bucket, minio.MakeBucketOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	casContract(t, s, func(ns, d string, b []byte) {
+	corrupt := func(ns, d string, b []byte) {
 		k, _ := s.key(ns, d)
 		if _, err := s.client.PutObject(ctx, bucket, k, bytes.NewReader(b), int64(len(b)), minio.PutObjectOptions{}); err != nil {
 			t.Fatal(err)
 		}
-	})
+	}
+	casContract(t, s, corrupt)
+	filePutContract(t, s, s, corrupt)
+}
+
+// filePutContract: PutFile stores a file under the digest Put gives its bytes, is a no-op for
+// an identical object and refuses to cover a corrupted one (SF-NFR-01 streamed artifacts).
+func filePutContract(t *testing.T, fp FilePutter, s Store, corrupt func(ns, d string, b []byte)) {
+	t.Helper()
+	ctx := context.Background()
+	body := bytes.Repeat([]byte("finding line\n"), 10000)
+	src := filepath.Join(t.TempDir(), "findings.jsonl")
+	if err := os.WriteFile(src, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, n, err := fp.PutFile(ctx, "sanitized", src)
+	if err != nil || n != int64(len(body)) || d != Digest(body) {
+		t.Fatalf("PutFile: %s %d %v", d, n, err)
+	}
+	got, err := s.Get(ctx, "sanitized", d)
+	if err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("get after PutFile: %v", err)
+	}
+	if d2, _, err := fp.PutFile(ctx, "sanitized", src); err != nil || d2 != d {
+		t.Fatalf("repeated PutFile: %s %v", d2, err)
+	}
+	corrupt("sanitized", d, []byte("tampered"))
+	if _, _, err := fp.PutFile(ctx, "sanitized", src); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("PutFile over a corrupted object: %v", err)
+	}
 }
 
 func TestParseS3Endpoint(t *testing.T) {
