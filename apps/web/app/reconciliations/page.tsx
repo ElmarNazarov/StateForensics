@@ -1,19 +1,68 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useState } from "react";
-import { ApiError, call, proj, useGet, useSubject } from "@/lib/api";
+import { Suspense, useState, type ReactNode } from "react";
+import { ApiError, call, proj, useGet, useInvalidate, useSubject } from "@/lib/api";
 import { fmtTime, useI18n } from "@/lib/i18n";
 import type { Key } from "@/lib/dict";
-import { scheduleActions, scheduleBody, scheduleState, selfReview, type ScheduleState } from "@/lib/review";
+import { runActions, scheduleActions, scheduleBody, scheduleState, selfReview, type ScheduleState } from "@/lib/review";
 import type { Tone } from "@/lib/status";
 import { ProjectPage, qs } from "@/components/ProjectPage";
-import { ConfirmAction, Empty, ErrorNote, Id, JobButton, KV, Load, Section, StateBadge } from "@/components/ui";
+import { ConfirmAction, DecisionAction, Empty, ErrorNote, Id, JobButton, KV, Load, Section, StateBadge } from "@/components/ui";
 import { Summary, type Rec } from "@/components/Summary";
+
+/**
+ * Review of a completed run (accept or reject with a comment; four eyes; final) and resume of a
+ * failed or cancelled one (a new run with the same rule set, cutoff and knowledge time).
+ */
+function RunActions({ p, r, onChange }: { p: string; r: Rec; onChange: () => void }) {
+  const { t, lang } = useI18n();
+  const me = useSubject();
+  const can = runActions(r);
+  const decide = (decision: "accept" | "reject") => async (comment: string) => {
+    await call("POST", proj(p, "reconciliations", r.id, "review"), { decision, comment: comment.trim() || undefined });
+    onChange();
+  };
+  const hint = selfReview(me, r.created_by) ? t("selfReviewHint") : undefined;
+  return (
+    <Section title={t("reviewRun")} id="run-review">
+      <p className="help">{t("reviewRunHelp")}</p>
+      <p role="status">
+        {r.review ? (
+          <>
+            <StateBadge
+              tone={r.review === "accepted" ? "ok" : "bad"}
+              glyph={r.review === "accepted" ? "✓" : "✕"}
+              text={r.review === "accepted" ? t("run_accepted") : t("run_rejected")}
+            />{" "}
+            <span className="dim">
+              {t("reviewedBy")} <code className="mono">{r.reviewed_by}</code> · {fmtTime(r.reviewed_at, lang)}
+            </span>
+            {r.review_comment ? <span className="dim"> · {r.review_comment}</span> : null}
+          </>
+        ) : (
+          <span className="dim">{t("runNotReviewed")}</span>
+        )}
+      </p>
+      <div className="row">
+        {can.review ? (
+          <>
+            <DecisionAction label={t("acceptRun")} explain={<p>{t("reviewRunHelp")}</p>} hint={hint} run={decide("accept")} />
+            <DecisionAction danger label={t("rejectRun")} explain={<p>{t("reviewRunHelp")}</p>} hint={hint} run={decide("reject")} />
+          </>
+        ) : null}
+        {can.resume ? <JobButton label={t("resumeRun")} path={proj(p, "reconciliations", r.id, "resume")} onDone={onChange} /> : null}
+      </div>
+      {can.resume ? <p className="help">{t("resumeRunHelp")}</p> : null}
+    </Section>
+  );
+}
 
 function Detail({ p, id }: { p: string; id: string }) {
   const { t, lang } = useI18n();
   const q = useGet<Rec>(proj(p, "reconciliations", id));
+  // The run list and every run share the key prefix: a resumed run appears in the list too.
+  const invalidate = useInvalidate();
   return (
     <Load q={q}>
       {(r) => (
@@ -25,8 +74,10 @@ function Detail({ p, id }: { p: string; id: string }) {
               [t("finished"), fmtTime(r.finished_at, lang)],
               [t("rule"), <Id v={r.rule_hash} />],
               ["Digest", <Id v={r.digest} />],
+              ...(r.resumed_from ? ([[t("resumedFrom"), <Id key="rf" v={r.resumed_from} keep={16} />]] as [string, ReactNode][]) : []),
             ]}
           />
+          <RunActions p={p} r={r} onChange={() => void invalidate(proj(p, "reconciliations"))} />
           <div className="section">
             <Summary p={p} rec={r} />
           </div>

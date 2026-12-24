@@ -185,6 +185,64 @@ export function experimentApprovalBody(kind: string, decision: "approve" | "reje
   return { hypothesis_kind: kind, decision, comment: comment.trim() };
 }
 
+// ---- reconciliation runs: review and resume ------------------------------------------------
+
+export interface RunLike {
+  state: string;
+  review?: string;
+}
+
+/** Review: a COMPLETED run not yet reviewed (a review is final). Resume: a FAILED or CANCELLED run. */
+export function runActions(r: RunLike): { review: boolean; resume: boolean } {
+  return { review: r.state === "COMPLETED" && !r.review, resume: r.state === "FAILED" || r.state === "CANCELLED" };
+}
+
+// ---- recovery plans: cancel ---------------------------------------------------------------
+
+export const PLAN_CANCELLED = "CANCELLED";
+
+/** A cancelled plan is terminal: nothing can be approved, rehearsed or cancelled again. */
+export function planActions(pl: { state: string; approved_by?: string }): { approve: boolean; rehearse: boolean; cancel: boolean } {
+  const live = pl.state !== PLAN_CANCELLED;
+  return { approve: live && !pl.approved_by, rehearse: live && !!pl.approved_by, cancel: live };
+}
+
+// ---- entity views across sources ------------------------------------------------------------
+
+/**
+ * Why there is no entity view: the entity is not in that run (not_found), the run's frozen
+ * inputs can no longer be reproduced (inconclusive) or the run is not completed (not_completed).
+ * Each is shown as such, never as an empty or matching view.
+ */
+export function entityViewProblem(e: Problem): "not_found" | "inconclusive" | "not_completed" | null {
+  if (e.code === "NOT_FOUND" || e.status === 404) return "not_found";
+  if (e.code === "INCONCLUSIVE") return "inconclusive";
+  if (e.code === "CONFLICT") return "not_completed";
+  return null;
+}
+
+/** API path of an entity's views in one reconciliation (the logical id is one escaped segment). */
+export function entityViewsPath(project: string, logicalId: string, reconciliation?: string): string {
+  const base = `/v1/projects/${encodeURIComponent(project)}/entities/${encodeURIComponent(logicalId)}/views`;
+  return reconciliation ? `${base}?reconciliation=${encodeURIComponent(reconciliation)}` : base;
+}
+
+// ---- rule components ----------------------------------------------------------------------
+
+export interface ComponentLike {
+  version: number;
+  hash: string;
+}
+
+/**
+ * Per version (ascending), whether the component differs from the previous version of the same
+ * rule set: "first" for the first version, then "changed" or "same" by content hash.
+ */
+export function componentChanges<C extends ComponentLike>(items: C[]): (C & { change: "first" | "changed" | "same" })[] {
+  const sorted = [...items].sort((a, b) => a.version - b.version);
+  return sorted.map((c, i) => ({ ...c, change: i === 0 ? "first" : c.hash === sorted[i - 1].hash ? "same" : "changed" }));
+}
+
 // ---- source spec revisions -----------------------------------------------------------------
 
 export function revisionApprovable(r: { status: string }): boolean {

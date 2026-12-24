@@ -12,6 +12,11 @@ import { aiToggleBody } from "./ai.ts";
 import {
   attestBody,
   candidateGroups,
+  componentChanges,
+  entityViewProblem,
+  entityViewsPath,
+  planActions,
+  runActions,
   externalIdText,
   DISPOSITIONS,
   experimentAllowed,
@@ -421,8 +426,47 @@ test("finding review: the API's dispositions; experiments only for mismatches", 
   assert.equal(revisionApprovable({ status: "superseded" }), false);
 });
 
+test("run review is offered once for completed runs; resume only for failed or cancelled runs", () => {
+  assert.deepEqual(runActions({ state: "COMPLETED" }), { review: true, resume: false });
+  assert.deepEqual(runActions({ state: "COMPLETED", review: "accepted" }), { review: false, resume: false }, "a review is final");
+  assert.deepEqual(runActions({ state: "FAILED" }), { review: false, resume: true });
+  assert.deepEqual(runActions({ state: "CANCELLED" }), { review: false, resume: true });
+  assert.deepEqual(runActions({ state: "RUNNING" }), { review: false, resume: false });
+});
+
+test("a cancelled plan is terminal: no approval, rehearsal or second cancel", () => {
+  assert.deepEqual(planActions({ state: "PROPOSED" }), { approve: true, rehearse: false, cancel: true });
+  assert.deepEqual(planActions({ state: "APPROVED_FOR_LAB", approved_by: "r" }), { approve: false, rehearse: true, cancel: true });
+  assert.deepEqual(planActions({ state: "CANCELLED", approved_by: "r" }), { approve: false, rehearse: false, cancel: false });
+});
+
+test("entity views: missing and irreproducible views are named, the logical id is one path segment", () => {
+  assert.equal(entityViewProblem({ status: 404, code: "NOT_FOUND", detail: "not found" }), "not_found");
+  assert.equal(entityViewProblem({ status: 409, code: "INCONCLUSIVE", detail: "inputs changed" }), "inconclusive");
+  assert.equal(entityViewProblem({ status: 409, code: "CONFLICT", detail: "run is FAILED" }), "not_completed");
+  assert.equal(entityViewProblem({ status: 500, code: "INTERNAL_ERROR", detail: "x" }), null);
+  assert.equal(entityViewsPath("prj 1", "order_line:10482|1", "rec_1"), "/v1/projects/prj%201/entities/order_line%3A10482%7C1/views?reconciliation=rec_1");
+  assert.equal(entityViewsPath("p", "a:b/c"), "/v1/projects/p/entities/a%3Ab%2Fc/views");
+});
+
+test("rule components: each version is marked first, changed or same against the previous one", () => {
+  const out = componentChanges([
+    { version: 3, hash: "h2" },
+    { version: 1, hash: "h1" },
+    { version: 2, hash: "h1" },
+  ]);
+  assert.deepEqual(
+    out.map((c) => [c.version, c.change]),
+    [
+      [1, "first"],
+      [2, "same"],
+      [3, "changed"],
+    ],
+  );
+});
+
 test("every review string exists in both languages", () => {
-  for (const k of ["fourEyesRefusal", "conflictRefusal", "identityReview", "schedules", "acceptedLoss", "specRevisions", "experiments", "findingReview"] as const) {
+  for (const k of ["reviewRun", "resumeRun", "cancelPlan", "entityAcrossSources", "ruleComponents", "fourEyesRefusal", "conflictRefusal", "identityReview", "schedules", "acceptedLoss", "specRevisions", "experiments", "findingReview"] as const) {
     assert.ok(en[k] && ru[k], k);
   }
 });
