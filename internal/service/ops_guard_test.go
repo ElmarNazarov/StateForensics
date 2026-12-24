@@ -365,10 +365,10 @@ func TestGuardPluginRegistryFailures(t *testing.T) {
 		t.Fatalf("plugins: %+v", ps)
 	}
 	f.fail("List", storage.KPlugin, 0)
-	if _, err := svc.LabPlugin(context.Background(), "guard.action@1"); !guardIsInjected(err) {
+	if _, err := svc.LabPlugin(context.Background(), "p1", "guard.action@1"); !guardIsInjected(err) {
 		t.Fatalf("lab plugin list failure: %v", err)
 	}
-	if _, err := svc.LabPlugin(context.Background(), "guard.action@1"); code(err) != service.CodeNotFound {
+	if _, err := svc.LabPlugin(context.Background(), "p1", "guard.action@1"); code(err) != service.CodeNotFound {
 		t.Fatalf("no lab plugin for the action: %v", err)
 	}
 	hostless := svc.Plugins
