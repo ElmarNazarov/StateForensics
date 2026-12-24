@@ -9,6 +9,22 @@ import { toFlow, EDGE_STYLE } from "./flow.ts";
 import { mappingRows } from "./mapping.ts";
 import { chainCheck } from "./audit.ts";
 import { aiToggleBody } from "./ai.ts";
+import {
+  attestBody,
+  candidateGroups,
+  DISPOSITIONS,
+  experimentAllowed,
+  experimentApprovalBody,
+  gapActions,
+  gapReview,
+  isRFC3339,
+  refusal,
+  revisionApprovable,
+  scheduleActions,
+  scheduleBody,
+  scheduleState,
+  selfReview,
+} from "./review.ts";
 
 test("Russian dictionary has exactly the English keys, none empty", () => {
   assert.deepEqual(Object.keys(ru).sort(), Object.keys(en).sort());
@@ -291,5 +307,116 @@ test("evidence graph marks the divergence point, unordered and flagged entries i
   for (const n of ev) {
     assert.equal(typeof n.data.unordered, "boolean");
     assert.ok(Array.isArray(n.data.flags));
+  }
+});
+
+// SF-FR-33 / SF-T-31: review and approval flows in the console match the API and CLI.
+
+test("four-eyes refusals are recognised from the server's problem, never guessed", () => {
+  const four = [
+    { status: 403, code: "POLICY_DENIED", detail: "reviewer must differ from the author" },
+    { status: 403, code: "POLICY_DENIED", detail: "schedule approver must differ from its creator" },
+    { status: 403, code: "POLICY_DENIED", detail: "a source revision must be approved by a member other than its author" },
+    { status: 403, code: "POLICY_DENIED", detail: "source approval must come from a member other than its registrant" },
+    { status: 403, code: "APPROVAL_REQUIRED", detail: "four eyes: the attestation must be approved by a different subject than its requester" },
+  ];
+  for (const p of four) assert.equal(refusal(p), "four_eyes", p.detail);
+  assert.equal(refusal({ status: 403, code: "PERMISSION_DENIED", detail: "role reviewer may not source.approve" }), null, "a missing role is not four eyes");
+  assert.equal(refusal({ status: 403, code: "POLICY_DENIED", detail: "source is revoked" }), null);
+  assert.equal(refusal({ status: 409, code: "CONFLICT", detail: "candidate already rejected" }), "conflict");
+  assert.equal(refusal({ status: 400, code: "UNSUPPORTED", detail: "lab profile compose-demo@1 has no typed fault that tests hypothesis timing_only" }), "unsupported");
+  assert.equal(refusal({ status: 500, code: "INTERNAL_ERROR", detail: "x" }), null);
+  assert.equal(selfReview("alice", "alice"), true);
+  assert.equal(selfReview("alice", "bob"), false);
+  assert.equal(selfReview("", ""), false, "an unknown actor is not a self-review");
+});
+
+test("schedule state and actions: only pending or suspended schedules can be approved; revoked is final", () => {
+  const s = { approved: false, revoked: false, runs_used: 0, budget_runs: 3 };
+  assert.equal(scheduleState(s), "pending");
+  assert.deepEqual(scheduleActions(s), { approve: true, revoke: true });
+  assert.equal(scheduleState({ ...s, approved: true }), "approved");
+  assert.deepEqual(scheduleActions({ ...s, approved: true }), { approve: false, revoke: true });
+  assert.equal(scheduleState({ ...s, approved: true, runs_used: 3 }), "exhausted");
+  assert.equal(scheduleState({ ...s, approved: true, suspended: true }), "suspended");
+  assert.deepEqual(scheduleActions({ ...s, approved: true, suspended: true }), { approve: true, revoke: true });
+  assert.deepEqual(scheduleActions({ ...s, approved: true, revoked: true }), { approve: false, revoke: false });
+  assert.deepEqual(scheduleBody("rs_1", "60", "24").body, { ruleset_id: "rs_1", interval_seconds: 3600, budget_runs: 24 });
+  assert.deepEqual(scheduleBody("", "0", "0").errors, ["ruleset_id", "interval_seconds", "budget_runs"]);
+  assert.deepEqual(scheduleBody("rs_1", "44641", "1").errors, ["interval_seconds"], "at most 31 days");
+  assert.deepEqual(scheduleBody("rs_1", "1.5", "100001").errors, ["interval_seconds", "budget_runs"]);
+});
+
+test("gap review: an attested loss is never shown as closed, and only a pending request can be approved", () => {
+  const open = { resolved: false };
+  assert.equal(gapReview(open), "open");
+  assert.deepEqual(gapActions(open), { request: true, approve: false, close: true });
+  const requested = { resolved: false, attestation: { requested_by: "owner" } };
+  assert.equal(gapReview(requested), "attestation_requested");
+  assert.deepEqual(gapActions(requested), { request: true, approve: true, close: true });
+  const accepted = { resolved: true, attestation: { requested_by: "owner", approved_by: "admin", approved_at: "2026-12-20T00:00:00Z" } };
+  assert.equal(gapReview(accepted), "accepted_loss", "resolved by attestation is an accepted loss, not a closed gap");
+  assert.deepEqual(gapActions(accepted), { request: false, approve: false, close: false });
+  assert.equal(gapReview({ resolved: true, closed_at: "2026-12-20T00:00:00Z" }), "closed");
+});
+
+test("attestation body: evidence and an RFC 3339 loss window are required", () => {
+  assert.ok(isRFC3339("2026-12-19T12:00:00Z"));
+  assert.ok(isRFC3339("2026-12-19T12:00:00.5+03:00"));
+  assert.ok(!isRFC3339("2026-12-19 12:00"));
+  assert.ok(!isRFC3339("2026-13-45T99:00:00Z"));
+  assert.deepEqual(attestBody({ evidence: " ", lossFrom: "yesterday" }).errors, ["evidence", "loss_from"]);
+  assert.deepEqual(attestBody({ evidence: "e", lossFrom: "2026-12-19T12:00:00Z", lossTo: "2026-12-18T12:00:00Z" }).errors, ["loss_to"]);
+  assert.deepEqual(attestBody({ evidence: " ticket 42 ", note: " ", lossFrom: "2026-12-19T12:00:00Z", lossTo: "" }).body, {
+    evidence: "ticket 42",
+    loss_from: "2026-12-19T12:00:00Z",
+  });
+  assert.deepEqual(attestBody({ evidence: "e", note: "n", lossFrom: "2026-12-19T12:00:00Z", lossTo: "2026-12-20T00:00:00Z" }).body, {
+    evidence: "e",
+    loss_from: "2026-12-19T12:00:00Z",
+    loss_to: "2026-12-20T00:00:00Z",
+    note: "n",
+  });
+});
+
+test("match candidates: pending ones grouped per unresolved record, best score first; decided ones leave the queue", () => {
+  const c = (id: string, ref: string, lid: string, score: number, decision = "pending") => ({
+    id,
+    record_ref: ref,
+    source: ref.split(":")[0],
+    external_id: ref.split(":")[1],
+    entity_type: "order_line",
+    logical_id: lid,
+    score,
+    decision,
+  });
+  const groups = candidateGroups([
+    c("m1", "warehouse:so-501", "order_line:SO-502|1", 0.96),
+    c("m2", "warehouse:so-501", "order_line:SO-501|1", 1),
+    c("m3", "erp:X-1", "order_line:X-1|1", 0.95, "rejected"),
+    c("m4", "erp:A-1", "order_line:A-1|1", 0.91),
+  ]);
+  assert.deepEqual(
+    groups.map((g) => [g.source, g.externalId, g.candidates.map((x) => x.id)]),
+    [
+      ["erp", "A-1", ["m4"]],
+      ["warehouse", "so-501", ["m2", "m1"]],
+    ],
+  );
+});
+
+test("finding review: the API's dispositions; experiments only for mismatches", () => {
+  assert.deepEqual([...DISPOSITIONS], ["confirmed", "false_positive", "expected_difference", "needs_rule_change", "acknowledged"]);
+  assert.equal(experimentAllowed("CONFIRMED_MISMATCH"), true);
+  assert.equal(experimentAllowed("POSSIBLE_MISMATCH"), true);
+  assert.equal(experimentAllowed("SOURCE_GAP"), false);
+  assert.deepEqual(experimentApprovalBody("timing_only", "reject", " no "), { hypothesis_kind: "timing_only", decision: "reject", comment: "no" });
+  assert.equal(revisionApprovable({ status: "proposed" }), true);
+  assert.equal(revisionApprovable({ status: "superseded" }), false);
+});
+
+test("every review string exists in both languages", () => {
+  for (const k of ["fourEyesRefusal", "conflictRefusal", "identityReview", "schedules", "acceptedLoss", "specRevisions", "experiments", "findingReview"] as const) {
+    assert.ok(en[k] && ru[k], k);
   }
 });

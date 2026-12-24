@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Suspense, useState } from "react";
+import { Suspense, useId, useState } from "react";
 import { ApiError, call, proj, useGet, useInvalidate } from "@/lib/api";
+import { DISPOSITIONS, experimentAllowed, experimentApprovalBody, type Disposition } from "@/lib/review";
 import { fmtTime, useI18n } from "@/lib/i18n";
 import { findingExportable, meta, typedValue } from "@/lib/status";
 import type { GraphEdge, GraphNode, TimelineNode } from "@/lib/timeline";
@@ -11,7 +12,7 @@ import { divergenceNodes, linkedRows, type Divergence, type LinkedImpact } from 
 import type { Key } from "@/lib/dict";
 import { ProjectPage, qs } from "@/components/ProjectPage";
 import { Timeline } from "@/components/Timeline";
-import { Empty, ErrorNote, Id, KV, Load, Section, Status } from "@/components/ui";
+import { ConfirmAction, DecisionAction, Empty, ErrorNote, Id, JobButton, KV, Load, Section, Status } from "@/components/ui";
 import type { FindingRec } from "@/lib/types";
 
 interface Hyp {
@@ -98,12 +99,150 @@ function Linked({ l }: { l: LinkedImpact }) {
   );
 }
 
-function Investigation({ p, id, highlight }: { p: string; id: string; highlight: string[] }) {
+interface Experiment {
+  id: string;
+  hypothesis_kind: string;
+  fault: string;
+  profile: string;
+  fixture_version: string;
+  status: string;
+  reproduced: boolean;
+  note: string;
+  created_by: string;
+  started_at: string;
+}
+
+/**
+ * Approve, reject or run a cause-injection experiment for one hypothesis. The approval is bound
+ * to the finding's signature, the hypothesis, the fault and the lab profile; the server picks
+ * the profile's fault for the hypothesis and refuses when the lab has none.
+ */
+function ExperimentReview({ p, id, kind, onRun }: { p: string; id: string; kind: string; onRun: () => void }) {
+  const { t } = useI18n();
+  const [last, setLast] = useState<{ decision: string; reviewer: string } | null>(null);
+  const decide = (decision: "approve" | "reject") => async (comment: string) => {
+    setLast(await call<{ decision: string; reviewer: string }>("POST", proj(p, "findings", id, "experiments", "approvals"), experimentApprovalBody(kind, decision, comment)));
+  };
+  return (
+    <div className="row experiment-review">
+      <DecisionAction label={t("approveExperiment")} explain={<p>{t("experimentsHelp")}</p>} run={decide("approve")} />
+      <DecisionAction danger label={t("rejectExperiment")} explain={<p>{t("experimentsHelp")}</p>} run={decide("reject")} />
+      <JobButton label={t("runExperiment")} path={proj(p, "findings", id, "experiments")} body={{ hypothesis_kind: kind }} onDone={onRun} />
+      {last ? (
+        <span role="status">
+          {t("decisionRecorded")}: <code className="mono">{last.decision}</code> ({last.reviewer})
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function Experiments({ p, id }: { p: string; id: string }) {
+  const { t, lang } = useI18n();
+  const q = useGet<{ items: Experiment[] }>(proj(p, "findings", id, "experiments"));
+  return (
+    <Section title={t("experiments")} id="experiments">
+      <p className="help">{t("experimentsHelp")}</p>
+      <Load q={q}>
+        {(d) =>
+          d.items.length === 0 ? (
+            <Empty>{t("noExperiments")}</Empty>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th scope="col">{t("hypotheses")}</th>
+                    <th scope="col">{t("fault")}</th>
+                    <th scope="col">{t("profile")}</th>
+                    <th scope="col">{t("state")}</th>
+                    <th scope="col">{t("started")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {d.items.map((x) => (
+                    <tr key={x.id}>
+                      <td>
+                        <code className="mono">{x.hypothesis_kind}</code>
+                      </td>
+                      <td>
+                        <code className="mono">{x.fault}</code>
+                      </td>
+                      <td>
+                        <code className="mono">{x.profile}</code> <span className="dim">{x.fixture_version}</span>
+                      </td>
+                      <td>
+                        <code className="mono">{x.status}</code>{" "}
+                        {x.status === "COMPLETED" ? <span className="nv">{x.reproduced ? t("reproduced") : t("notReproduced")}</span> : null}
+                        {x.note ? <div className="dim">{x.note}</div> : null}
+                      </td>
+                      <td>
+                        <code className="mono">{x.created_by}</code>
+                        <div className="dim">{fmtTime(x.started_at, lang)}</div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+      </Load>
+    </Section>
+  );
+}
+
+/** A reviewer's disposition of the finding (kept with it and in the audit trail). */
+function FindingReview({ p, f, onDone }: { p: string; f: FindingRec; onDone: () => void }) {
+  const { t } = useI18n();
+  const sel = useId();
+  const [disp, setDisp] = useState<Disposition>((DISPOSITIONS as readonly string[]).includes(f.review ?? "") ? (f.review as Disposition) : "confirmed");
+  return (
+    <Section title={t("findingReview")} id="review">
+      <p className="help">{t("findingReviewHelp")}</p>
+      <p role="status">
+        {f.review ? (
+          <>
+            {t("disposition")}: <strong>{t(`disp_${f.review}` as Key)}</strong>{" "}
+            <span className="dim">
+              ({t("reviewedBy")} <code className="mono">{f.reviewed_by}</code>)
+            </span>
+          </>
+        ) : (
+          <span className="dim">{t("notReviewed")}</span>
+        )}
+      </p>
+      <ConfirmAction
+        label={t("recordReview")}
+        explain={<p>{t("findingReviewHelp")}</p>}
+        run={async () => {
+          await call("POST", proj(p, "findings", f.id, "review"), { disposition: disp });
+          onDone();
+        }}
+      >
+        <div className="field">
+          <label htmlFor={sel}>{t("disposition")}</label>
+          <select id={sel} value={disp} onChange={(e) => setDisp(e.target.value as Disposition)}>
+            {DISPOSITIONS.map((d) => (
+              <option key={d} value={d}>
+                {t(`disp_${d}` as Key)}
+              </option>
+            ))}
+          </select>
+        </div>
+      </ConfirmAction>
+    </Section>
+  );
+}
+
+function Investigation({ p, id, highlight, category }: { p: string; id: string; highlight: string[]; category: string }) {
   const { t } = useI18n();
   const tl = useGet<TimelineNode[]>(proj(p, "findings", id, "timeline"));
   const graph = useGet<{ nodes: GraphNode[]; edges: GraphEdge[]; digest: string }>(proj(p, "findings", id, "graph"));
   const hyp = useGet<HypDoc>(proj(p, "findings", id, "hypotheses"));
+  const invalidate = useInvalidate();
   if (tl.error?.code === "NOT_FOUND") return <Empty>{t("notInvestigated")}</Empty>;
+  const experiments = experimentAllowed(category);
   const divergence = divergenceNodes(hyp.data?.divergence);
   return (
     <>
@@ -159,6 +298,7 @@ function Investigation({ p, id, highlight }: { p: string; id: string; highlight:
                           </div>
                         ) : null}
                       </div>
+                      {experiments ? <ExperimentReview p={p} id={id} kind={x.kind} onRun={() => void invalidate(proj(p, "findings", id, "experiments"))} /> : null}
                     </li>
                   ))}
                 </ol>
@@ -195,6 +335,7 @@ function Investigation({ p, id, highlight }: { p: string; id: string; highlight:
           )}
         </Load>
       </Section>
+      {experiments ? <Experiments p={p} id={id} /> : null}
     </>
   );
 }
@@ -348,7 +489,8 @@ function Case({ p, id }: { p: string; id: string }) {
               {findingExportable(f.category) ? null : <p className="dim">{t("exportUnavailable")}</p>}
               {err ? <ErrorNote error={err} /> : null}
             </Section>
-            <Investigation p={p} id={id} highlight={highlight} />
+            <FindingReview key={f.review ?? ""} p={p} f={f} onDone={() => q.reload()} />
+            <Investigation p={p} id={id} highlight={highlight} category={f.category} />
           </>
         );
       }}

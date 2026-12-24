@@ -6,6 +6,139 @@ import { fmtTime, useI18n } from "@/lib/i18n";
 import { ProjectPage } from "@/components/ProjectPage";
 import { ConfirmAction, Empty, ErrorNote, Id, Load, Section } from "@/components/ui";
 import { mappingRows } from "@/lib/mapping";
+import { candidateGroups } from "@/lib/review";
+
+interface Candidate {
+  id: string;
+  reconciliation_id: string;
+  entity_type: string;
+  record_ref: string;
+  source: string;
+  external_id: string;
+  logical_id: string;
+  score: number;
+  components: Record<string, number> | null;
+  reason: string;
+  decision: string;
+  reviewed_by?: string;
+}
+
+/**
+ * The ambiguity queue: records no key or crosswalk entry matched, with the fuzzy candidates
+ * the engine found. A score never decides; a reviewer accepts (approved crosswalk entry) or
+ * rejects each candidate.
+ */
+function IdentityQueue({ p }: { p: string }) {
+  const { t } = useI18n();
+  const q = useGet<{ items: Candidate[] }>(proj(p, "match-candidates"));
+  const decide = async (c: Candidate, decision: "accept" | "reject") => {
+    await call("POST", proj(p, "match-candidates", c.id, "review"), { decision });
+    q.reload();
+  };
+  return (
+    <Section title={t("identityReview")} id="identity">
+      <p className="help">{t("identityReviewHelp")}</p>
+      <Load q={q}>
+        {(d) => {
+          const groups = candidateGroups(d.items);
+          const decided = d.items.filter((c) => c.decision !== "pending");
+          return (
+            <>
+              {groups.length === 0 ? <Empty>{t("noCandidates")}</Empty> : null}
+              {groups.map((g) => (
+                <div key={g.recordRef} className="table-wrap section">
+                  <table className="table">
+                    <caption>
+                      {t("record")}: {g.source} <code className="mono">{g.externalId}</code> ({g.entityType})
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">{t("candidateEntity")}</th>
+                        <th scope="col">{t("score")}</th>
+                        <th scope="col">{t("reason")}</th>
+                        <th scope="col">{t("actions")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {g.candidates.map((c) => (
+                        <tr key={c.id}>
+                          <td>
+                            <code className="mono">{c.logical_id}</code>
+                          </td>
+                          <td className="num">
+                            {c.score.toFixed(3)}
+                            {c.components ? (
+                              <div className="dim">
+                                {Object.entries(c.components)
+                                  .map(([f, s]) => `${f} ${s.toFixed(2)}`)
+                                  .join(", ")}
+                              </div>
+                            ) : null}
+                          </td>
+                          <td>{c.reason}</td>
+                          <td>
+                            <div className="row">
+                              <ConfirmAction
+                                label={t("acceptCandidate")}
+                                explain={
+                                  <>
+                                    <p>{t("acceptCandidateHelp")}</p>
+                                    <p>
+                                      <code className="mono">{g.externalId}</code> → <code className="mono">{c.logical_id}</code>
+                                    </p>
+                                  </>
+                                }
+                                run={() => decide(c, "accept")}
+                              />
+                              <ConfirmAction danger label={t("rejectCandidate")} explain={<p>{t("rejectCandidateHelp")}</p>} run={() => decide(c, "reject")} />
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
+              {decided.length ? (
+                <div className="table-wrap section">
+                  <table className="table">
+                    <caption>{t("decidedCandidates")}</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">{t("record")}</th>
+                        <th scope="col">{t("candidateEntity")}</th>
+                        <th scope="col">{t("state")}</th>
+                        <th scope="col">{t("reviewedBy")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {decided.map((c) => (
+                        <tr key={c.id}>
+                          <td>
+                            {c.source} <code className="mono">{c.external_id}</code>
+                          </td>
+                          <td>
+                            <code className="mono">{c.logical_id}</code>
+                          </td>
+                          <td>
+                            <code className="mono">{c.decision}</code>
+                          </td>
+                          <td>
+                            <code className="mono">{c.reviewed_by}</code>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </>
+          );
+        }}
+      </Load>
+    </Section>
+  );
+}
 
 interface RuleSet {
   id: string;
@@ -145,6 +278,7 @@ function Rules({ p }: { p: string }) {
         <p className="help">{t("mappingHelp")}</p>
         <Load q={q}>{(d) => (d.items.length === 0 ? <Empty>{t("empty")}</Empty> : <>{d.items.map((r) => <Mapping key={r.id} r={r} />)}</>)}</Load>
       </Section>
+      <IdentityQueue p={p} />
       <Section title="RuleSpec v1 (JSON)" id="new">
         <form
           onSubmit={async (e) => {

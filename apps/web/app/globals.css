@@ -467,6 +467,10 @@ input.mono {
 .field {
   margin-bottom: 14px;
 }
+.field-wide textarea,
+.field-wide input {
+  width: 100%;
+}
 .help {
   font-size: var(--t-xs);
   color: var(--ink-2);
