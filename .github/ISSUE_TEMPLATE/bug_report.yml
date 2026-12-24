@@ -12,7 +12,7 @@ body:
     attributes:
       label: Version
       description: Commit SHA or release, and how you installed it (local CLI, Compose, Helm, image tag).
-      placeholder: "e245e96, Compose"
+      placeholder: "aa6b288, Compose"
     validations:
       required: true
   - type: input

@@ -11,7 +11,7 @@
     "kernel": "6.18.33.2-microsoft-standard-WSL2",
     "go": "go1.27.5",
     "engine_version": "0.9.0",
-    "commit": "5bf4cb7-dirty",
+    "commit": "e48e49e-dirty",
     "go_image": "golang:1.27",
     "rust_image": "rust:1.100-trixie",
     "metadata_store": "file (local personal mode)",

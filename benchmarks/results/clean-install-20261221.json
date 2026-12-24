@@ -6,7 +6,7 @@
   "source": {
     "repository": "https://github.com/ElmarNazarov/StateForensics",
     "ref": "main",
-    "commit": "688c76d23e8e5ad78c62316980b55dcada704514 2026-12-21T23:56:35+04:00"
+    "commit": "7771d98eaa9865edebb6230fb6bc8bf510d770a8 2026-12-21T23:56:35+04:00"
   },
   "environment": {
     "host": "Windows 11 with Git Bash (MINGW64), Docker Desktop",

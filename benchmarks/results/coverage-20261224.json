@@ -227,6 +227,6 @@
     "summarizer": "python 3.12.16 (x86_64)",
     "toolchains": "rust:1.100-trixie + cargo-llvm-cov 0.9.4, golang:1.27, node:22-bookworm, python:3.12-slim + coverage 7.18.0",
     "command": "just coverage-record",
-    "source_revision": "c7d5fa1"
+    "source_revision": "840e54b"
   }
 }

@@ -1,7 +1,7 @@
 # Independent AI-assisted audits of 2026-12-24
 
 Two read-only audits compared the master specification with the implementation on `main` at
-commit `298e8f9`. Each was run by an AI model in its own session, separately from the sessions
+commit `cb38b26`. Each was run by an AI model in its own session, separately from the sessions
 that wrote the code, and neither changed a repository file. They are recorded here as **review
 evidence**. They are not independent acceptance (SD-08): no person reviewed the requirements
 for this record, and no requirement is `accepted` because of them.
