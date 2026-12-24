@@ -292,3 +292,11 @@ bench-unseen-check: engine
 # Unit tests of the adapters/ and labs/ catalog drift check (scripts/spec/layout.py, run by spec-check).
 spec-layout-test:
     {{spec_run}} test_layout.py
+
+# Helm chart (team profile) on a throwaway kind cluster of 1 control plane + 3 workers with
+# Calico: spread across nodes, NetworkPolicy isolation of the lab and lab workers probed from
+# inside the pods, lab worker secret scope, and a killed worker node. Creates and deletes the
+# cluster itself (kind, kubectl, helm, jq on PATH).
+helm-multinode:
+    docker build -f deploy/docker/Dockerfile -t stateforensics:ci .
+    SF_IMAGE=stateforensics:ci SF_MN_REPORT=build/helm-multinode.json bash scripts/dev/helm-multinode.sh
