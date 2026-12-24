@@ -4,7 +4,9 @@
 // (approve scopes, pull snapshots, check the mapping, approve rules, reconcile, open the
 // case, walk the evidence graph, propose, approve, rehearse, verify) is done with the
 // keyboard, and each screen is checked with axe-core. Data is the synthetic erp-demo. The
-// reviewer also records a disposition of the case and decides on a cause-injection experiment;
+// reviewer also accepts the owner's reconciliation run, records a disposition of the case, reads
+// the entity across sources and decides on a cause-injection experiment; the owner finally
+// cancels the plan, which is then terminal;
 // no page may violate its Content-Security-Policy (no inline script runs unless hashed).
 
 import { readFileSync } from "node:fs";
@@ -146,6 +148,21 @@ test("keyboard-only review: Source → Mapping → Case → Recovery", async ({ 
   });
   await expect(page.locator(".page-head")).toContainText("APPROVED_FOR_LAB");
 
+  // --- Run review: a second person accepts the reconciliation the owner ran ---
+  await nav(page, t.reconciliations);
+  await press(page, page.getByRole("region", { name: t.reconciliations }).locator("tbody tr").first().getByRole("link"));
+  const runReview = page.getByRole("region", { name: t.reviewRun });
+  await expect(runReview.getByRole("status")).toContainText(t.runNotReviewed);
+  await confirmDialog(page, runReview.getByRole("button", { name: t.acceptRun }), t.acceptRun, async (pg) => {
+    await tabTo(pg, pg.getByRole("dialog", { name: t.acceptRun }).getByLabel(t.comment));
+    await pg.keyboard.type("totals checked against the ERP report");
+  });
+  await expect(runReview.getByRole("status")).toContainText(t.run_accepted);
+  await expect(runReview.getByRole("status")).toContainText("reviewer");
+  // A review is final: no second decision is offered.
+  await expect(runReview.getByRole("button", { name: t.rejectRun })).toHaveCount(0);
+  await expectAccessible(page, "run review");
+
   // --- Case review: the reviewer records a disposition and decides on a lab experiment ---
   await nav(page, t.findings);
   await press(page, page.getByRole("button", { name: /CONFIRMED_MISMATCH/ }));
@@ -160,6 +177,12 @@ test("keyboard-only review: Source → Mapping → Case → Recovery", async ({ 
   await expect(review.getByRole("status")).toContainText(t.disp_confirmed);
   await expect(review.getByRole("status")).toContainText("reviewer");
   await expectAccessible(page, "case review");
+  // The entity as each source sees it at the run's cutoff, with the events it comes from.
+  const entity = page.getByRole("region", { name: t.entityAcrossSources });
+  await expect(entity.getByRole("row", { name: /warehouse/ })).toContainText("W-1");
+  await expect(entity.getByRole("row", { name: /warehouse/ })).toContainText(t.present);
+  await expect(entity.getByRole("row", { name: /erp/ })).toBeVisible();
+  await expectAccessible(page, "entity across sources");
   // The example's hypotheses are rule hypotheses; the lab may have no fault that tests them.
   // Either the decision is recorded, or the refusal is shown and nothing claims an approval.
   const hyp = page.getByRole("region", { name: t.hypotheses });
@@ -192,5 +215,17 @@ test("keyboard-only review: Source → Mapping → Case → Recovery", async ({ 
   // The rehearsal ran in the lab only, so production still disagrees: never shown as fixed.
   await expect(page.getByRole("status").filter({ hasText: "MISMATCH" })).toContainText("STILL_MISMATCHED");
   await expectAccessible(page, "recovery after rehearsal");
+
+  // --- Withdraw the plan: cancelled is terminal, nothing can be rehearsed or approved ---
+  await confirmDialog(page, page.getByRole("button", { name: t.cancelPlan }), t.cancelPlan, async (pg) => {
+    await tabTo(pg, pg.getByRole("dialog", { name: t.cancelPlan }).getByLabel(t.reason));
+    await pg.keyboard.type("superseded by a corrected ERP order");
+  });
+  await expect(page.locator(".page-head")).toContainText("CANCELLED");
+  await expect(page.getByRole("status").filter({ hasText: t.planCancelled })).toContainText("owner");
+  await expect(page.getByRole("button", { name: t.rehearse })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: t.approveForLab })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: t.cancelPlan })).toHaveCount(0);
+  await expectAccessible(page, "cancelled plan");
   expect(csp, "Content-Security-Policy violations").toEqual([]);
 });
