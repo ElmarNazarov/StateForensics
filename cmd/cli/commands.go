@@ -198,7 +198,8 @@ func newRoot() *cobra.Command {
 		}
 	}
 	root.AddCommand(cmdInit(a), cmdDoctor(a), cmdProject(a), cmdToken(a), cmdSource(a), cmdSnapshot(a), cmdRules(a), cmdReconcile(a), cmdStatus(a), cmdFindings(a), cmdFinding(a), cmdCancel(a),
-		cmdExplain(a), cmdPlan(a), cmdApprove(a), cmdRehearse(a), cmdVerify(a), cmdManifest(a), cmdExperiment(a), cmdExport(a), cmdReplay(a), cmdDetokenize(a), cmdSchedule(a), cmdCrosswalk(a), cmdBackup(a), cmdRestore(a), cmdAudit(a), cmdKeygen(a))
+		cmdExplain(a), cmdPlan(a), cmdApprove(a), cmdRehearse(a), cmdVerify(a), cmdManifest(a), cmdExperiment(a), cmdExport(a), cmdReplay(a), cmdDetokenize(a), cmdSchedule(a), cmdCrosswalk(a), cmdBackup(a), cmdRestore(a), cmdAudit(a), cmdKeygen(a),
+		cmdEntity(a), cmdCancelPlan(a))
 	return root
 }
 
@@ -762,6 +763,7 @@ func cmdRules(a *app) *cobra.Command {
 		return nil
 	}}
 	c.AddCommand(apply, approve)
+	c.AddCommand(cmdRuleComponents(a)...)
 	return c
 }
 
@@ -844,7 +846,7 @@ func cmdReconcile(a *app) *cobra.Command {
 	run.Flags().StringVar(&failOn, "fail-on", "confirmed", "gate: confirmed|possible|none")
 	run.Flags().StringVar(&key, "idempotency-key", "", "idempotency key")
 	run.Flags().BoolVar(&noWait, "no-wait", false, "print the submitted job and return without waiting (no gate)")
-	c.AddCommand(run)
+	c.AddCommand(run, cmdReconcileResume(a), cmdReconcileReview(a))
 	return c
 }
 
