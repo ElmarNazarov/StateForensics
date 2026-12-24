@@ -17,20 +17,20 @@ import (
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-// svc1Code returns the service error code err maps to ("" for nil).
-func svc1Code(err error) string {
+// pathsCode returns the service error code err maps to ("" for nil).
+func pathsCode(err error) string {
 	if err == nil {
 		return ""
 	}
 	return AsError(err).Code
 }
 
-func svc1As(subject string) context.Context {
+func pathsAs(subject string) context.Context {
 	return auth.With(context.Background(), &auth.Principal{Subject: subject, Kind: "user"})
 }
 
-// svc1RuleSpec is a rule document that reads the given sources through one entity type.
-func svc1RuleSpec(t *testing.T, sources ...string) json.RawMessage {
+// pathsRuleSpec is a rule document that reads the given sources through one entity type.
+func pathsRuleSpec(t *testing.T, sources ...string) json.RawMessage {
 	t.Helper()
 	srcs := map[string]any{}
 	for _, s := range sources {
@@ -44,9 +44,9 @@ func svc1RuleSpec(t *testing.T, sources ...string) json.RawMessage {
 	return spec
 }
 
-// svc1SchedEnv is a project with an owner (alice), a developer (dev) and a reviewer (rev), an
+// pathsSchedEnv is a project with an owner (alice), a developer (dev) and a reviewer (rev), an
 // approved rule set reading source "erp", and an approved source "erp". Jobs are queued.
-type svc1SchedEnv struct {
+type pathsSchedEnv struct {
 	s       *Service
 	now     *time.Time
 	project string
@@ -54,47 +54,47 @@ type svc1SchedEnv struct {
 	src     domain.Source
 }
 
-func svc1NewSchedEnv(t *testing.T) *svc1SchedEnv {
+func pathsNewSchedEnv(t *testing.T) *pathsSchedEnv {
 	t.Helper()
 	s := newBareSvc(t)
 	now := time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC)
 	s.Now = func() time.Time { return now }
 	ctx := context.Background()
-	prj, err := s.CreateProject(svc1As("alice"), CreateProject{Name: "svc1-sched"})
+	prj, err := s.CreateProject(pathsAs("alice"), CreateProject{Name: "paths-sched"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for sub, role := range map[string]domain.Role{"dev": domain.RoleDeveloper, "rev": domain.RoleReviewer} {
-		if err := s.AddMember(svc1As("alice"), prj.ID, sub, role); err != nil {
+		if err := s.AddMember(pathsAs("alice"), prj.ID, sub, role); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rs := domain.RuleSet{ID: "rs_svc1", ProjectID: prj.ID, Name: "r", Version: 1, Status: "approved", Spec: svc1RuleSpec(t, "erp"), Hash: "h1", CreatedBy: "dev", CreatedAt: now}
+	rs := domain.RuleSet{ID: "rs_paths", ProjectID: prj.ID, Name: "r", Version: 1, Status: "approved", Spec: pathsRuleSpec(t, "erp"), Hash: "h1", CreatedBy: "dev", CreatedAt: now}
 	if err := s.Store.Put(ctx, storage.KRuleSet, prj.ID, rs.ID, rs); err != nil {
 		t.Fatal(err)
 	}
-	src := domain.Source{ID: "src_svc1", ProjectID: prj.ID, Spec: domain.SourceSpec{SourceID: "erp"}, Approved: true}
+	src := domain.Source{ID: "src_paths", ProjectID: prj.ID, Spec: domain.SourceSpec{SourceID: "erp"}, Approved: true}
 	if err := s.Store.Put(ctx, storage.KSource, prj.ID, src.ID, src); err != nil {
 		t.Fatal(err)
 	}
-	return &svc1SchedEnv{s: s, now: &now, project: prj.ID, rs: rs, src: src}
+	return &pathsSchedEnv{s: s, now: &now, project: prj.ID, rs: rs, src: src}
 }
 
 // approved creates a schedule as dev and approves it as rev.
-func (e *svc1SchedEnv) approved(t *testing.T) domain.Schedule {
+func (e *pathsSchedEnv) approved(t *testing.T) domain.Schedule {
 	t.Helper()
-	sc, err := e.s.CreateSchedule(svc1As("dev"), e.project, ScheduleRequest{RuleSetID: e.rs.ID, IntervalSeconds: 60, BudgetRuns: 3})
+	sc, err := e.s.CreateSchedule(pathsAs("dev"), e.project, ScheduleRequest{RuleSetID: e.rs.ID, IntervalSeconds: 60, BudgetRuns: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sc, err = e.s.ApproveSchedule(svc1As("rev"), e.project, sc.ID)
+	sc, err = e.s.ApproveSchedule(pathsAs("rev"), e.project, sc.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return sc
 }
 
-func (e *svc1SchedEnv) schedule(t *testing.T, id string) domain.Schedule {
+func (e *pathsSchedEnv) schedule(t *testing.T, id string) domain.Schedule {
 	t.Helper()
 	var sc domain.Schedule
 	if err := e.s.Store.Get(context.Background(), storage.KSchedule, e.project, id, &sc); err != nil {
@@ -103,9 +103,9 @@ func (e *svc1SchedEnv) schedule(t *testing.T, id string) domain.Schedule {
 	return sc
 }
 
-func (e *svc1SchedEnv) auditCount(t *testing.T, action string) int {
+func (e *pathsSchedEnv) auditCount(t *testing.T, action string) int {
 	t.Helper()
-	evs, err := e.s.Audit(svc1As("alice"), e.project, 0, 0)
+	evs, err := e.s.Audit(pathsAs("alice"), e.project, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,16 +119,16 @@ func (e *svc1SchedEnv) auditCount(t *testing.T, action string) int {
 }
 
 // CreateSchedule validates authority, interval, budget and the rule set (SF-FR-37).
-func TestSvc1CreateScheduleValidation(t *testing.T) {
-	e := svc1NewSchedEnv(t)
-	dev := svc1As("dev")
+func TestPathsCreateScheduleValidation(t *testing.T) {
+	e := pathsNewSchedEnv(t)
+	dev := pathsAs("dev")
 	cases := []struct {
 		name string
 		ctx  context.Context
 		req  ScheduleRequest
 		want string
 	}{
-		{"non-member", svc1As("mallory"), ScheduleRequest{RuleSetID: e.rs.ID, IntervalSeconds: 60, BudgetRuns: 1}, CodeNotFound},
+		{"non-member", pathsAs("mallory"), ScheduleRequest{RuleSetID: e.rs.ID, IntervalSeconds: 60, BudgetRuns: 1}, CodeNotFound},
 		{"interval too short", dev, ScheduleRequest{RuleSetID: e.rs.ID, IntervalSeconds: 59, BudgetRuns: 1}, CodeInvalidInput},
 		{"interval too long", dev, ScheduleRequest{RuleSetID: e.rs.ID, IntervalSeconds: 31*24*3600 + 1, BudgetRuns: 1}, CodeInvalidInput},
 		{"zero budget", dev, ScheduleRequest{RuleSetID: e.rs.ID, IntervalSeconds: 60, BudgetRuns: 0}, CodeInvalidInput},
@@ -138,7 +138,7 @@ func TestSvc1CreateScheduleValidation(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := e.s.CreateSchedule(c.ctx, e.project, c.req)
-			if got := svc1Code(err); got != c.want {
+			if got := pathsCode(err); got != c.want {
 				t.Fatalf("code = %q (%v), want %q", got, err, c.want)
 			}
 		})
@@ -151,14 +151,14 @@ func TestSvc1CreateScheduleValidation(t *testing.T) {
 		t.Fatalf("created schedule: %+v", sc)
 	}
 	// A non-member cannot even learn that the project exists.
-	if _, err := e.s.ListSchedules(svc1As("mallory"), e.project); svc1Code(err) != CodeNotFound {
+	if _, err := e.s.ListSchedules(pathsAs("mallory"), e.project); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member listing schedules: %v", err)
 	}
 }
 
 // The schedule HMAC key comes from SF_SCHEDULE_SIGNING_KEY, else is derived from the bundle
 // signing seed, else is a key file under the data directory; malformed keys are refused.
-func TestSvc1ScheduleKeySources(t *testing.T) {
+func TestPathsScheduleKeySources(t *testing.T) {
 	key32 := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
 	short := base64.StdEncoding.EncodeToString([]byte("short"))
 	mk := func(cfg Config) *Service { s := newBareSvc(t); s.Cfg = cfg; return s }
@@ -217,7 +217,7 @@ func TestSvc1ScheduleKeySources(t *testing.T) {
 }
 
 // A truncated or garbled key file is reported, never silently replaced.
-func TestSvc1KeyFileUnreadableIsAnError(t *testing.T) {
+func TestPathsKeyFileUnreadableIsAnError(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "k.key")
 	if err := os.WriteFile(p, []byte(base64.StdEncoding.EncodeToString([]byte("tiny"))+"\r\n "), 0o600); err != nil {
 		t.Fatal(err)
@@ -236,16 +236,16 @@ func TestSvc1KeyFileUnreadableIsAnError(t *testing.T) {
 
 // Approval requires authority, an existing schedule, approved and unrevoked sources, a key
 // and an unrevoked schedule.
-func TestSvc1ApproveScheduleRefusals(t *testing.T) {
-	e := svc1NewSchedEnv(t)
-	sc, err := e.s.CreateSchedule(svc1As("dev"), e.project, ScheduleRequest{RuleSetID: e.rs.ID, IntervalSeconds: 60, BudgetRuns: 3})
+func TestPathsApproveScheduleRefusals(t *testing.T) {
+	e := pathsNewSchedEnv(t)
+	sc, err := e.s.CreateSchedule(pathsAs("dev"), e.project, ScheduleRequest{RuleSetID: e.rs.ID, IntervalSeconds: 60, BudgetRuns: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.s.ApproveSchedule(svc1As("dev"), e.project, sc.ID); svc1Code(err) != CodePolicyDenied {
+	if _, err := e.s.ApproveSchedule(pathsAs("dev"), e.project, sc.ID); pathsCode(err) != CodePolicyDenied {
 		t.Fatalf("developer approving: %v", err)
 	}
-	if _, err := e.s.ApproveSchedule(svc1As("rev"), e.project, "sch_missing"); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := e.s.ApproveSchedule(pathsAs("rev"), e.project, "sch_missing"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("missing schedule: %v", err)
 	}
 	ctx := context.Background()
@@ -262,8 +262,8 @@ func TestSvc1ApproveScheduleRefusals(t *testing.T) {
 		if err := e.s.Store.Put(ctx, storage.KSource, e.project, src.ID, src); err != nil {
 			t.Fatal(err)
 		}
-		_, err := e.s.ApproveSchedule(svc1As("rev"), e.project, sc.ID)
-		if svc1Code(err) != CodeApprovalRequired || !strings.Contains(err.Error(), c.want) {
+		_, err := e.s.ApproveSchedule(pathsAs("rev"), e.project, sc.ID)
+		if pathsCode(err) != CodeApprovalRequired || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("source problem %s: %v", c.want, err)
 		}
 	}
@@ -271,20 +271,20 @@ func TestSvc1ApproveScheduleRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Revoked schedules cannot be re-approved.
-	if _, err := e.s.RevokeSchedule(svc1As("dev"), e.project, sc.ID); err != nil {
+	if _, err := e.s.RevokeSchedule(pathsAs("dev"), e.project, sc.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.s.ApproveSchedule(svc1As("rev"), e.project, sc.ID); svc1Code(err) != CodeConflict {
+	if _, err := e.s.ApproveSchedule(pathsAs("rev"), e.project, sc.ID); pathsCode(err) != CodeConflict {
 		t.Fatalf("approving a revoked schedule: %v", err)
 	}
 	// Without any signing key the approval fails before anything is stored.
-	sc2, err := e.s.CreateSchedule(svc1As("dev"), e.project, ScheduleRequest{RuleSetID: e.rs.ID, IntervalSeconds: 60, BudgetRuns: 3})
+	sc2, err := e.s.CreateSchedule(pathsAs("dev"), e.project, ScheduleRequest{RuleSetID: e.rs.ID, IntervalSeconds: 60, BudgetRuns: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.s.Cfg.DataDir = ""
 	e.s.schedKey = nil
-	if _, err := e.s.ApproveSchedule(svc1As("rev"), e.project, sc2.ID); err == nil || !strings.Contains(err.Error(), "no schedule signing key") {
+	if _, err := e.s.ApproveSchedule(pathsAs("rev"), e.project, sc2.ID); err == nil || !strings.Contains(err.Error(), "no schedule signing key") {
 		t.Fatalf("approval without key: %v", err)
 	}
 	if got := e.schedule(t, sc2.ID); got.Approved || got.Signature != "" {
@@ -293,13 +293,13 @@ func TestSvc1ApproveScheduleRefusals(t *testing.T) {
 }
 
 // Revoking cancels queued runs of that schedule only, is idempotent and needs authority.
-func TestSvc1RevokeScheduleCancelsItsQueuedRuns(t *testing.T) {
-	e := svc1NewSchedEnv(t)
+func TestPathsRevokeScheduleCancelsItsQueuedRuns(t *testing.T) {
+	e := pathsNewSchedEnv(t)
 	ctx := context.Background()
-	if _, err := e.s.RevokeSchedule(svc1As("mallory"), e.project, "x"); svc1Code(err) != CodeNotFound {
+	if _, err := e.s.RevokeSchedule(pathsAs("mallory"), e.project, "x"); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member revoke: %v", err)
 	}
-	if _, err := e.s.RevokeSchedule(svc1As("dev"), e.project, "sch_missing"); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := e.s.RevokeSchedule(pathsAs("dev"), e.project, "sch_missing"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("revoke missing: %v", err)
 	}
 	sc := e.approved(t)
@@ -308,16 +308,16 @@ func TestSvc1RevokeScheduleCancelsItsQueuedRuns(t *testing.T) {
 		t.Fatalf("tick ran %d", n)
 	}
 	// An unrelated queued reconcile job and a finished one must not be touched.
-	other, err := e.s.Jobs.Submit(svc1As("dev"), e.project, "reconcile", ReconcileRequest{RuleSetID: e.rs.ID}, "")
+	other, err := e.s.Jobs.Submit(pathsAs("dev"), e.project, "reconcile", ReconcileRequest{RuleSetID: e.rs.ID}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := domain.Job{ID: "job_svc1_done", ProjectID: e.project, Kind: "reconcile", State: domain.JobSucceeded, Input: json.RawMessage(`{"schedule_id":"` + sc.ID + `"}`)}
+	done := domain.Job{ID: "job_paths_done", ProjectID: e.project, Kind: "reconcile", State: domain.JobSucceeded, Input: json.RawMessage(`{"schedule_id":"` + sc.ID + `"}`)}
 	if err := e.s.Store.Put(ctx, storage.KJob, storage.GlobalProject, done.ID, done); err != nil {
 		t.Fatal(err)
 	}
 	// A running run of the schedule gets a cancel request and its in-process cancel is fired.
-	running := domain.Job{ID: "job_svc1_running", ProjectID: e.project, Kind: "reconcile", State: domain.JobRunning, Input: json.RawMessage(`{"schedule_id":"` + sc.ID + `"}`)}
+	running := domain.Job{ID: "job_paths_running", ProjectID: e.project, Kind: "reconcile", State: domain.JobRunning, Input: json.RawMessage(`{"schedule_id":"` + sc.ID + `"}`)}
 	if err := e.s.Store.Put(ctx, storage.KJob, storage.GlobalProject, running.ID, running); err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestSvc1RevokeScheduleCancelsItsQueuedRuns(t *testing.T) {
 	e.s.Jobs.cancels[running.ID] = func() { fired = true }
 	e.s.Jobs.mu.Unlock()
 
-	got, err := e.s.RevokeSchedule(svc1As("dev"), e.project, sc.ID)
+	got, err := e.s.RevokeSchedule(pathsAs("dev"), e.project, sc.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestSvc1RevokeScheduleCancelsItsQueuedRuns(t *testing.T) {
 	if err := e.s.Store.Put(ctx, storage.KJob, storage.GlobalProject, running.ID, running); err != nil {
 		t.Fatal(err)
 	}
-	again, err := e.s.RevokeSchedule(svc1As("alice"), e.project, sc.ID)
+	again, err := e.s.RevokeSchedule(pathsAs("alice"), e.project, sc.ID)
 	if err != nil || again.RevokedBy != "dev" {
 		t.Fatalf("second revoke: %+v %v", again, err)
 	}
@@ -378,20 +378,20 @@ func TestSvc1RevokeScheduleCancelsItsQueuedRuns(t *testing.T) {
 
 // Revoking a source suspends every unrevoked schedule reading it, alerts, and approving the
 // schedule again resumes it (SF-FR-37).
-func TestSvc1SourceRevocationSuspendsDependentSchedules(t *testing.T) {
-	e := svc1NewSchedEnv(t)
+func TestPathsSourceRevocationSuspendsDependentSchedules(t *testing.T) {
+	e := pathsNewSchedEnv(t)
 	ctx := context.Background()
 	sc := e.approved(t)
 	// A schedule on a rule set reading another source, and one on an unreadable rule set.
-	other := domain.RuleSet{ID: "rs_svc1_other", ProjectID: e.project, Name: "o", Version: 1, Status: "approved", Spec: svc1RuleSpec(t, "wms"), Hash: "h2", CreatedBy: "dev", CreatedAt: *e.now}
-	broken := domain.RuleSet{ID: "rs_svc1_broken", ProjectID: e.project, Name: "b", Version: 1, Status: "approved", Spec: json.RawMessage(`{"entityTypes":5}`), CreatedBy: "dev", CreatedAt: *e.now}
+	other := domain.RuleSet{ID: "rs_paths_other", ProjectID: e.project, Name: "o", Version: 1, Status: "approved", Spec: pathsRuleSpec(t, "wms"), Hash: "h2", CreatedBy: "dev", CreatedAt: *e.now}
+	broken := domain.RuleSet{ID: "rs_paths_broken", ProjectID: e.project, Name: "b", Version: 1, Status: "approved", Spec: json.RawMessage(`{"entityTypes":5}`), CreatedBy: "dev", CreatedAt: *e.now}
 	for _, rs := range []domain.RuleSet{other, broken} {
 		if err := e.s.Store.Put(ctx, storage.KRuleSet, e.project, rs.ID, rs); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, rsID := range []string{other.ID, broken.ID, "rs_svc1_gone"} {
-		x := domain.Schedule{ID: "sch_svc1_" + rsID, ProjectID: e.project, RuleSetID: rsID, IntervalSeconds: 60, BudgetRuns: 1, NextRun: *e.now}
+	for _, rsID := range []string{other.ID, broken.ID, "rs_paths_gone"} {
+		x := domain.Schedule{ID: "sch_paths_" + rsID, ProjectID: e.project, RuleSetID: rsID, IntervalSeconds: 60, BudgetRuns: 1, NextRun: *e.now}
 		if err := e.s.Store.Put(ctx, storage.KSchedule, e.project, x.ID, x); err != nil {
 			t.Fatal(err)
 		}
@@ -407,7 +407,7 @@ func TestSvc1SourceRevocationSuspendsDependentSchedules(t *testing.T) {
 	if n := e.s.suspendSchedulesForSource(ctx, e.project, "erp", reasonSourceRevoked); n != 0 {
 		t.Fatalf("second suspension counted %d", n)
 	}
-	alerts, _, err := e.s.ListAlerts(svc1As("alice"), e.project, AlertFilter{})
+	alerts, _, err := e.s.ListAlerts(pathsAs("alice"), e.project, AlertFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +419,7 @@ func TestSvc1SourceRevocationSuspendsDependentSchedules(t *testing.T) {
 	if n := e.s.TickSchedules(ctx); n != 0 {
 		t.Fatalf("suspended schedule ran %d", n)
 	}
-	resumed, err := e.s.ApproveSchedule(svc1As("rev"), e.project, sc.ID)
+	resumed, err := e.s.ApproveSchedule(pathsAs("rev"), e.project, sc.ID)
 	if err != nil || resumed.Suspended || resumed.SuspendedReason != "" {
 		t.Fatalf("re-approval must resume: %+v %v", resumed, err)
 	}
@@ -427,8 +427,8 @@ func TestSvc1SourceRevocationSuspendsDependentSchedules(t *testing.T) {
 
 // ruleSetSources and scheduleSourcesProblem: empty specs read nothing, malformed specs are
 // unreadable, missing sources are unavailable.
-func TestSvc1RuleSetSourcesAndProblems(t *testing.T) {
-	e := svc1NewSchedEnv(t)
+func TestPathsRuleSetSourcesAndProblems(t *testing.T) {
+	e := pathsNewSchedEnv(t)
 	ctx := context.Background()
 	if n, err := ruleSetSources(domain.RuleSet{}); err != nil || n != nil {
 		t.Fatalf("empty spec: %v %v", n, err)
@@ -445,7 +445,7 @@ func TestSvc1RuleSetSourcesAndProblems(t *testing.T) {
 	if r := e.s.scheduleSourcesProblem(ctx, e.project, domain.RuleSet{Spec: json.RawMessage("{")}); r != reasonRuleSetUnreadable {
 		t.Fatalf("unreadable: %q", r)
 	}
-	if r := e.s.scheduleSourcesProblem(ctx, e.project, domain.RuleSet{Spec: svc1RuleSpec(t, "erp", "nowhere")}); r != reasonSourceUnavailable {
+	if r := e.s.scheduleSourcesProblem(ctx, e.project, domain.RuleSet{Spec: pathsRuleSpec(t, "erp", "nowhere")}); r != reasonSourceUnavailable {
 		t.Fatalf("missing source: %q", r)
 	}
 	if r := e.s.scheduleSourcesProblem(ctx, e.project, e.rs); r != "" {
@@ -458,41 +458,41 @@ func TestSvc1RuleSetSourcesAndProblems(t *testing.T) {
 
 // Every due tick re-checks signature, rule approval and pinned hash, sources, authority and
 // the self-approval policy; a blocked slot is skipped, audited and alerted, spending no budget.
-func TestSvc1TickSkipsBlockedSchedules(t *testing.T) {
+func TestPathsTickSkipsBlockedSchedules(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
 		name string
-		mut  func(t *testing.T, e *svc1SchedEnv, sc *domain.Schedule)
+		mut  func(t *testing.T, e *pathsSchedEnv, sc *domain.Schedule)
 		want string
 	}{
-		{"tampered signature", func(t *testing.T, e *svc1SchedEnv, sc *domain.Schedule) {
+		{"tampered signature", func(t *testing.T, e *pathsSchedEnv, sc *domain.Schedule) {
 			sc.BudgetRuns = 99
 			if err := e.s.Store.Put(ctx, storage.KSchedule, e.project, sc.ID, *sc); err != nil {
 				t.Fatal(err)
 			}
 		}, reasonSignatureInvalid},
-		{"rule set no longer approved", func(t *testing.T, e *svc1SchedEnv, _ *domain.Schedule) {
+		{"rule set no longer approved", func(t *testing.T, e *pathsSchedEnv, _ *domain.Schedule) {
 			rs := e.rs
 			rs.Status = "draft"
 			if err := e.s.Store.Put(ctx, storage.KRuleSet, e.project, rs.ID, rs); err != nil {
 				t.Fatal(err)
 			}
 		}, reasonRuleSetUnapproved},
-		{"rule set content changed", func(t *testing.T, e *svc1SchedEnv, _ *domain.Schedule) {
+		{"rule set content changed", func(t *testing.T, e *pathsSchedEnv, _ *domain.Schedule) {
 			rs := e.rs
 			rs.Hash = "h-changed"
 			if err := e.s.Store.Put(ctx, storage.KRuleSet, e.project, rs.ID, rs); err != nil {
 				t.Fatal(err)
 			}
 		}, reasonRuleSetChanged},
-		{"source revoked", func(t *testing.T, e *svc1SchedEnv, _ *domain.Schedule) {
+		{"source revoked", func(t *testing.T, e *pathsSchedEnv, _ *domain.Schedule) {
 			src := e.src
 			src.Revoked = true
 			if err := e.s.Store.Put(ctx, storage.KSource, e.project, src.ID, src); err != nil {
 				t.Fatal(err)
 			}
 		}, reasonSourceRevoked},
-		{"self-approval withdrawn", func(t *testing.T, e *svc1SchedEnv, sc *domain.Schedule) {
+		{"self-approval withdrawn", func(t *testing.T, e *pathsSchedEnv, sc *domain.Schedule) {
 			// A schedule its creator approved under a policy that no longer allows it.
 			sc.CreatedBy, sc.ApprovedBy = "alice", "alice"
 			sig, err := e.s.scheduleSig(*sc)
@@ -507,7 +507,7 @@ func TestSvc1TickSkipsBlockedSchedules(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			e := svc1NewSchedEnv(t)
+			e := pathsNewSchedEnv(t)
 			sc := e.approved(t)
 			c.mut(t, e, &sc)
 			*e.now = e.now.Add(2 * time.Minute)
@@ -518,7 +518,7 @@ func TestSvc1TickSkipsBlockedSchedules(t *testing.T) {
 			if got.RunsUsed != 0 || !got.NextRun.Equal(e.now.Add(time.Minute)) {
 				t.Fatalf("skip must move the slot without spending budget: %+v", got)
 			}
-			alerts, _, err := e.s.ListAlerts(svc1As("alice"), e.project, AlertFilter{})
+			alerts, _, err := e.s.ListAlerts(pathsAs("alice"), e.project, AlertFilter{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -533,12 +533,12 @@ func TestSvc1TickSkipsBlockedSchedules(t *testing.T) {
 }
 
 // A revocation landing between listing and claiming wins: the slot is not claimed.
-func TestSvc1TickClaimLosesToConcurrentRevocation(t *testing.T) {
-	e := svc1NewSchedEnv(t)
+func TestPathsTickClaimLosesToConcurrentRevocation(t *testing.T) {
+	e := pathsNewSchedEnv(t)
 	ctx := context.Background()
 	sc := e.approved(t)
 	e.s.beforeScheduleClaim = func(x domain.Schedule) {
-		if _, err := e.s.RevokeSchedule(svc1As("dev"), e.project, x.ID); err != nil {
+		if _, err := e.s.RevokeSchedule(pathsAs("dev"), e.project, x.ID); err != nil {
 			t.Error(err)
 		}
 	}
@@ -550,7 +550,7 @@ func TestSvc1TickClaimLosesToConcurrentRevocation(t *testing.T) {
 		t.Fatalf("claim after revocation: %+v", got)
 	}
 	// A slot moved forward concurrently is not claimed either.
-	e2 := svc1NewSchedEnv(t)
+	e2 := pathsNewSchedEnv(t)
 	sc2 := e2.approved(t)
 	e2.s.beforeScheduleClaim = func(x domain.Schedule) {
 		var cur domain.Schedule
@@ -570,14 +570,14 @@ func TestSvc1TickClaimLosesToConcurrentRevocation(t *testing.T) {
 
 // A queued scheduled run re-checks its schedule when it starts: only the scheduler's
 // principal may run it, and a revoked, suspended, unapproved or deleted schedule blocks it.
-func TestSvc1ScheduledRunRechecksAtExecution(t *testing.T) {
-	e := svc1NewSchedEnv(t)
+func TestPathsScheduledRunRechecksAtExecution(t *testing.T) {
+	e := pathsNewSchedEnv(t)
 	ctx := context.Background()
 	sc := e.approved(t)
 	req := ReconcileRequest{RuleSetID: e.rs.ID, ScheduleID: sc.ID}
 
-	forged := &domain.Job{ID: "job_svc1_forged", ProjectID: e.project, CreatedBy: "dev"}
-	if _, err := e.s.runScheduledReconciliation(ctx, forged, req); svc1Code(err) != CodePolicyDenied {
+	forged := &domain.Job{ID: "job_paths_forged", ProjectID: e.project, CreatedBy: "dev"}
+	if _, err := e.s.runScheduledReconciliation(ctx, forged, req); pathsCode(err) != CodePolicyDenied {
 		t.Fatalf("run not submitted by the scheduler: %v", err)
 	}
 	cases := []struct {
@@ -590,7 +590,7 @@ func TestSvc1ScheduledRunRechecksAtExecution(t *testing.T) {
 		{"revoked", func(x *domain.Schedule) { x.Revoked = true }, reasonScheduleRevoked},
 	}
 	for i, c := range cases {
-		job := &domain.Job{ID: fmt.Sprintf("job_svc1_run%d", i), ProjectID: e.project, CreatedBy: schedulePrincipalName(sc.ID)}
+		job := &domain.Job{ID: fmt.Sprintf("job_paths_run%d", i), ProjectID: e.project, CreatedBy: schedulePrincipalName(sc.ID)}
 		x := e.schedule(t, sc.ID)
 		x.Suspended, x.Approved, x.Revoked = false, true, false
 		c.mut(&x)
@@ -598,11 +598,11 @@ func TestSvc1ScheduledRunRechecksAtExecution(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := e.s.runScheduledReconciliation(ctx, job, req)
-		if svc1Code(err) != CodeApprovalRequired || !strings.Contains(err.Error(), c.want) {
+		if pathsCode(err) != CodeApprovalRequired || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 	}
-	alerts, _, err := e.s.ListAlerts(svc1As("alice"), e.project, AlertFilter{})
+	alerts, _, err := e.s.ListAlerts(pathsAs("alice"), e.project, AlertFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -610,17 +610,17 @@ func TestSvc1ScheduledRunRechecksAtExecution(t *testing.T) {
 		t.Fatalf("blocked runs must alert: %d alerts", len(alerts))
 	}
 	for _, a := range alerts {
-		if !strings.HasPrefix(a.JobID, "job_svc1_run") || a.Status != domain.AlertSkipped {
+		if !strings.HasPrefix(a.JobID, "job_paths_run") || a.Status != domain.AlertSkipped {
 			t.Fatalf("blocked-run alert: %+v", a)
 		}
 	}
 	// An unknown schedule blocks without an alert (there is nothing to attribute it to).
-	gone := ReconcileRequest{RuleSetID: e.rs.ID, ScheduleID: "sch_svc1_gone"}
-	gjob := &domain.Job{ID: "job_svc1_gone", ProjectID: e.project, CreatedBy: schedulePrincipalName("sch_svc1_gone")}
+	gone := ReconcileRequest{RuleSetID: e.rs.ID, ScheduleID: "sch_paths_gone"}
+	gjob := &domain.Job{ID: "job_paths_gone", ProjectID: e.project, CreatedBy: schedulePrincipalName("sch_paths_gone")}
 	if _, err := e.s.runScheduledReconciliation(ctx, gjob, gone); err == nil || !strings.Contains(err.Error(), reasonScheduleUnknown) {
 		t.Fatalf("unknown schedule: %v", err)
 	}
-	after, _, _ := e.s.ListAlerts(svc1As("alice"), e.project, AlertFilter{})
+	after, _, _ := e.s.ListAlerts(pathsAs("alice"), e.project, AlertFilter{})
 	if len(after) != len(cases) {
 		t.Fatal("unknown schedule must not alert")
 	}

@@ -12,32 +12,32 @@ import (
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-func svc1ERPSpec() domain.SourceSpec {
+func pathsERPSpec() domain.SourceSpec {
 	return domain.SourceSpec{SourceID: "erp", Adapter: "csv-v1", Location: "erp_order_lines.csv", SchemaVersion: "erp-v1",
 		Scope: domain.SourceScope{EntityType: "order_line"}, Keys: map[string][]string{"order_line": {"order_no", "line"}},
 		Fields: map[string]domain.FieldDef{"order_no": {Type: "id"}, "line": {Type: "id"}, "qty": {Type: "integer"}, "status": {Type: "string"}},
 		Time:   domain.TimeSpec{ObservedZone: "UTC", EventTimeField: "updated_at"}, Completeness: "declared-complete"}
 }
 
-// svc1SchemaEnv is a project (owner alice, developer dev, admin adm) with an approved csv
+// pathsSchemaEnv is a project (owner alice, developer dev, admin adm) with an approved csv
 // source "erp" at schema version erp-v1.
-func svc1SchemaEnv(t *testing.T) (*Service, string, domain.Source) {
+func pathsSchemaEnv(t *testing.T) (*Service, string, domain.Source) {
 	t.Helper()
 	s := newBareSvc(t)
 	now := time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC)
 	s.Now = func() time.Time { return now }
-	prj, err := s.CreateProject(svc1As("alice"), CreateProject{Name: "svc1-schema"})
+	prj, err := s.CreateProject(pathsAs("alice"), CreateProject{Name: "paths-schema"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for sub, role := range map[string]domain.Role{"dev": domain.RoleDeveloper, "adm": domain.RoleAdmin} {
-		if err := s.AddMember(svc1As("alice"), prj.ID, sub, role); err != nil {
+		if err := s.AddMember(pathsAs("alice"), prj.ID, sub, role); err != nil {
 			t.Fatal(err)
 		}
 	}
-	spec := svc1ERPSpec()
+	spec := pathsERPSpec()
 	spec.Project = prj.ID
-	src := domain.Source{ID: "src_svc1", ProjectID: prj.ID, Spec: spec, SpecHash: hashJSON(spec), SpecRevision: 1, Approved: true, CreatedAt: now}
+	src := domain.Source{ID: "src_paths", ProjectID: prj.ID, Spec: spec, SpecHash: hashJSON(spec), SpecRevision: 1, Approved: true, CreatedAt: now}
 	if err := s.Store.Put(context.Background(), storage.KSource, prj.ID, src.ID, src); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func svc1SchemaEnv(t *testing.T) (*Service, string, domain.Source) {
 
 // Static spec checks for encoding, schema compatibility, the schema version field and limits
 // (SF-FR-02, SF-FR-10).
-func TestSvc1ValidateSpecFormatAndSchemaOptions(t *testing.T) {
+func TestPathsValidateSpecFormatAndSchemaOptions(t *testing.T) {
 	cases := []struct {
 		name string
 		mut  func(*domain.SourceSpec)
@@ -61,13 +61,13 @@ func TestSvc1ValidateSpecFormatAndSchemaOptions(t *testing.T) {
 		{"negative limits", func(s *domain.SourceSpec) { s.Limits.MaxRows = -1 }, "limits"},
 	}
 	for _, c := range cases {
-		spec := svc1ERPSpec()
+		spec := pathsERPSpec()
 		c.mut(&spec)
 		if errs := ValidateSpec(spec); errs[c.key] == "" {
 			t.Errorf("%s: no error on %s (%v)", c.name, c.key, errs)
 		}
 	}
-	ok := svc1ERPSpec()
+	ok := pathsERPSpec()
 	ok.Format.Encoding, ok.SchemaCompatibility, ok.SchemaVersionField = "windows-1251", "full", "schema_v"
 	if errs := ValidateSpec(ok); len(errs) != 0 {
 		t.Fatalf("valid spec rejected: %v", errs)
@@ -76,8 +76,8 @@ func TestSvc1ValidateSpecFormatAndSchemaOptions(t *testing.T) {
 
 // Revision checks: identity is immutable, an approved version is immutable, and a new version
 // must satisfy the current compatibility rule.
-func TestSvc1SpecChangesCompatibility(t *testing.T) {
-	cur := svc1ERPSpec()
+func TestPathsSpecChangesCompatibility(t *testing.T) {
+	cur := pathsERPSpec()
 	versions := map[string]domain.SchemaVersion{"erp-v0": {Version: "erp-v0", Fields: map[string]domain.FieldDef{"x": {Type: "id"}}, Keys: cur.Keys}}
 	cases := []struct {
 		name string
@@ -133,16 +133,16 @@ func TestSvc1SpecChangesCompatibility(t *testing.T) {
 
 // Schema versions: recorded once, legacy approved sources expose their current spec, older
 // versions decode records of their own entity types only.
-func TestSvc1SchemaVersionHistory(t *testing.T) {
-	s, prj, src := svc1SchemaEnv(t)
+func TestPathsSchemaVersionHistory(t *testing.T) {
+	s, prj, src := pathsSchemaEnv(t)
 	ctx := context.Background()
-	if _, err := s.ListSchemaVersions(svc1As("mallory"), prj, src.ID); svc1Code(err) != CodeNotFound {
+	if _, err := s.ListSchemaVersions(pathsAs("mallory"), prj, src.ID); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member: %v", err)
 	}
-	if _, err := s.ListSchemaVersions(svc1As("dev"), prj, "src_missing"); svc1Code(err) != CodeNotFound {
+	if _, err := s.ListSchemaVersions(pathsAs("dev"), prj, "src_missing"); pathsCode(err) != CodeNotFound {
 		t.Fatalf("missing source: %v", err)
 	}
-	vs, err := s.ListSchemaVersions(svc1As("dev"), prj, src.ID)
+	vs, err := s.ListSchemaVersions(pathsAs("dev"), prj, src.ID)
 	if err != nil || len(vs) != 1 || vs[0].Version != "erp-v1" {
 		t.Fatalf("legacy source exposes its current spec: %+v %v", vs, err)
 	}
@@ -155,7 +155,7 @@ func TestSvc1SchemaVersionHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A rejected version is not listed.
-	if err := s.Store.Put(ctx, storage.KSchemaVersion, prj, "src_svc1|erp-x", domain.SchemaVersion{ID: "src_svc1|erp-x", SourceID: src.ID, Version: "erp-x", Status: "rejected"}); err != nil {
+	if err := s.Store.Put(ctx, storage.KSchemaVersion, prj, "src_paths|erp-x", domain.SchemaVersion{ID: "src_paths|erp-x", SourceID: src.ID, Version: "erp-x", Status: "rejected"}); err != nil {
 		t.Fatal(err)
 	}
 	// Recording an existing version again keeps the first record.
@@ -164,20 +164,20 @@ func TestSvc1SchemaVersionHistory(t *testing.T) {
 	if err := s.recordSchemaVersion(ctx, prj, src, again, 9, "x", "y"); err != nil {
 		t.Fatal(err)
 	}
-	vs, err = s.ListSchemaVersions(svc1As("dev"), prj, src.ID)
+	vs, err = s.ListSchemaVersions(pathsAs("dev"), prj, src.ID)
 	if err != nil || len(vs) != 2 || vs[0].Version != "erp-v0" || vs[1].Version != "erp-v1" || vs[1].SpecRevision != 1 {
 		t.Fatalf("versions: %+v %v", vs, err)
 	}
-	f := svc1Faults(s)
-	f.set("get:"+storage.KSchemaVersion, errSvc1Store)
-	if err := s.recordSchemaVersion(ctx, prj, src, again, 9, "x", "y"); !errors.Is(err, errSvc1Store) {
+	f := pathsFaults(s)
+	f.set("get:"+storage.KSchemaVersion, errPathsStore)
+	if err := s.recordSchemaVersion(ctx, prj, src, again, 9, "x", "y"); !errors.Is(err, errPathsStore) {
 		t.Fatalf("read failure: %v", err)
 	}
 	f.set("get:"+storage.KSchemaVersion, nil)
-	f.set("create:"+storage.KSchemaVersion, errSvc1Store)
+	f.set("create:"+storage.KSchemaVersion, errPathsStore)
 	v5 := src.Spec
 	v5.SchemaVersion = "erp-v5"
-	if err := s.recordSchemaVersion(ctx, prj, src, v5, 5, "x", "y"); !errors.Is(err, errSvc1Store) {
+	if err := s.recordSchemaVersion(ctx, prj, src, v5, 5, "x", "y"); !errors.Is(err, errPathsStore) {
 		t.Fatalf("write failure: %v", err)
 	}
 
@@ -197,26 +197,26 @@ func TestSvc1SchemaVersionHistory(t *testing.T) {
 
 // Source revisions are proposed by a writer, approved by another member against the spec
 // they were proposed for, and supersede competing proposals.
-func TestSvc1SourceRevisionWorkflow(t *testing.T) {
-	s, prj, src := svc1SchemaEnv(t)
+func TestPathsSourceRevisionWorkflow(t *testing.T) {
+	s, prj, src := pathsSchemaEnv(t)
 	ctx := context.Background()
-	dev, adm := svc1As("dev"), svc1As("adm")
+	dev, adm := pathsAs("dev"), pathsAs("adm")
 	next := src.Spec
 	next.SchemaVersion = "erp-v2"
 	next.Fields = map[string]domain.FieldDef{"order_no": {Type: "id"}, "line": {Type: "id"}, "qty": {Type: "integer"}, "status": {Type: "string"}, "note": {Type: "string"}}
 
-	if _, err := s.ProposeSourceRevision(svc1As("mallory"), prj, src.ID, ProposeRevision{Spec: next}); svc1Code(err) != CodeNotFound {
+	if _, err := s.ProposeSourceRevision(pathsAs("mallory"), prj, src.ID, ProposeRevision{Spec: next}); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member: %v", err)
 	}
-	if _, err := s.ProposeSourceRevision(dev, prj, "src_missing", ProposeRevision{Spec: next}); svc1Code(err) != CodeNotFound {
+	if _, err := s.ProposeSourceRevision(dev, prj, "src_missing", ProposeRevision{Spec: next}); pathsCode(err) != CodeNotFound {
 		t.Fatalf("missing source: %v", err)
 	}
-	if _, err := s.ProposeSourceRevision(dev, prj, src.ID, ProposeRevision{Spec: src.Spec}); svc1Code(err) != CodeInvalidInput {
+	if _, err := s.ProposeSourceRevision(dev, prj, src.ID, ProposeRevision{Spec: src.Spec}); pathsCode(err) != CodeInvalidInput {
 		t.Fatalf("no-op revision: %v", err)
 	}
-	f := svc1Faults(s)
-	f.set("create:"+storage.KSourceRevision, errSvc1Store)
-	if _, err := s.ProposeSourceRevision(dev, prj, src.ID, ProposeRevision{Spec: next}); !errors.Is(err, errSvc1Store) {
+	f := pathsFaults(s)
+	f.set("create:"+storage.KSourceRevision, errPathsStore)
+	if _, err := s.ProposeSourceRevision(dev, prj, src.ID, ProposeRevision{Spec: next}); !errors.Is(err, errPathsStore) {
 		t.Fatalf("write failure: %v", err)
 	}
 	f.set("create:"+storage.KSourceRevision, nil)
@@ -230,36 +230,36 @@ func TestSvc1SourceRevisionWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ListSourceRevisions(svc1As("mallory"), prj, src.ID); svc1Code(err) != CodeNotFound {
+	if _, err := s.ListSourceRevisions(pathsAs("mallory"), prj, src.ID); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member list: %v", err)
 	}
 	revs, err := s.ListSourceRevisions(dev, prj, src.ID)
 	if err != nil || len(revs) != 2 || revs[0].ID > revs[1].ID {
 		t.Fatalf("list: %+v %v", revs, err)
 	}
-	f.set("list:"+storage.KSourceRevision, errSvc1Store)
-	if _, err := s.ListSourceRevisions(dev, prj, src.ID); !errors.Is(err, errSvc1Store) {
+	f.set("list:"+storage.KSourceRevision, errPathsStore)
+	if _, err := s.ListSourceRevisions(dev, prj, src.ID); !errors.Is(err, errPathsStore) {
 		t.Fatalf("list failure: %v", err)
 	}
 	f.set("list:"+storage.KSourceRevision, nil)
 
 	// Approval refusals.
-	if _, err := s.ApproveSourceRevision(dev, prj, src.ID, r1.ID); svc1Code(err) != CodePolicyDenied {
+	if _, err := s.ApproveSourceRevision(dev, prj, src.ID, r1.ID); pathsCode(err) != CodePolicyDenied {
 		t.Fatalf("developer approving: %v", err)
 	}
-	if _, err := s.ApproveSourceRevision(adm, prj, "src_other", r1.ID); svc1Code(err) != CodeNotFound {
+	if _, err := s.ApproveSourceRevision(adm, prj, "src_other", r1.ID); pathsCode(err) != CodeNotFound {
 		t.Fatalf("revision of another source: %v", err)
 	}
-	if _, err := s.ApproveSourceRevision(adm, prj, src.ID, r2.ID); svc1Code(err) != CodePolicyDenied {
+	if _, err := s.ApproveSourceRevision(adm, prj, src.ID, r2.ID); pathsCode(err) != CodePolicyDenied {
 		t.Fatalf("author approving: %v", err)
 	}
-	f.set("get:"+auth.KPolicy, errSvc1Store)
-	if _, err := s.ApproveSourceRevision(adm, prj, src.ID, r1.ID); !errors.Is(err, errSvc1Store) {
+	f.set("get:"+auth.KPolicy, errPathsStore)
+	if _, err := s.ApproveSourceRevision(adm, prj, src.ID, r1.ID); !errors.Is(err, errPathsStore) {
 		t.Fatalf("policy failure: %v", err)
 	}
 	f.set("get:"+auth.KPolicy, nil)
-	f.set("create:"+storage.KSchemaVersion, errSvc1Store)
-	if _, err := s.ApproveSourceRevision(adm, prj, src.ID, r1.ID); !errors.Is(err, errSvc1Store) {
+	f.set("create:"+storage.KSchemaVersion, errPathsStore)
+	if _, err := s.ApproveSourceRevision(adm, prj, src.ID, r1.ID); !errors.Is(err, errPathsStore) {
 		t.Fatalf("schema version failure: %v", err)
 	}
 	f.set("create:"+storage.KSchemaVersion, nil)
@@ -273,7 +273,7 @@ func TestSvc1SourceRevisionWorkflow(t *testing.T) {
 	if sup.Status != "superseded" {
 		t.Fatalf("competing proposal: %s", sup.Status)
 	}
-	if _, err := s.ApproveSourceRevision(adm, prj, src.ID, r1.ID); svc1Code(err) != CodeConflict {
+	if _, err := s.ApproveSourceRevision(adm, prj, src.ID, r1.ID); pathsCode(err) != CodeConflict {
 		t.Fatalf("approving twice: %v", err)
 	}
 	// A proposal made against an older spec, or on a revoked source, is refused.
@@ -281,17 +281,17 @@ func TestSvc1SourceRevisionWorkflow(t *testing.T) {
 	if err := s.Store.Put(ctx, storage.KSourceRevision, prj, stale.ID, stale); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ApproveSourceRevision(adm, prj, src.ID, stale.ID); svc1Code(err) != CodeConflict {
+	if _, err := s.ApproveSourceRevision(adm, prj, src.ID, stale.ID); pathsCode(err) != CodeConflict {
 		t.Fatalf("stale base: %v", err)
 	}
 	got.Revoked = true
 	if err := s.Store.Put(ctx, storage.KSource, prj, src.ID, got); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ApproveSourceRevision(adm, prj, src.ID, stale.ID); svc1Code(err) != CodePolicyDenied {
+	if _, err := s.ApproveSourceRevision(adm, prj, src.ID, stale.ID); pathsCode(err) != CodePolicyDenied {
 		t.Fatalf("revoked source: %v", err)
 	}
-	if _, err := s.ProposeSourceRevision(dev, prj, src.ID, ProposeRevision{Spec: alt}); svc1Code(err) != CodePolicyDenied {
+	if _, err := s.ProposeSourceRevision(dev, prj, src.ID, ProposeRevision{Spec: alt}); pathsCode(err) != CodePolicyDenied {
 		t.Fatalf("proposing on a revoked source: %v", err)
 	}
 }

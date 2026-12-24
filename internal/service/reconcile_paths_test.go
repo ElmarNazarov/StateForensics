@@ -14,17 +14,17 @@ import (
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-// svc1RecEnv is a project (owner alice, developer dev, reviewer bob) with the S1 rule set
+// pathsRecEnv is a project (owner alice, developer dev, reviewer bob) with the S1 rule set
 // stored as approved; no source has been read.
-func svc1RecEnv(t *testing.T) (*Service, string, domain.RuleSet) {
+func pathsRecEnv(t *testing.T) (*Service, string, domain.RuleSet) {
 	t.Helper()
-	s, prj := svc1RulesEnv(t)
-	if err := s.AddMember(svc1As("alice"), prj, "dev", domain.RoleDeveloper); err != nil {
+	s, prj := pathsRulesEnv(t)
+	if err := s.AddMember(pathsAs("alice"), prj, "dev", domain.RoleDeveloper); err != nil {
 		t.Fatal(err)
 	}
-	doc := svc1S1Rules(t)
+	doc := pathsS1Rules(t)
 	spec, _ := json.Marshal(doc)
-	rs := domain.RuleSet{ID: "rs_svc1", ProjectID: prj, Name: doc.Name, Version: 1, Spec: spec, Hash: hashJSON(doc.engineRules()), Status: "approved", CreatedBy: "dev", CreatedAt: s.Now()}
+	rs := domain.RuleSet{ID: "rs_paths", ProjectID: prj, Name: doc.Name, Version: 1, Spec: spec, Hash: hashJSON(doc.engineRules()), Status: "approved", CreatedBy: "dev", CreatedAt: s.Now()}
 	if err := s.Store.Put(context.Background(), storage.KRuleSet, prj, rs.ID, rs); err != nil {
 		t.Fatal(err)
 	}
@@ -33,11 +33,11 @@ func svc1RecEnv(t *testing.T) (*Service, string, domain.RuleSet) {
 
 // StartReconciliation refuses scheduler-only fields, unapproved rules and malformed or future
 // instants before anything is queued.
-func TestSvc1StartReconciliationValidation(t *testing.T) {
-	s, prj, rs := svc1RecEnv(t)
-	dev := svc1As("dev")
+func TestPathsStartReconciliationValidation(t *testing.T) {
+	s, prj, rs := pathsRecEnv(t)
+	dev := pathsAs("dev")
 	draft := rs
-	draft.ID, draft.Status = "rs_svc1_draft", "draft"
+	draft.ID, draft.Status = "rs_paths_draft", "draft"
 	if err := s.Store.Put(context.Background(), storage.KRuleSet, prj, draft.ID, draft); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestSvc1StartReconciliationValidation(t *testing.T) {
 		req  ReconcileRequest
 		want string
 	}{
-		{"reviewer", svc1As("bob"), ReconcileRequest{RuleSetID: rs.ID}, CodePolicyDenied},
+		{"reviewer", pathsAs("bob"), ReconcileRequest{RuleSetID: rs.ID}, CodePolicyDenied},
 		{"schedule id", dev, ReconcileRequest{RuleSetID: rs.ID, ScheduleID: "sch_x"}, CodeInvalidInput},
 		{"missing rule set", dev, ReconcileRequest{RuleSetID: "rs_missing"}, CodeNotFound},
 		{"draft rule set", dev, ReconcileRequest{RuleSetID: draft.ID}, CodeApprovalRequired},
@@ -56,7 +56,7 @@ func TestSvc1StartReconciliationValidation(t *testing.T) {
 		{"future known_at", dev, ReconcileRequest{RuleSetID: rs.ID, KnownAt: s.Now().Add(time.Hour).Format(time.RFC3339)}, CodeInvalidInput},
 	}
 	for _, c := range cases {
-		if _, err := s.StartReconciliation(c.ctx, prj, c.req, ""); svc1Code(err) != c.want {
+		if _, err := s.StartReconciliation(c.ctx, prj, c.req, ""); pathsCode(err) != c.want {
 			t.Errorf("%s: %v, want %s", c.name, err, c.want)
 		}
 	}
@@ -68,18 +68,18 @@ func TestSvc1StartReconciliationValidation(t *testing.T) {
 
 // The reconciliation job fails cleanly, and marks its reconciliation FAILED, at every step
 // whose input cannot be read.
-func TestSvc1RunReconciliationFailureSteps(t *testing.T) {
-	svc1NeedEngine(t)
-	s, prj, rs := svc1RecEnv(t)
+func TestPathsRunReconciliationFailureSteps(t *testing.T) {
+	pathsNeedEngine(t)
+	s, prj, rs := pathsRecEnv(t)
 	ctx := context.Background()
 	job := func(i int) *domain.Job {
-		return &domain.Job{ID: fmt.Sprintf("job_svc1_rec%d", i), ProjectID: prj, CreatedBy: "dev"}
+		return &domain.Job{ID: fmt.Sprintf("job_paths_rec%d", i), ProjectID: prj, CreatedBy: "dev"}
 	}
 	req := ReconcileRequest{RuleSetID: rs.ID, Cutoff: "2026-12-19T10:00:00Z"}
 	if _, err := s.runReconciliation(ctx, job(0), ReconcileRequest{RuleSetID: "rs_missing"}); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("missing rule set: %v", err)
 	}
-	for id, spec := range map[string]string{"rs_svc1_notdoc": "[]", "rs_svc1_badet": `{"name":"x","entityTypes":[1]}`} {
+	for id, spec := range map[string]string{"rs_paths_notdoc": "[]", "rs_paths_badet": `{"name":"x","entityTypes":[1]}`} {
 		bad := rs
 		bad.ID, bad.Spec = id, json.RawMessage(spec)
 		if err := s.Store.Put(ctx, storage.KRuleSet, prj, id, bad); err != nil {
@@ -89,22 +89,22 @@ func TestSvc1RunReconciliationFailureSteps(t *testing.T) {
 			t.Fatalf("rule set %s must fail", id)
 		}
 	}
-	if _, err := s.runReconciliation(ctx, job(0), ReconcileRequest{RuleSetID: rs.ID, KnownAt: "noon"}); svc1Code(err) != CodeInvalidInput {
+	if _, err := s.runReconciliation(ctx, job(0), ReconcileRequest{RuleSetID: rs.ID, KnownAt: "noon"}); pathsCode(err) != CodeInvalidInput {
 		t.Fatalf("bad known_at: %v", err)
 	}
-	f := svc1Faults(s)
-	f.set("create:"+storage.KReconciliation, errSvc1Store)
-	if _, err := s.runReconciliation(ctx, job(0), req); !errors.Is(err, errSvc1Store) {
+	f := pathsFaults(s)
+	f.set("create:"+storage.KReconciliation, errPathsStore)
+	if _, err := s.runReconciliation(ctx, job(0), req); !errors.Is(err, errPathsStore) {
 		t.Fatalf("record failure: %v", err)
 	}
 	f.set("create:"+storage.KReconciliation, nil)
 
 	steps := []string{"list:" + storage.KSource, "listevents:*", "create:" + storage.KArtifact, "list:" + storage.KCrosswalk, "list:" + storage.KFinding}
 	for i, key := range steps {
-		f.set(key, errSvc1Store)
+		f.set(key, errPathsStore)
 		_, err := s.runReconciliation(ctx, job(i+1), req)
 		f.set(key, nil)
-		if !errors.Is(err, errSvc1Store) {
+		if !errors.Is(err, errPathsStore) {
 			t.Fatalf("%s: %v", key, err)
 		}
 		var recs []domain.Reconciliation
@@ -117,7 +117,7 @@ func TestSvc1RunReconciliationFailureSteps(t *testing.T) {
 	}
 	// A cancelled context marks the record CANCELLED.
 	cctx, cancel := context.WithCancel(ctx)
-	f.set("list:"+storage.KSource, errSvc1Store)
+	f.set("list:"+storage.KSource, errPathsStore)
 	cancel()
 	_, _ = s.runReconciliation(cctx, job(9), req)
 	f.set("list:"+storage.KSource, nil)
@@ -127,7 +127,7 @@ func TestSvc1RunReconciliationFailureSteps(t *testing.T) {
 		t.Fatalf("cancelled run: %+v", recs)
 	}
 	// A retry of a job finalizes the earlier attempt's dangling record, then completes.
-	dangling := domain.Reconciliation{ID: "rec_svc1_dangling", ProjectID: prj, State: domain.RecMatching, JobID: job(20).ID}
+	dangling := domain.Reconciliation{ID: "rec_paths_dangling", ProjectID: prj, State: domain.RecMatching, JobID: job(20).ID}
 	if err := s.Store.Put(ctx, storage.KReconciliation, prj, dangling.ID, dangling); err != nil {
 		t.Fatal(err)
 	}
@@ -147,8 +147,8 @@ func TestSvc1RunReconciliationFailureSteps(t *testing.T) {
 
 // The chain scope of a run before a newer completed run is historical; legacy heads without
 // scope continue under the live scope.
-func TestSvc1FindingScopeAndPreviousHeads(t *testing.T) {
-	s, prj, _ := svc1RecEnv(t)
+func TestPathsFindingScopeAndPreviousHeads(t *testing.T) {
+	s, prj, _ := pathsRecEnv(t)
 	ctx := context.Background()
 	live := domain.Reconciliation{ID: "rec_live", ProjectID: prj, FindingScope: "erp-warehouse", State: domain.RecCompleted, Cutoff: "2026-12-19T10:00:00Z"}
 	if err := s.Store.Put(ctx, storage.KReconciliation, prj, live.ID, live); err != nil {
@@ -184,58 +184,58 @@ func TestSvc1FindingScopeAndPreviousHeads(t *testing.T) {
 	if strings.Join(got, ",") != `{"v":2},{"v":3}` && strings.Join(got, ",") != `{"v":3},{"v":2}` {
 		t.Fatalf("previous heads: %v", got)
 	}
-	f := svc1Faults(s)
-	f.set("list:"+storage.KReconciliation, errSvc1Store)
-	if _, err := s.findingScope(ctx, prj, "erp-warehouse", "2026-12-18T10:00:00Z"); !errors.Is(err, errSvc1Store) {
+	f := pathsFaults(s)
+	f.set("list:"+storage.KReconciliation, errPathsStore)
+	if _, err := s.findingScope(ctx, prj, "erp-warehouse", "2026-12-18T10:00:00Z"); !errors.Is(err, errPathsStore) {
 		t.Fatalf("scope failure: %v", err)
 	}
-	if _, err := s.ListReconciliations(svc1As("alice"), prj); !errors.Is(err, errSvc1Store) {
+	if _, err := s.ListReconciliations(pathsAs("alice"), prj); !errors.Is(err, errPathsStore) {
 		t.Fatalf("list failure: %v", err)
 	}
-	if _, err := s.ListReconciliations(svc1As("mallory"), prj); svc1Code(err) != CodeNotFound {
+	if _, err := s.ListReconciliations(pathsAs("mallory"), prj); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member list: %v", err)
 	}
 	f.set("list:"+storage.KReconciliation, nil)
-	f.set("list:"+storage.KFindingOccurrence, errSvc1Store)
-	if _, _, err := s.ListFindings(svc1As("alice"), prj, FindingFilter{ReconciliationID: "rec_live"}); !errors.Is(err, errSvc1Store) {
+	f.set("list:"+storage.KFindingOccurrence, errPathsStore)
+	if _, _, err := s.ListFindings(pathsAs("alice"), prj, FindingFilter{ReconciliationID: "rec_live"}); !errors.Is(err, errPathsStore) {
 		t.Fatalf("occurrence list failure: %v", err)
 	}
-	if _, err := s.Coverage(svc1As("alice"), prj, "rec_missing"); svc1Code(err) != CodeNotFound {
+	if _, err := s.Coverage(pathsAs("alice"), prj, "rec_missing"); pathsCode(err) != CodeNotFound {
 		t.Fatalf("coverage of a missing run: %v", err)
 	}
-	cv, err := s.Coverage(svc1As("alice"), prj, live.ID)
+	cv, err := s.Coverage(pathsAs("alice"), prj, live.ID)
 	if err != nil || cv["cutoff"] != live.Cutoff {
 		t.Fatalf("coverage: %v %v", cv, err)
 	}
 }
 
 // Findings are reviewed with a fixed set of dispositions by members who may review matches.
-func TestSvc1ReviewFindingDispositions(t *testing.T) {
-	s, prj, _ := svc1RecEnv(t)
+func TestPathsReviewFindingDispositions(t *testing.T) {
+	s, prj, _ := pathsRecEnv(t)
 	ctx := context.Background()
 	if err := s.Store.Put(ctx, storage.KFinding, prj, "f1", domain.FindingRecord{ID: "f1", ProjectID: prj}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.GetFinding(svc1As("mallory"), prj, "f1"); svc1Code(err) != CodeNotFound {
+	if _, err := s.GetFinding(pathsAs("mallory"), prj, "f1"); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member get: %v", err)
 	}
-	if _, err := s.ReviewFinding(svc1As("dev"), prj, "f1", "confirmed"); svc1Code(err) != CodePolicyDenied {
+	if _, err := s.ReviewFinding(pathsAs("dev"), prj, "f1", "confirmed"); pathsCode(err) != CodePolicyDenied {
 		t.Fatalf("developer review: %v", err)
 	}
-	if _, err := s.ReviewFinding(svc1As("bob"), prj, "f1", "fine"); svc1Code(err) != CodeInvalidInput {
+	if _, err := s.ReviewFinding(pathsAs("bob"), prj, "f1", "fine"); pathsCode(err) != CodeInvalidInput {
 		t.Fatalf("unknown disposition: %v", err)
 	}
-	if _, err := s.ReviewFinding(svc1As("bob"), prj, "f_missing", "confirmed"); svc1Code(err) != CodeNotFound {
+	if _, err := s.ReviewFinding(pathsAs("bob"), prj, "f_missing", "confirmed"); pathsCode(err) != CodeNotFound {
 		t.Fatalf("missing finding: %v", err)
 	}
-	f, err := s.ReviewFinding(svc1As("bob"), prj, "f1", "expected_difference")
+	f, err := s.ReviewFinding(pathsAs("bob"), prj, "f1", "expected_difference")
 	if err != nil || f.Review != "expected_difference" || f.ReviewedBy != "bob" {
 		t.Fatalf("review: %+v %v", f, err)
 	}
 }
 
 // Validity bounds are passed to the engine only when set.
-func TestSvc1CrosswalkForEngineBounds(t *testing.T) {
+func TestPathsCrosswalkForEngineBounds(t *testing.T) {
 	out := crosswalkForEngine(domain.CrosswalkRevision{Entries: []domain.CrosswalkEntry{
 		{Source: "erp", ExternalID: "1", LogicalID: "o:1", Status: "approved", ValidFrom: "2026-01-01", ValidTo: "2026-02-01"},
 		{Source: "erp", ExternalID: "2", LogicalID: "o:2", Status: "approved"},
@@ -250,8 +250,8 @@ func TestSvc1CrosswalkForEngineBounds(t *testing.T) {
 
 // Records missing from a source's latest complete snapshot are reported absent only when all
 // their events come from that snapshot or earlier; snapshots of unknown time are ignored.
-func TestSvc1SnapshotAbsentKeys(t *testing.T) {
-	s, prj, _ := svc1RecEnv(t)
+func TestPathsSnapshotAbsentKeys(t *testing.T) {
+	s, prj, _ := pathsRecEnv(t)
 	ctx := context.Background()
 	snapAt := s.Now().Add(-time.Hour)
 	for _, src := range []domain.Source{
@@ -316,17 +316,17 @@ func TestSvc1SnapshotAbsentKeys(t *testing.T) {
 	if _, _, err := s.writeEvents(ctx, prj, []string{"erp"}, filepath.Join(t.TempDir(), "missing-dir", "ev.jsonl")); err == nil {
 		t.Fatal("unwritable events file must fail")
 	}
-	f := svc1Faults(s)
-	f.set("list:"+storage.KBatch, errSvc1Store)
-	if _, err := s.snapshotAbsent(ctx, prj, []string{"erp"}, s.Now()); !errors.Is(err, errSvc1Store) {
+	f := pathsFaults(s)
+	f.set("list:"+storage.KBatch, errPathsStore)
+	if _, err := s.snapshotAbsent(ctx, prj, []string{"erp"}, s.Now()); !errors.Is(err, errPathsStore) {
 		t.Fatalf("batch failure: %v", err)
 	}
-	if _, _, err := s.writeEvents(ctx, prj, []string{"erp"}, filepath.Join(t.TempDir(), "ev.jsonl")); !errors.Is(err, errSvc1Store) {
+	if _, _, err := s.writeEvents(ctx, prj, []string{"erp"}, filepath.Join(t.TempDir(), "ev.jsonl")); !errors.Is(err, errPathsStore) {
 		t.Fatalf("writeEvents batch failure: %v", err)
 	}
 	f.set("list:"+storage.KBatch, nil)
-	f.set("listevents:*", errSvc1Store)
-	if _, err := s.snapshotAbsent(ctx, prj, []string{"erp"}, s.Now()); !errors.Is(err, errSvc1Store) {
+	f.set("listevents:*", errPathsStore)
+	if _, err := s.snapshotAbsent(ctx, prj, []string{"erp"}, s.Now()); !errors.Is(err, errPathsStore) {
 		t.Fatalf("ledger failure: %v", err)
 	}
 }

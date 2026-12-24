@@ -18,32 +18,32 @@ import (
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-// svc2CAS is a file CAS whose reads can fail or return other bytes.
-type svc2CAS struct {
+// guardCAS is a file CAS whose reads can fail or return other bytes.
+type guardCAS struct {
 	cas.FS
 	putErr, getErr error
 	corrupt        bool
 }
 
-func (c *svc2CAS) Put(ctx context.Context, ns string, b []byte) (string, error) {
+func (c *guardCAS) Put(ctx context.Context, ns string, b []byte) (string, error) {
 	if c.putErr != nil {
 		return "", c.putErr
 	}
 	return c.FS.Put(ctx, ns, b)
 }
 
-func (c *svc2CAS) Get(ctx context.Context, ns, digest string) ([]byte, error) {
+func (c *guardCAS) Get(ctx context.Context, ns, digest string) ([]byte, error) {
 	if c.getErr != nil {
 		return nil, c.getErr
 	}
 	if c.corrupt {
-		return []byte("svc2 corrupted bytes"), nil
+		return []byte("guard corrupted bytes"), nil
 	}
 	return c.FS.Get(ctx, ns, digest)
 }
 
-// svc2KeyedSvc is a service with a synthetic signing key on a fault-wrapped file store.
-func svc2KeyedSvc(t *testing.T) (*service.Service, *svc2Faults, string) {
+// guardKeyedSvc is a service with a synthetic signing key on a fault-wrapped file store.
+func guardKeyedSvc(t *testing.T) (*service.Service, *guardFaults, string) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := storage.NewFileStore(filepath.Join(dir, "meta"))
@@ -53,13 +53,13 @@ func svc2KeyedSvc(t *testing.T) (*service.Service, *svc2Faults, string) {
 	t.Cleanup(func() { _ = st.Close() })
 	seed, _ := testKeyPair(t)
 	svc := svcWithKey(t, st, dir, seed)
-	return svc, svc2Wrap(svc), dir
+	return svc, guardWrap(svc), dir
 }
 
 // §17.3: anchoring and verifying the audit trail surface store failures; a forged anchor is
 // reported as tampered; administrators only.
-func TestSvc2AuditAnchorAndVerify(t *testing.T) {
-	svc, f, _ := svc2KeyedSvc(t)
+func TestGuardAuditAnchorAndVerify(t *testing.T) {
+	svc, f, _ := guardKeyedSvc(t)
 	ctx := context.Background()
 	if _, err := svc.AnchorAuditNow(as("alice")); code(err) != service.CodePolicyDenied {
 		t.Fatalf("non-admin anchor: %v", err)
@@ -73,18 +73,18 @@ func TestSvc2AuditAnchorAndVerify(t *testing.T) {
 	auditSome(t, svc, 3)
 	for _, op := range []string{"ListAuditAnchors", "AppendAuditAnchor"} {
 		f.fail(op, "", 0)
-		if _, err := svc.AnchorAuditNow(admin()); !svc2IsInjected(err) {
+		if _, err := svc.AnchorAuditNow(admin()); !guardIsInjected(err) {
 			t.Fatalf("%s failure: %v", op, err)
 		}
 	}
 	for _, op := range []string{"AuditCheckpoint", "ListAudit", "ListAuditAnchors"} {
 		f.fail(op, "", 0)
-		if _, err := svc.VerifyAudit(ctx); !svc2IsInjected(err) {
+		if _, err := svc.VerifyAudit(ctx); !guardIsInjected(err) {
 			t.Fatalf("verify with %s failure: %v", op, err)
 		}
 	}
 	f.fail("ListAudit", "", 0)
-	if err := svc.VerifyAuditTrail(ctx); !svc2IsInjected(err) {
+	if err := svc.VerifyAuditTrail(ctx); !guardIsInjected(err) {
 		t.Fatalf("trail with a read failure: %v", err)
 	}
 	a := m(svc.AnchorAuditNow(admin()))
@@ -111,7 +111,7 @@ func TestSvc2AuditAnchorAndVerify(t *testing.T) {
 }
 
 // §17.3: audit retention failures are recorded as retention.error and never prune silently.
-func TestSvc2AuditRetentionFailures(t *testing.T) {
+func TestGuardAuditRetentionFailures(t *testing.T) {
 	cases := []struct {
 		name, op, kind string
 		skip           int
@@ -124,16 +124,16 @@ func TestSvc2AuditRetentionFailures(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			svc, f, _ := svc2KeyedSvc(t)
+			svc, f, _ := guardKeyedSvc(t)
 			svc.Cfg.AuditDays = 1
 			alice := as("alice")
 			old := fixed.Add(-48 * time.Hour)
 			// Expired deployment-wide events at the head are pruned; expired project events
 			// behind unexpired ones are redacted.
 			appendAudit(t, svc, storage.GlobalProject, "test.first", old)
-			prj := m(svc.CreateProject(alice, service.CreateProject{Name: "svc2-audit"}))
+			prj := m(svc.CreateProject(alice, service.CreateProject{Name: "guard-audit"}))
 			setRetention(t, svc, prj.ID, func(r *domain.Retention) { r.AuditDays = 1 })
-			held := m(svc.CreateProject(alice, service.CreateProject{Name: "svc2-held"}))
+			held := m(svc.CreateProject(alice, service.CreateProject{Name: "guard-held"}))
 			setRetention(t, svc, held.ID, func(r *domain.Retention) { r.LegalHold = true })
 			appendAudit(t, svc, prj.ID, "test.old", old)
 			appendAudit(t, svc, held.ID, "test.held", old)
@@ -157,28 +157,28 @@ func TestSvc2AuditRetentionFailures(t *testing.T) {
 
 // §17.3: scheduled backups surface store and CAS failures and leave no partial manifest;
 // restores reject malformed manifests and objects that do not hold their digest.
-func TestSvc2ScheduledBackupFailures(t *testing.T) {
+func TestGuardScheduledBackupFailures(t *testing.T) {
 	svc := newSvc(t)
-	f := svc2Wrap(svc)
+	f := guardWrap(svc)
 	dir := t.TempDir()
 	svc.Cfg.BackupDir = dir
 	alice := as("alice")
-	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "svc2-backup"}))
-	if _, err := svc.CAS.Put(context.Background(), "sanitized", []byte("svc2 evidence object")); err != nil {
+	prj := m(svc.CreateProject(alice, service.CreateProject{Name: "guard-backup"}))
+	if _, err := svc.CAS.Put(context.Background(), "sanitized", []byte("guard evidence object")); err != nil {
 		t.Fatal(err)
 	}
 	fs := svc.CAS.(cas.FS)
-	svc.CAS = &svc2CAS{FS: fs, getErr: errors.New("svc2 disk read error")}
-	if _, err := svc.ScheduledBackup(context.Background()); err == nil || !strings.Contains(err.Error(), "svc2 disk read error") {
+	svc.CAS = &guardCAS{FS: fs, getErr: errors.New("guard disk read error")}
+	if _, err := svc.ScheduledBackup(context.Background()); err == nil || !strings.Contains(err.Error(), "guard disk read error") {
 		t.Fatalf("object copy failure: %v", err)
 	}
-	svc.CAS = &svc2CAS{FS: fs, corrupt: true}
+	svc.CAS = &guardCAS{FS: fs, corrupt: true}
 	if _, err := svc.ScheduledBackup(context.Background()); err == nil || !strings.Contains(err.Error(), "does not match its digest") {
 		t.Fatalf("corrupt object: %v", err)
 	}
 	svc.CAS = fs
 	f.fail("Backup", "", 0)
-	if _, err := svc.ScheduledBackup(context.Background()); !svc2IsInjected(err) {
+	if _, err := svc.ScheduledBackup(context.Background()); !guardIsInjected(err) {
 		t.Fatalf("metadata backup failure: %v", err)
 	}
 	if names, _ := filepath.Glob(filepath.Join(dir, "sf-backup-*")); len(names) != 0 {
@@ -199,10 +199,10 @@ func TestSvc2ScheduledBackupFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest := cas.Digest([]byte("svc2 evidence object"))
+	digest := cas.Digest([]byte("guard evidence object"))
 	hexd := strings.TrimPrefix(digest, "sha256:")
 	other := "sha256:" + strings.Repeat("b", 64)
-	if err := os.WriteFile(filepath.Join(dir, "cas", "sanitized", strings.Repeat("b", 64)), []byte("svc2 evidence object"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "cas", "sanitized", strings.Repeat("b", 64)), []byte("guard evidence object"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ line, frag string }{
@@ -222,8 +222,8 @@ func TestSvc2ScheduledBackupFailures(t *testing.T) {
 	if err := os.WriteFile(manifest, orig, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	svc.CAS = &svc2CAS{FS: fs, putErr: errors.New("svc2 disk full")}
-	if _, err := svc.RestoreScheduledBackup(admin(), info.Path); err == nil || !strings.Contains(err.Error(), "svc2 disk full") {
+	svc.CAS = &guardCAS{FS: fs, putErr: errors.New("guard disk full")}
+	if _, err := svc.RestoreScheduledBackup(admin(), info.Path); err == nil || !strings.Contains(err.Error(), "guard disk full") {
 		t.Fatalf("CAS write failure on restore: %v", err)
 	}
 	svc.CAS = fs
@@ -238,13 +238,13 @@ func TestSvc2ScheduledBackupFailures(t *testing.T) {
 }
 
 // §17.3: API backups and restores are admin-only and surface store failures.
-func TestSvc2BackupRestoreFailures(t *testing.T) {
+func TestGuardBackupRestoreFailures(t *testing.T) {
 	svc := newSvc(t)
-	f := svc2Wrap(svc)
+	f := guardWrap(svc)
 	auditSome(t, svc, 2)
 	var buf bytes.Buffer
 	f.fail("Backup", "", 0)
-	if err := svc.Backup(admin(), &buf); !svc2IsInjected(err) {
+	if err := svc.Backup(admin(), &buf); !guardIsInjected(err) {
 		t.Fatalf("backup failure: %v", err)
 	}
 	if err := svc.Backup(admin(), &buf); err != nil {
@@ -255,29 +255,29 @@ func TestSvc2BackupRestoreFailures(t *testing.T) {
 		t.Fatalf("non-admin restore: %v", err)
 	}
 	f.fail("ListAudit", "", 0)
-	if err := svc.Restore(admin(), bytes.NewReader(snapshot)); !svc2IsInjected(err) {
+	if err := svc.Restore(admin(), bytes.NewReader(snapshot)); !guardIsInjected(err) {
 		t.Fatalf("audit read failure: %v", err)
 	}
 	f.fail("Restore", "", 0)
-	if err := svc.Restore(admin(), bytes.NewReader(snapshot)); !svc2IsInjected(err) {
+	if err := svc.Restore(admin(), bytes.NewReader(snapshot)); !guardIsInjected(err) {
 		t.Fatalf("store restore failure: %v", err)
 	}
-	svc.CAS = &svc2CAS{FS: svc.CAS.(cas.FS), putErr: errors.New("svc2 archive write failed")}
-	if err := svc.Restore(admin(), bytes.NewReader(snapshot)); err == nil || !strings.Contains(err.Error(), "svc2 archive write failed") {
+	svc.CAS = &guardCAS{FS: svc.CAS.(cas.FS), putErr: errors.New("guard archive write failed")}
+	if err := svc.Restore(admin(), bytes.NewReader(snapshot)); err == nil || !strings.Contains(err.Error(), "guard archive write failed") {
 		t.Fatalf("archive failure: %v", err)
 	}
-	if err := svc.Restore(admin(), errReaderSvc2{}); err == nil {
+	if err := svc.Restore(admin(), errReaderGuard{}); err == nil {
 		t.Fatal("unreadable input accepted")
 	}
 }
 
-type errReaderSvc2 struct{}
+type errReaderGuard struct{}
 
-func (errReaderSvc2) Read([]byte) (int, error) { return 0, errors.New("svc2 read error") }
+func (errReaderGuard) Read([]byte) (int, error) { return 0, errors.New("guard read error") }
 
 // §17.2: token issuance only narrows the caller's rights and validates its input.
-func TestSvc2IssueTokenRules(t *testing.T) {
-	svc, f, prj := svc2Project(t)
+func TestGuardIssueTokenRules(t *testing.T) {
+	svc, f, prj := guardProject(t)
 	src := m(svc.CreateSource(as("alice"), prj, erpSpec()))
 	scoped := func(p auth.Principal) context.Context { return auth.With(context.Background(), &p) }
 	user := auth.Principal{Subject: "alice", Kind: "user", Scopes: []string{"read"}, Projects: []string{prj}, Sources: []string{src.ID}}
@@ -324,16 +324,16 @@ func TestSvc2IssueTokenRules(t *testing.T) {
 		t.Fatal("token issued for a member is not visible in the member's project audit")
 	}
 	f.always("Create", storage.KToken).always("Put", storage.KToken)
-	if _, _, err := svc.IssueTokenFor(as("alice"), service.TokenRequest{}); !svc2IsInjected(err) {
+	if _, _, err := svc.IssueTokenFor(as("alice"), service.TokenRequest{}); !guardIsInjected(err) {
 		t.Fatalf("mint failure: %v", err)
 	}
 }
 
 // SF-FR-37: plugin registry operations surface store failures and refuse unknown, revoked or
 // unexecutable plugins.
-func TestSvc2PluginRegistryFailures(t *testing.T) {
+func TestGuardPluginRegistryFailures(t *testing.T) {
 	svc, _ := newLiteSvc(t)
-	f := svc2Wrap(svc)
+	f := guardWrap(svc)
 	man := installTransform(t, svc)
 	root, other := asAdmin("admin-a"), asAdmin("admin-b")
 	id := plugins.ID(man)
@@ -341,7 +341,7 @@ func TestSvc2PluginRegistryFailures(t *testing.T) {
 		t.Fatalf("conformance of an unknown plugin: %v", err)
 	}
 	f.fail("Create", storage.KPlugin, 0)
-	if _, err := svc.RegisterPlugin(root, man); !svc2IsInjected(err) {
+	if _, err := svc.RegisterPlugin(root, man); !guardIsInjected(err) {
 		t.Fatalf("registration write failure: %v", err)
 	}
 	m(svc.RegisterPlugin(root, man))
@@ -349,26 +349,26 @@ func TestSvc2PluginRegistryFailures(t *testing.T) {
 		t.Fatalf("non-admin conformance list: %v", err)
 	}
 	f.fail("Create", storage.KPluginConformance, 0)
-	if _, err := svc.RunPluginConformance(root, id); !svc2IsInjected(err) {
+	if _, err := svc.RunPluginConformance(root, id); !guardIsInjected(err) {
 		t.Fatalf("conformance write failure: %v", err)
 	}
 	run := m(svc.RunPluginConformance(root, id))
 	f.fail("Get", storage.KPlugin, 0)
-	if _, err := svc.ApprovePlugin(other, id, run.Digest); !svc2IsInjected(err) {
+	if _, err := svc.ApprovePlugin(other, id, run.Digest); !guardIsInjected(err) {
 		t.Fatalf("approval read failure: %v", err)
 	}
 	f.fail("List", storage.KPluginConformance, 0)
-	if _, err := svc.ApprovePlugin(other, id, run.Digest); !svc2IsInjected(err) {
+	if _, err := svc.ApprovePlugin(other, id, run.Digest); !guardIsInjected(err) {
 		t.Fatalf("approval run lookup failure: %v", err)
 	}
 	if ps := m(svc.ListPlugins(as("alice"))); len(ps) != 1 {
 		t.Fatalf("plugins: %+v", ps)
 	}
 	f.fail("List", storage.KPlugin, 0)
-	if _, err := svc.LabPlugin(context.Background(), "svc2.action@1"); !svc2IsInjected(err) {
+	if _, err := svc.LabPlugin(context.Background(), "guard.action@1"); !guardIsInjected(err) {
 		t.Fatalf("lab plugin list failure: %v", err)
 	}
-	if _, err := svc.LabPlugin(context.Background(), "svc2.action@1"); code(err) != service.CodeNotFound {
+	if _, err := svc.LabPlugin(context.Background(), "guard.action@1"); code(err) != service.CodeNotFound {
 		t.Fatalf("no lab plugin for the action: %v", err)
 	}
 	hostless := svc.Plugins
@@ -385,9 +385,9 @@ func TestSvc2PluginRegistryFailures(t *testing.T) {
 
 // §17.4: doctor reports an unreachable store, a store without schema and clock information,
 // and CAS write, read and corruption failures.
-func TestSvc2DoctorStoreAndCASFailures(t *testing.T) {
+func TestGuardDoctorStoreAndCASFailures(t *testing.T) {
 	svc, _ := doctorSvc(t)
-	f := svc2Wrap(svc)
+	f := guardWrap(svc)
 	byName := checksByName(svc.Doctor(context.Background()))
 	if byName["schema-migrations"].Level != service.LevelWarn || byName["clock-skew"].Level != service.LevelWarn || byName["metadata-store"].Level != service.LevelOK {
 		t.Fatalf("store without info: %+v %+v %+v", byName["metadata-store"], byName["schema-migrations"], byName["clock-skew"])
@@ -401,12 +401,12 @@ func TestSvc2DoctorStoreAndCASFailures(t *testing.T) {
 	}
 	fs := svc.CAS.(cas.FS)
 	for _, c := range []struct {
-		cas  *svc2CAS
+		cas  *guardCAS
 		frag string
 	}{
-		{&svc2CAS{FS: fs, putErr: errors.New("svc2 put")}, "write failed"},
-		{&svc2CAS{FS: fs, getErr: errors.New("svc2 get")}, "read-back failed"},
-		{&svc2CAS{FS: fs, corrupt: true}, "corruption"},
+		{&guardCAS{FS: fs, putErr: errors.New("guard put")}, "write failed"},
+		{&guardCAS{FS: fs, getErr: errors.New("guard get")}, "read-back failed"},
+		{&guardCAS{FS: fs, corrupt: true}, "corruption"},
 	} {
 		svc.CAS = c.cas
 		got := checksByName(svc.Doctor(context.Background()))["cas"]
@@ -417,7 +417,7 @@ func TestSvc2DoctorStoreAndCASFailures(t *testing.T) {
 }
 
 // §17.4: doctor reports the store schema level (newer than the build) and a large clock skew.
-func TestSvc2DoctorSchemaAndSkew(t *testing.T) {
+func TestGuardDoctorSchemaAndSkew(t *testing.T) {
 	svc, _ := doctorSvc(t)
 	base := svc.Store
 	svc.Store = infoStore{Store: base, info: storage.Info{Backend: "postgres", ServerVersion: "17.2", SchemaVersion: storage.ExpectedSchemaVersion() + 1, Now: time.Now().Add(-10 * time.Minute)}}
@@ -432,8 +432,8 @@ func TestSvc2DoctorSchemaAndSkew(t *testing.T) {
 
 // SF-FR-38: alert listing validates filters and surfaces store failures; alert counters read
 // every project.
-func TestSvc2AlertListingAndCounters(t *testing.T) {
-	svc, f, prj := svc2Project(t)
+func TestGuardAlertListingAndCounters(t *testing.T) {
+	svc, f, prj := guardProject(t)
 	alice := as("alice")
 	if _, _, err := svc.ListAlerts(alice, prj, service.AlertFilter{Severity: "fatal"}); code(err) != service.CodeInvalidInput {
 		t.Fatalf("unknown severity: %v", err)
@@ -448,11 +448,11 @@ func TestSvc2AlertListingAndCounters(t *testing.T) {
 		t.Fatal("a non-member listed alerts")
 	}
 	f.fail("List", storage.KProject, 0)
-	if _, err := svc.AlertCounters(context.Background()); !svc2IsInjected(err) {
+	if _, err := svc.AlertCounters(context.Background()); !guardIsInjected(err) {
 		t.Fatalf("project list failure: %v", err)
 	}
 	f.fail("List", storage.KScheduleAlert, 0)
-	if _, err := svc.AlertCounters(context.Background()); !svc2IsInjected(err) {
+	if _, err := svc.AlertCounters(context.Background()); !guardIsInjected(err) {
 		t.Fatalf("alert list failure: %v", err)
 	}
 	if cs, err := svc.AlertCounters(context.Background()); err != nil || len(cs) != 0 {
@@ -462,16 +462,16 @@ func TestSvc2AlertListingAndCounters(t *testing.T) {
 
 // SF-FR-38: the last successful backup is recorded once and never moves backwards; a store
 // failure is returned.
-func TestSvc2RecordBackupSuccess(t *testing.T) {
-	svc, f, _ := svc2Project(t)
+func TestGuardRecordBackupSuccess(t *testing.T) {
+	svc, f, _ := guardProject(t)
 	ctx := context.Background()
 	f.fail("Update", "", 0)
-	if err := svc.RecordBackupSuccess(ctx, fixed); !svc2IsInjected(err) {
+	if err := svc.RecordBackupSuccess(ctx, fixed); !guardIsInjected(err) {
 		t.Fatalf("marker update failure: %v", err)
 	}
 	f.clear()
 	f.fail("Create", "", 0)
-	if err := svc.RecordBackupSuccess(ctx, fixed); !svc2IsInjected(err) {
+	if err := svc.RecordBackupSuccess(ctx, fixed); !guardIsInjected(err) {
 		t.Fatalf("marker create failure: %v", err)
 	}
 	f.clear()
@@ -484,8 +484,8 @@ func TestSvc2RecordBackupSuccess(t *testing.T) {
 }
 
 // Project limits: invalid budgets are refused and a store failure is returned.
-func TestSvc2ProjectLimitsFailures(t *testing.T) {
-	svc, f, prj := svc2Project(t)
+func TestGuardProjectLimitsFailures(t *testing.T) {
+	svc, f, prj := guardProject(t)
 	alice := as("alice")
 	if _, err := svc.GetProjectLimits(as("mallory"), prj); err == nil {
 		t.Fatal("a non-member read project limits")
@@ -494,7 +494,7 @@ func TestSvc2ProjectLimitsFailures(t *testing.T) {
 		t.Fatalf("negative budget: %v", err)
 	}
 	f.fail("Update", storage.KProject, 0)
-	if _, err := svc.SetProjectLimits(alice, prj, domain.ProjectLimits{ReconcileEventBudget: 10}); !svc2IsInjected(err) {
+	if _, err := svc.SetProjectLimits(alice, prj, domain.ProjectLimits{ReconcileEventBudget: 10}); !guardIsInjected(err) {
 		t.Fatalf("limits write failure: %v", err)
 	}
 }

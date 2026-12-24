@@ -23,7 +23,7 @@ import (
 )
 
 // §17.1: every error class maps to its documented API code, HTTP status and CLI exit code.
-func TestSvc2AsErrorAndExitCodes(t *testing.T) {
+func TestGuardAsErrorAndExitCodes(t *testing.T) {
 	cases := []struct {
 		name   string
 		err    error
@@ -61,7 +61,7 @@ func TestSvc2AsErrorAndExitCodes(t *testing.T) {
 }
 
 // SF-FR-37: plugin host errors map to typed API errors; a plugin's own refusal code is kept.
-func TestSvc2PluginErrorMapping(t *testing.T) {
+func TestGuardPluginErrorMapping(t *testing.T) {
 	cases := []struct {
 		code, pluginCode string
 		want             string
@@ -100,7 +100,7 @@ func TestSvc2PluginErrorMapping(t *testing.T) {
 }
 
 // §8.2/adapters.md: static source spec checks name every offending field.
-func TestSvc2ValidateSpecRejections(t *testing.T) {
+func TestGuardValidateSpecRejections(t *testing.T) {
 	base := func() domain.SourceSpec {
 		return domain.SourceSpec{SourceID: "erp", Adapter: "csv-v1", Location: "erp.csv", SchemaVersion: "v1",
 			Keys:   map[string][]string{"order_line": {"order_no"}},
@@ -155,7 +155,7 @@ func TestSvc2ValidateSpecRejections(t *testing.T) {
 
 // SF-FR-4: a stop requested while an internal step ran wins; paused/stopped sources keep their
 // state unless the step resumes, validates or stops them.
-func TestSvc2NextSourceState(t *testing.T) {
+func TestGuardNextSourceState(t *testing.T) {
 	cases := []struct {
 		from, to, want string
 		ok             bool
@@ -178,7 +178,7 @@ func TestSvc2NextSourceState(t *testing.T) {
 }
 
 // Ledger retention orders an entity's events the way the engine projects them.
-func TestSvc2RetentionOrdering(t *testing.T) {
+func TestGuardRetentionOrdering(t *testing.T) {
 	u := func(v uint64) *uint64 { return &v }
 	cases := []struct {
 		a, b retainedEvent
@@ -233,7 +233,7 @@ func TestSvc2RetentionOrdering(t *testing.T) {
 
 // §17.4: endpoint credentials and query strings never reach doctor output; the trace and
 // metrics configuration is summarised.
-func TestSvc2RedactURLAndTelemetrySummary(t *testing.T) {
+func TestGuardRedactURLAndTelemetrySummary(t *testing.T) {
 	if got := redactURL("https://user:secret@otel.example.test:4318/v1?token=x"); got != "https://otel.example.test:4318/v1" {
 		t.Fatalf("redactURL = %q", got)
 	}
@@ -257,7 +257,7 @@ func TestSvc2RedactURLAndTelemetrySummary(t *testing.T) {
 }
 
 // Audit keys: malformed public keys, mismatched pairs and bad signatures are reported.
-func TestSvc2AuditKeyChecks(t *testing.T) {
+func TestGuardAuditKeyChecks(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -343,7 +343,7 @@ func TestSvc2AuditKeyChecks(t *testing.T) {
 
 // Scheduled backups: object paths only accept CAS digests; listing and manifests of missing
 // files fail; atomic writes into a missing directory fail without leaving files.
-func TestSvc2BackupFileHelpers(t *testing.T) {
+func TestGuardBackupFileHelpers(t *testing.T) {
 	dir := t.TempDir()
 	for _, d := range []string{"md5:abc", "sha256:XYZ", "sha256:" + strings.Repeat("g", 64)} {
 		if _, err := objectPath(dir, "sanitized", d); err == nil {
@@ -376,34 +376,34 @@ func TestSvc2BackupFileHelpers(t *testing.T) {
 	}
 }
 
-type svc2Lab struct {
+type guardLab struct {
 	res    LabResult
 	err    error
 	health []LabHealth
 }
 
-func (l *svc2Lab) Profiles() []string { return []string{"svc2-lab"} }
-func (l *svc2Lab) Describe(context.Context, string) (LabProfileInfo, error) {
+func (l *guardLab) Profiles() []string { return []string{"guard-lab"} }
+func (l *guardLab) Describe(context.Context, string) (LabProfileInfo, error) {
 	return LabProfileInfo{}, nil
 }
-func (l *svc2Lab) Rehearse(context.Context, LabRequest) (LabResult, error) { return l.res, l.err }
-func (l *svc2Lab) Experiment(context.Context, LabExperimentRequest) (LabExperimentResult, error) {
+func (l *guardLab) Rehearse(context.Context, LabRequest) (LabResult, error) { return l.res, l.err }
+func (l *guardLab) Experiment(context.Context, LabExperimentRequest) (LabExperimentResult, error) {
 	return LabExperimentResult{}, nil
 }
 
-type svc2HealthLab struct{ svc2Lab }
+type guardHealthLab struct{ guardLab }
 
-func (l *svc2HealthLab) CheckHealth(context.Context) []LabHealth { return l.health }
+func (l *guardHealthLab) CheckHealth(context.Context) []LabHealth { return l.health }
 
 // SF-FR-38: lab rehearsals are counted by outcome (environment=lab) and health checks are
 // forwarded only to runners that support them.
-func TestSvc2InstrumentedLab(t *testing.T) {
+func TestGuardInstrumentedLab(t *testing.T) {
 	if InstrumentLab(nil, telemetry.NewMetrics()) != nil {
 		t.Fatal("nil runner stays nil")
 	}
 	m := telemetry.NewMetrics()
-	failing := InstrumentLab(&svc2Lab{err: errors.New("lab down")}, m)
-	if _, err := failing.Rehearse(context.Background(), LabRequest{Profile: "svc2-lab"}); err == nil {
+	failing := InstrumentLab(&guardLab{err: errors.New("lab down")}, m)
+	if _, err := failing.Rehearse(context.Background(), LabRequest{Profile: "guard-lab"}); err == nil {
 		t.Fatal("rehearsal error not returned")
 	}
 	if v := telemetrytest.Value(t, m.Registry(), telemetry.MLabRehearsals, map[string]string{"outcome": "error"}); v != 1 {
@@ -412,7 +412,7 @@ func TestSvc2InstrumentedLab(t *testing.T) {
 	if hc, ok := failing.(LabHealthChecker); !ok || hc.CheckHealth(context.Background()) != nil {
 		t.Fatal("a runner without health checks reports none")
 	}
-	hl := &svc2HealthLab{svc2Lab: svc2Lab{health: []LabHealth{{Profile: "svc2-lab", OK: true}}}}
+	hl := &guardHealthLab{guardLab: guardLab{health: []LabHealth{{Profile: "guard-lab", OK: true}}}}
 	if hs := InstrumentLab(hl, m).(LabHealthChecker).CheckHealth(context.Background()); len(hs) != 1 || !hs[0].OK {
 		t.Fatalf("health not forwarded: %+v", hs)
 	}
@@ -420,15 +420,15 @@ func TestSvc2InstrumentedLab(t *testing.T) {
 
 // Doctor reports the lab state: a runner without health checks, one with no profiles, and
 // failing profiles.
-func TestSvc2DoctorLabStates(t *testing.T) {
+func TestGuardDoctorLabStates(t *testing.T) {
 	s := newBareSvc(t)
 	var got []string
 	add := func(name, level, detail string) { got = append(got, name+"|"+level+"|"+detail) }
-	s.Lab = &svc2Lab{}
+	s.Lab = &guardLab{}
 	s.doctorLab(context.Background(), add)
-	s.Lab = &svc2HealthLab{}
+	s.Lab = &guardHealthLab{}
 	s.doctorLab(context.Background(), add)
-	s.Lab = &svc2HealthLab{svc2Lab: svc2Lab{health: []LabHealth{{Profile: "svc2-lab", OK: false, Detail: "refused"}}}}
+	s.Lab = &guardHealthLab{guardLab: guardLab{health: []LabHealth{{Profile: "guard-lab", OK: false, Detail: "refused"}}}}
 	s.doctorLab(context.Background(), add)
 	if len(got) != 3 || !strings.Contains(got[0], "cannot be contacted") || !strings.Contains(got[1], "no lab profiles") || !strings.Contains(got[2], "refused") {
 		t.Fatalf("doctor lab checks: %q", got)
@@ -440,7 +440,7 @@ func TestSvc2DoctorLabStates(t *testing.T) {
 
 // Doctor: the data directory and import root checks warn when nothing is configured and fail
 // for an unreadable import root.
-func TestSvc2DoctorDirectoryChecks(t *testing.T) {
+func TestGuardDoctorDirectoryChecks(t *testing.T) {
 	s := newBareSvc(t)
 	got := map[string]string{}
 	add := func(name, level, detail string) { got[name] = level + "|" + detail }
@@ -478,7 +478,7 @@ func TestSvc2DoctorDirectoryChecks(t *testing.T) {
 // Small mapping helpers: protected paths need a data dir, token kinds default to "token",
 // quarantine gaps without per-type counts cover the whole batch, transform fields use the raw
 // source name.
-func TestSvc2SmallHelpers(t *testing.T) {
+func TestGuardSmallHelpers(t *testing.T) {
 	if ProtectedDataPaths("") != nil {
 		t.Fatal("no data dir, no protected paths")
 	}
@@ -495,16 +495,16 @@ func TestSvc2SmallHelpers(t *testing.T) {
 		t.Fatal("engineFieldName")
 	}
 	s := newBareSvc(t)
-	if _, err := s.Jobs.Submit(context.Background(), "prj_x", "svc2-no-such-kind", nil, ""); svc2Code(err) != CodeUnsupported {
+	if _, err := s.Jobs.Submit(context.Background(), "prj_x", "guard-no-such-kind", nil, ""); guardCode(err) != CodeUnsupported {
 		t.Fatalf("unknown job kind: %v", err)
 	}
-	s.Jobs.Register("svc2-kind", func(context.Context, *domain.Job) (any, error) { return nil, nil })
-	if _, err := s.Jobs.Submit(context.Background(), "prj_x", "svc2-kind", func() {}, ""); svc2Code(err) != CodeInvalidInput {
+	s.Jobs.Register("guard-kind", func(context.Context, *domain.Job) (any, error) { return nil, nil })
+	if _, err := s.Jobs.Submit(context.Background(), "prj_x", "guard-kind", func() {}, ""); guardCode(err) != CodeInvalidInput {
 		t.Fatalf("unencodable input: %v", err)
 	}
 }
 
-func svc2Code(err error) string {
+func guardCode(err error) string {
 	if err == nil {
 		return ""
 	}

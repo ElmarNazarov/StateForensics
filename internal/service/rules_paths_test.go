@@ -14,15 +14,15 @@ import (
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-func svc1NeedEngine(t *testing.T) {
+func pathsNeedEngine(t *testing.T) {
 	t.Helper()
 	if os.Getenv("SF_ENGINE_BIN") == "" {
 		t.Skip("SF_ENGINE_BIN not set (build the engine: just engine)")
 	}
 }
 
-// svc1S1Rules is the S1 rule document of the testdata fixture.
-func svc1S1Rules(t *testing.T) RuleDoc {
+// pathsS1Rules is the S1 rule document of the testdata fixture.
+func pathsS1Rules(t *testing.T) RuleDoc {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/s1/rules.json")
 	if err != nil {
@@ -35,24 +35,24 @@ func svc1S1Rules(t *testing.T) RuleDoc {
 	return d
 }
 
-// svc1RulesEnv is a project owned by alice with reviewer bob; the clock is fixed.
-func svc1RulesEnv(t *testing.T) (*Service, string) {
+// pathsRulesEnv is a project owned by alice with reviewer bob; the clock is fixed.
+func pathsRulesEnv(t *testing.T) (*Service, string) {
 	t.Helper()
 	s := newBareSvc(t)
 	now := time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC)
 	s.Now = func() time.Time { return now }
-	prj, err := s.CreateProject(svc1As("alice"), CreateProject{Name: "svc1-rules"})
+	prj, err := s.CreateProject(pathsAs("alice"), CreateProject{Name: "paths-rules"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AddMember(svc1As("alice"), prj.ID, "bob", domain.RoleReviewer); err != nil {
+	if err := s.AddMember(pathsAs("alice"), prj.ID, "bob", domain.RoleReviewer); err != nil {
 		t.Fatal(err)
 	}
 	return s, prj.ID
 }
 
 // The engine receives only the rule sections that are present.
-func TestSvc1EngineRulesIncludesPresentSections(t *testing.T) {
+func TestPathsEngineRulesIncludesPresentSections(t *testing.T) {
 	m := RuleDoc{Version: 2, Conversions: json.RawMessage("[1]"), Authorities: json.RawMessage("[]")}.engineRules()
 	if m["version"] != 2 || m["conversions"] == nil || m["authorities"] == nil {
 		t.Fatalf("sections: %v", m)
@@ -66,23 +66,23 @@ func TestSvc1EngineRulesIncludesPresentSections(t *testing.T) {
 
 // Rule sets are validated data (SF-FR-10): a name, entity types and invariants are required,
 // versions count up per name, and a malformed catalog makes the version invalid.
-func TestSvc1CreateRuleSetValidation(t *testing.T) {
-	svc1NeedEngine(t)
-	s, prj := svc1RulesEnv(t)
-	alice := svc1As("alice")
-	doc := svc1S1Rules(t)
+func TestPathsCreateRuleSetValidation(t *testing.T) {
+	pathsNeedEngine(t)
+	s, prj := pathsRulesEnv(t)
+	alice := pathsAs("alice")
+	doc := pathsS1Rules(t)
 
-	if _, err := s.CreateRuleSet(svc1As("mallory"), prj, doc); svc1Code(err) != CodeNotFound {
+	if _, err := s.CreateRuleSet(pathsAs("mallory"), prj, doc); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member: %v", err)
 	}
 	blank := doc
 	blank.Name = "   "
-	if _, err := s.CreateRuleSet(alice, prj, blank); svc1Code(err) != CodeInvalidInput || !strings.Contains(err.Error(), "name") {
+	if _, err := s.CreateRuleSet(alice, prj, blank); pathsCode(err) != CodeInvalidInput || !strings.Contains(err.Error(), "name") {
 		t.Fatalf("blank name: %v", err)
 	}
 	noInv := doc
 	noInv.Invariants = nil
-	if _, err := s.CreateRuleSet(alice, prj, noInv); svc1Code(err) != CodeInvalidInput || !strings.Contains(err.Error(), "invariants") {
+	if _, err := s.CreateRuleSet(alice, prj, noInv); pathsCode(err) != CodeInvalidInput || !strings.Contains(err.Error(), "invariants") {
 		t.Fatalf("no invariants: %v", err)
 	}
 	v1, err := s.CreateRuleSet(alice, prj, doc)
@@ -92,7 +92,7 @@ func TestSvc1CreateRuleSetValidation(t *testing.T) {
 	badCat := doc
 	badCat.Catalog = json.RawMessage(`"not an object"`)
 	v2, err := s.CreateRuleSet(alice, prj, badCat)
-	if svc1Code(err) != CodeInvalidInput || !strings.Contains(err.Error(), "catalog") {
+	if pathsCode(err) != CodeInvalidInput || !strings.Contains(err.Error(), "catalog") {
 		t.Fatalf("bad catalog: %v", err)
 	}
 	if v2.Version != 2 || v2.Status != "invalid" || len(v2.Errors) == 0 {
@@ -103,13 +103,13 @@ func TestSvc1CreateRuleSetValidation(t *testing.T) {
 	badET.Name = "broken-mapping"
 	badET.EntityTypes = json.RawMessage(`{"order_line":{"key":"not-a-list","sources":{"erp":{}}}}`)
 	rs, err := s.CreateRuleSet(alice, prj, badET)
-	if svc1Code(err) != CodeInvalidInput || rs.Status != "invalid" {
+	if pathsCode(err) != CodeInvalidInput || rs.Status != "invalid" {
 		t.Fatalf("unparsable mapping: %+v %v", rs, err)
 	}
 	// A store failure while saving is returned, not swallowed.
-	f := svc1Faults(s)
-	f.set("create:"+storage.KRuleSet, errSvc1Store)
-	if _, err := s.CreateRuleSet(alice, prj, doc); !errors.Is(err, errSvc1Store) {
+	f := pathsFaults(s)
+	f.set("create:"+storage.KRuleSet, errPathsStore)
+	if _, err := s.CreateRuleSet(alice, prj, doc); !errors.Is(err, errPathsStore) {
 		t.Fatalf("store failure: %v", err)
 	}
 	f.set("create:"+storage.KRuleSet, nil)
@@ -118,22 +118,22 @@ func TestSvc1CreateRuleSetValidation(t *testing.T) {
 	if err != nil || len(all) != 3 {
 		t.Fatalf("list: %d %v", len(all), err)
 	}
-	if _, err := s.ListRuleSets(svc1As("mallory"), prj); svc1Code(err) != CodeNotFound {
+	if _, err := s.ListRuleSets(pathsAs("mallory"), prj); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member list: %v", err)
 	}
 	got, err := s.GetRuleSet(alice, prj, v1.ID)
 	if err != nil || got.ID != v1.ID {
 		t.Fatalf("get: %+v %v", got, err)
 	}
-	if _, err := s.GetRuleSet(svc1As("mallory"), prj, v1.ID); svc1Code(err) != CodeNotFound {
+	if _, err := s.GetRuleSet(pathsAs("mallory"), prj, v1.ID); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member get: %v", err)
 	}
 }
 
 // Approval is four-eyes unless both policy and deployment allow self-approval, which is
 // audited; invalid rule sets are never approved and re-approving is a no-op.
-func TestSvc1ApproveRuleSetPaths(t *testing.T) {
-	s, prj := svc1RulesEnv(t)
+func TestPathsApproveRuleSetPaths(t *testing.T) {
+	s, prj := pathsRulesEnv(t)
 	ctx := context.Background()
 	for id, st := range map[string]string{"rs_inv": "invalid", "rs_draft": "draft", "rs_self": "draft"} {
 		rs := domain.RuleSet{ID: id, ProjectID: prj, Name: id, Version: 1, Status: st, CreatedBy: "alice", CreatedAt: s.Now()}
@@ -141,34 +141,34 @@ func TestSvc1ApproveRuleSetPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.ApproveRuleSet(svc1As("mallory"), prj, "rs_draft"); svc1Code(err) != CodeNotFound {
+	if _, err := s.ApproveRuleSet(pathsAs("mallory"), prj, "rs_draft"); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member: %v", err)
 	}
-	if _, err := s.ApproveRuleSet(svc1As("bob"), prj, "rs_inv"); svc1Code(err) != CodeInvalidInput {
+	if _, err := s.ApproveRuleSet(pathsAs("bob"), prj, "rs_inv"); pathsCode(err) != CodeInvalidInput {
 		t.Fatalf("invalid: %v", err)
 	}
-	if _, err := s.ApproveRuleSet(svc1As("alice"), prj, "rs_draft"); svc1Code(err) != CodePolicyDenied {
+	if _, err := s.ApproveRuleSet(pathsAs("alice"), prj, "rs_draft"); pathsCode(err) != CodePolicyDenied {
 		t.Fatalf("author approving: %v", err)
 	}
-	rs, err := s.ApproveRuleSet(svc1As("bob"), prj, "rs_draft")
+	rs, err := s.ApproveRuleSet(pathsAs("bob"), prj, "rs_draft")
 	if err != nil || rs.Status != "approved" || rs.ApprovedBy != "bob" {
 		t.Fatalf("approve: %+v %v", rs, err)
 	}
-	again, err := s.ApproveRuleSet(svc1As("alice"), prj, "rs_draft")
+	again, err := s.ApproveRuleSet(pathsAs("alice"), prj, "rs_draft")
 	if err != nil || again.ApprovedBy != "bob" {
 		t.Fatalf("re-approval must keep the first approval: %+v %v", again, err)
 	}
 	// Self-approval when the deployment and the project policy both allow it.
 	s.Cfg.AllowSelfApproval = true
 	yes, no := true, false
-	if _, err := s.SetPolicy(svc1As("alice"), prj, PolicyUpdate{AllowSelfApproval: &yes, ExportAllowed: &no}); err != nil {
+	if _, err := s.SetPolicy(pathsAs("alice"), prj, PolicyUpdate{AllowSelfApproval: &yes, ExportAllowed: &no}); err != nil {
 		t.Fatal(err)
 	}
-	self, err := s.ApproveRuleSet(svc1As("alice"), prj, "rs_self")
+	self, err := s.ApproveRuleSet(pathsAs("alice"), prj, "rs_self")
 	if err != nil || self.Status != "approved" || self.ApprovedBy != "alice" || self.PolicyVersion != 1 {
 		t.Fatalf("self-approval: %+v %v", self, err)
 	}
-	evs, _ := s.Audit(svc1As("alice"), prj, 0, 0)
+	evs, _ := s.Audit(pathsAs("alice"), prj, 0, 0)
 	found := false
 	for _, e := range evs {
 		if e.Action == "rules.approve" && e.Object == "rs_self" && strings.Contains(string(e.Detail), `"self_approved":true`) {
@@ -179,9 +179,9 @@ func TestSvc1ApproveRuleSetPaths(t *testing.T) {
 		t.Fatal("self-approval must be audited as such")
 	}
 	// The policy cannot be read: approval fails closed.
-	f := svc1Faults(s)
-	f.set("get:"+auth.KPolicy, errSvc1Store)
-	if _, err := s.ApproveRuleSet(svc1As("bob"), prj, "rs_draft"); err == nil {
+	f := pathsFaults(s)
+	f.set("get:"+auth.KPolicy, errPathsStore)
+	if _, err := s.ApproveRuleSet(pathsAs("bob"), prj, "rs_draft"); err == nil {
 		t.Fatal("approval with an unreadable policy must fail")
 	}
 }
@@ -189,14 +189,14 @@ func TestSvc1ApproveRuleSetPaths(t *testing.T) {
 // Crosswalk revisions: entries are validated against the project's entity types, merged or
 // replaced, conflicts in overlapping validity are refused (SF-FR-11), and old revisions stay
 // readable.
-func TestSvc1CrosswalkRevisions(t *testing.T) {
-	s, prj := svc1RulesEnv(t)
+func TestPathsCrosswalkRevisions(t *testing.T) {
+	s, prj := pathsRulesEnv(t)
 	ctx := context.Background()
-	alice := svc1As("alice")
-	if _, err := s.GetCrosswalk(svc1As("mallory"), prj); svc1Code(err) != CodeNotFound {
+	alice := pathsAs("alice")
+	if _, err := s.GetCrosswalk(pathsAs("mallory"), prj); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member: %v", err)
 	}
-	if _, err := s.AddCrosswalk(svc1As("mallory"), prj, nil, false, ""); svc1Code(err) != CodeNotFound {
+	if _, err := s.AddCrosswalk(pathsAs("mallory"), prj, nil, false, ""); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member add: %v", err)
 	}
 	bad := []struct {
@@ -213,7 +213,7 @@ func TestSvc1CrosswalkRevisions(t *testing.T) {
 	}
 	for _, c := range bad {
 		_, err := s.AddCrosswalk(alice, prj, []domain.CrosswalkEntry{c.e}, false, "")
-		if svc1Code(err) != CodeInvalidInput || !strings.Contains(err.Error(), c.want) {
+		if pathsCode(err) != CodeInvalidInput || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 	}
@@ -223,7 +223,7 @@ func TestSvc1CrosswalkRevisions(t *testing.T) {
 		t.Fatalf("r1: %+v %v", r1, err)
 	}
 	// With a rule set, entity types and their sources are checked.
-	rs := domain.RuleSet{ID: "rs_xw", ProjectID: prj, Name: "x", Version: 1, Status: "draft", Spec: svc1RuleSpec(t, "erp")}
+	rs := domain.RuleSet{ID: "rs_xw", ProjectID: prj, Name: "x", Version: 1, Status: "draft", Spec: pathsRuleSpec(t, "erp")}
 	broken := domain.RuleSet{ID: "rs_xw_broken", ProjectID: prj, Name: "y", Version: 1, Status: "draft", Spec: json.RawMessage("[]")}
 	odd := domain.RuleSet{ID: "rs_xw_odd", ProjectID: prj, Name: "z", Version: 1, Status: "draft", Spec: json.RawMessage(`{"entityTypes":[1]}`)}
 	for _, r := range []domain.RuleSet{rs, broken, odd} {
@@ -276,31 +276,31 @@ func TestSvc1CrosswalkRevisions(t *testing.T) {
 		t.Fatalf("missing revision: %v", err)
 	}
 	// Store failures surface.
-	f := svc1Faults(s)
-	f.set("list:"+storage.KCrosswalk, errSvc1Store)
-	if _, err := s.crosswalkRevision(ctx, prj, 1); !errors.Is(err, errSvc1Store) {
+	f := pathsFaults(s)
+	f.set("list:"+storage.KCrosswalk, errPathsStore)
+	if _, err := s.crosswalkRevision(ctx, prj, 1); !errors.Is(err, errPathsStore) {
 		t.Fatalf("revision list failure: %v", err)
 	}
-	if _, err := s.GetCrosswalk(alice, prj); !errors.Is(err, errSvc1Store) {
+	if _, err := s.GetCrosswalk(alice, prj); !errors.Is(err, errPathsStore) {
 		t.Fatalf("latest list failure: %v", err)
 	}
-	if _, err := s.AddCrosswalk(alice, prj, []domain.CrosswalkEntry{{Source: "erp", ExternalID: "Q", LogicalID: "order_line:7"}}, false, ""); !errors.Is(err, errSvc1Store) {
+	if _, err := s.AddCrosswalk(alice, prj, []domain.CrosswalkEntry{{Source: "erp", ExternalID: "Q", LogicalID: "order_line:7"}}, false, ""); !errors.Is(err, errPathsStore) {
 		t.Fatalf("add with list failure: %v", err)
 	}
 	f.set("list:"+storage.KCrosswalk, nil)
-	f.set("create:"+storage.KCrosswalk, errSvc1Store)
-	if _, err := s.AddCrosswalk(alice, prj, []domain.CrosswalkEntry{{Source: "erp", ExternalID: "Q", LogicalID: "order_line:7"}}, false, ""); !errors.Is(err, errSvc1Store) {
+	f.set("create:"+storage.KCrosswalk, errPathsStore)
+	if _, err := s.AddCrosswalk(alice, prj, []domain.CrosswalkEntry{{Source: "erp", ExternalID: "Q", LogicalID: "order_line:7"}}, false, ""); !errors.Is(err, errPathsStore) {
 		t.Fatalf("create failure: %v", err)
 	}
 	f.set("create:"+storage.KCrosswalk, nil)
-	f.set("list:"+storage.KRuleSet, errSvc1Store)
-	if _, err := s.AddCrosswalk(alice, prj, []domain.CrosswalkEntry{{Source: "erp", ExternalID: "Q", LogicalID: "order_line:7"}}, false, ""); !errors.Is(err, errSvc1Store) {
+	f.set("list:"+storage.KRuleSet, errPathsStore)
+	if _, err := s.AddCrosswalk(alice, prj, []domain.CrosswalkEntry{{Source: "erp", ExternalID: "Q", LogicalID: "order_line:7"}}, false, ""); !errors.Is(err, errPathsStore) {
 		t.Fatalf("rule set list failure: %v", err)
 	}
 }
 
 // Overlap detection ignores entries with unparsable bounds and pairs without a new entry.
-func TestSvc1CrosswalkOverlapEdges(t *testing.T) {
+func TestPathsCrosswalkOverlapEdges(t *testing.T) {
 	old := domain.CrosswalkEntry{Source: "erp", ExternalID: "1", LogicalID: "o:1", Status: "approved"}
 	oldDup := domain.CrosswalkEntry{Source: "erp", ExternalID: "1", LogicalID: "o:2", Status: "approved"}
 	if p := crosswalkOverlap([]domain.CrosswalkEntry{old, oldDup}, nil); p != "" {
@@ -320,10 +320,10 @@ func TestSvc1CrosswalkOverlapEdges(t *testing.T) {
 
 // Match candidates are listed by decision and reviewed by a human; acceptance writes an
 // approved crosswalk entry, a decided candidate cannot flip.
-func TestSvc1MatchCandidateReview(t *testing.T) {
-	s, prj := svc1RulesEnv(t)
+func TestPathsMatchCandidateReview(t *testing.T) {
+	s, prj := pathsRulesEnv(t)
 	ctx := context.Background()
-	alice := svc1As("alice")
+	alice := pathsAs("alice")
 	for _, c := range []domain.MatchCandidate{
 		{ID: "mc_1", ProjectID: prj, Source: "erp", ExternalID: "E-1", LogicalID: "order_line:1", Score: 0.9, Decision: "pending"},
 		{ID: "mc_2", ProjectID: prj, Source: "erp", ExternalID: "E-2", LogicalID: "order_line:2", Score: 0.5, Decision: "pending"},
@@ -333,17 +333,17 @@ func TestSvc1MatchCandidateReview(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.ListCandidates(svc1As("mallory"), prj, ""); svc1Code(err) != CodeNotFound {
+	if _, err := s.ListCandidates(pathsAs("mallory"), prj, ""); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member: %v", err)
 	}
 	all, err := s.ListCandidates(alice, prj, "")
 	if err != nil || len(all) != 3 {
 		t.Fatalf("list: %d %v", len(all), err)
 	}
-	if _, err := s.ReviewCandidate(svc1As("mallory"), prj, "mc_1", "accept"); svc1Code(err) != CodeNotFound {
+	if _, err := s.ReviewCandidate(pathsAs("mallory"), prj, "mc_1", "accept"); pathsCode(err) != CodeNotFound {
 		t.Fatalf("non-member review: %v", err)
 	}
-	if _, err := s.ReviewCandidate(alice, prj, "mc_1", "maybe"); svc1Code(err) != CodeInvalidInput {
+	if _, err := s.ReviewCandidate(alice, prj, "mc_1", "maybe"); pathsCode(err) != CodeInvalidInput {
 		t.Fatalf("bad decision: %v", err)
 	}
 	if _, err := s.ReviewCandidate(alice, prj, "mc_missing", "accept"); !errors.Is(err, storage.ErrNotFound) {
@@ -358,7 +358,7 @@ func TestSvc1MatchCandidateReview(t *testing.T) {
 		t.Fatalf("accepted candidate must write a reviewed entry: %+v", xw)
 	}
 	// Accepting again is idempotent in decision; flipping is a conflict.
-	if _, err := s.ReviewCandidate(alice, prj, "mc_1", "reject"); svc1Code(err) != CodeConflict {
+	if _, err := s.ReviewCandidate(alice, prj, "mc_1", "reject"); pathsCode(err) != CodeConflict {
 		t.Fatalf("flip: %v", err)
 	}
 	if c, err := s.ReviewCandidate(alice, prj, "mc_2", "reject"); err != nil || c.Decision != "rejected" {
@@ -370,7 +370,7 @@ func TestSvc1MatchCandidateReview(t *testing.T) {
 	}
 	// Accepting a candidate whose logical id is already mapped by another external id fails
 	// at the crosswalk, after the decision is recorded.
-	if _, err := s.ReviewCandidate(alice, prj, "mc_3", "accept"); svc1Code(err) != CodeInvalidInput {
+	if _, err := s.ReviewCandidate(alice, prj, "mc_3", "accept"); pathsCode(err) != CodeInvalidInput {
 		t.Fatalf("conflicting acceptance: %v", err)
 	}
 }
