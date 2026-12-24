@@ -155,7 +155,8 @@ func TestValidateSpecChecksScopePerAdapter(t *testing.T) {
 		"csv with tables":         {with("csv-v1", domain.SourceScope{Tables: []string{"orders"}}), "scope.tables"},
 		"kafka without topics":    {withLoc(with("kafka-v1", domain.SourceScope{}), "kafka://broker.example.test:9092"), "scope.topics"},
 		"kafka with a queue":      {with("kafka-v1", domain.SourceScope{Topics: []string{"orders"}, Queue: "q"}), "scope.queue"},
-		"rabbit production queue": {with("rabbitmq-mirror-v1", domain.SourceScope{Queue: "orders"}), "scope.queue"},
+		"rabbit without queue":    {with("rabbitmq-mirror-v1", domain.SourceScope{MirrorOf: "orders"}), "scope.queue"},
+		"csv with mirrorOf":       {with("csv-v1", domain.SourceScope{MirrorOf: "orders"}), "scope.mirrorOf"},
 		"rest with topics":        {with("rest-v1", domain.SourceScope{Topics: []string{"t"}}), "scope.topics"},
 	} {
 		if errs := service.ValidateSpec(tc.spec); errs[tc.bad] == "" {
@@ -165,7 +166,7 @@ func TestValidateSpecChecksScopePerAdapter(t *testing.T) {
 	for name, spec := range map[string]domain.SourceSpec{
 		"postgres": with("postgres-snapshot-v1", domain.SourceScope{Tables: []string{"public.orders"}}),
 		"kafka":    with("kafka-v1", domain.SourceScope{Topics: []string{"orders"}}),
-		"rabbit":   with("rabbitmq-mirror-v1", domain.SourceScope{Queue: "orders-mirror"}),
+		"rabbit":   with("rabbitmq-mirror-v1", domain.SourceScope{Queue: "orders-copy", MirrorOf: "orders"}),
 		"odata":    with("odata-v4", domain.SourceScope{EntitySets: []string{"Orders"}}),
 	} {
 		if errs := service.ValidateSpec(spec); len(errs) != 0 {

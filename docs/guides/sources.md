@@ -8,12 +8,12 @@ Every source is described by a **SourceSpec v1** document
 | `csv-v1`, `json-v1`, `jsonl-v1` | batch | numbers kept as text, duplicate headers rejected, malformed rows quarantined; CSV may declare `format.encoding` |
 | `xlsx-v1` | batch | every sheet in `scope.tables` is read, formulas quarantined, macro-enabled workbooks refused, zip-bomb limits |
 | `postgres-snapshot-v1`, `mysql-snapshot-v1` | snapshot | `READ ONLY` consistent-snapshot transaction, approved tables only, read-only role required, no free-form SQL; every pull is a new snapshot (see below) |
-| `rest-v1`, `odata-v3`, `odata-v4` | pull | GET only, pagination, retry; the next pull follows a collection's OData v4 `@odata.deltaLink` or REST `deltaLink`/`delta_link` URL, and otherwise re-reads each finished collection in full. An opaque REST `delta_token` is recorded in the batch boundary but is not followed |
-| `debezium-postgres-v1`, `debezium-mysql-v1` | CDC | offsets and transaction metadata kept, snapshot→stream boundary explicit |
+| `rest-v1`, `odata-v3`, `odata-v4` | pull | GET only, pagination, retry; the next pull follows a collection's OData v4 `@odata.deltaLink` or REST `deltaLink`/`delta_link` URL, or sends a REST source's opaque delta token back as `delta` declares, and otherwise re-reads each finished collection in full; a `200` page without its collection array is a gap |
+| `debezium-postgres-v1`, `debezium-mysql-v1` | CDC | offsets and transaction metadata kept (BEGIN/END markers as boundaries), snapshot→stream boundary explicit, event ids from the source position so restart re-emissions deduplicate |
 | `kafka-v1` | stream | reads without a consumer group, so it never commits business offsets |
-| `rabbitmq-mirror-v1` | stream | only a mirror queue, never the business queue |
+| `rabbitmq-mirror-v1` | stream | only a queue the spec declares a mirror (`scope.mirrorOf`) and no other consumer reads, never the business queue; ack after commit |
 | `webhook-v1` | push | HMAC `X-SF-Signature: t=<unix>,v1=<hex>`, replay protection, stale timestamps refused |
-| `otlp-json-v1` | batch | spans keep trace and parent links as explicit evidence |
+| `otlp-json-v1` | batch | OTLP JSON trace export files (the specified trace import; no receiver); spans keep trace and parent links as explicit evidence |
 
 ## Minimal SourceSpec
 
@@ -364,8 +364,11 @@ successful read (see above); a failed read makes it `unknown`.
   deletions, and removed entries with only an `@id` are quarantined. A delta link the server
   rejects with a `4xx` (other than `401`/`403`/`429`) falls back to a full read. A `rest-v1`
   response that carries a `deltaLink` or `delta_link` URL (absolute, root-relative or a
-  `?query`) is followed the same way; an opaque `delta_token` is not, and such sources
-  re-read collections in full. Without `eventId.field`, generated event ids include
+  `?query`) is followed the same way. An opaque token (`delta_token`, or the field
+  `delta.tokenField` names) is sent back by the next pull as the query parameter
+  `delta.queryParam` or the header `delta.header`; `410 Gone` re-reads the collection in
+  full, another `4xx` refusal is a gap closed by the next full read. Without `delta` the
+  token is recorded but not sent, and such sources re-read collections in full. Without `eventId.field`, generated event ids include
   a content digest, so an unchanged item re-read later is a duplicate and a changed one is a
   new observation.
 - Completeness is `heuristic` unless the approved spec declares

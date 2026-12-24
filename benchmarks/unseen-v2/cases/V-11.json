@@ -1,0 +1,205 @@
+{
+  "id": "V-11",
+  "family": "late_across_cutoff",
+  "title": "Sale recorded half a second after the cutoff with 2 s clock uncertainty",
+  "description": "POS declares 2 s clock uncertainty. A sale of SKU-C (9 -> 7) is stamped 18:00:00.5Z, cutoff 18:00:00Z. Inventory still shows 9. SKU-D has no recent activity.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "pos",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "pos-v1",
+      "scope": {
+        "entityType": "stock_line"
+      },
+      "keys": {
+        "stock_line": [
+          "store",
+          "sku"
+        ]
+      },
+      "fields": {
+        "store": {
+          "type": "id"
+        },
+        "sku": {
+          "type": "id"
+        },
+        "on_hand": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60,
+        "clockUncertaintyMs": 2000
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "pos-10",
+        "store": "ST-07",
+        "sku": "SKU-C",
+        "on_hand": "9",
+        "ts": "2026-11-18T12:00:00Z"
+      },
+      {
+        "eid": "pos-11",
+        "store": "ST-07",
+        "sku": "SKU-D",
+        "on_hand": "4",
+        "ts": "2026-11-18T12:00:00Z"
+      },
+      {
+        "eid": "pos-12",
+        "store": "ST-07",
+        "sku": "SKU-C",
+        "on_hand": "7",
+        "ts": "2026-11-18T18:00:00.5Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "inventory",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "inventory-v1",
+      "scope": {
+        "entityType": "stock_level"
+      },
+      "keys": {
+        "stock_level": [
+          "location",
+          "item"
+        ]
+      },
+      "fields": {
+        "location": {
+          "type": "id"
+        },
+        "item": {
+          "type": "id"
+        },
+        "level": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "inv-10",
+        "location": "ST-07",
+        "item": "SKU-C",
+        "level": "9",
+        "ts": "2026-11-18T12:00:10Z"
+      },
+      {
+        "eid": "inv-11",
+        "location": "ST-07",
+        "item": "SKU-D",
+        "level": "4",
+        "ts": "2026-11-18T12:00:10Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-late-uncertain",
+    "entityTypes": {
+      "stock": {
+        "key": [
+          "store",
+          "sku"
+        ],
+        "sources": {
+          "pos": {
+            "entityType": "stock_line",
+            "fieldMap": {
+              "on_hand": "on_hand"
+            }
+          },
+          "inventory": {
+            "entityType": "stock_level",
+            "fieldMap": {
+              "store": "location",
+              "sku": "item",
+              "level": "level"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "inventory-level-eq-pos-on-hand",
+        "version": 1,
+        "entityType": "stock",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "level",
+              "source": "inventory"
+            },
+            {
+              "authority": "on_hand"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "pos",
+          "inventory"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "stock",
+        "field": "on_hand",
+        "source": "pos",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "stock:ST-07|SKU-C": "NON_DEFINITIVE",
+      "stock:ST-07|SKU-D": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "The SKU-C sale lies within the declared clock uncertainty of the cutoff, so whether POS held 9 or 7 at the cutoff is not observable, and it is inside the 300 s rule window either way. SKU-D is 4 in both systems hours before the cutoff."
+  },
+  "baseline": {
+    "entityType": "stock",
+    "left": {
+      "key": [
+        "store",
+        "sku"
+      ],
+      "value": "on_hand"
+    },
+    "right": {
+      "key": [
+        "location",
+        "item"
+      ],
+      "value": "level"
+    }
+  }
+}

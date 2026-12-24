@@ -634,10 +634,25 @@ func TestStreamRetentionBeforeReadIsGap(t *testing.T) {
 	}
 }
 
+// SF-FR-07, SF-T-07: a queue is read only when the approved spec declares it a dedicated
+// mirror (scope.mirrorOf names the business queue it copies); its name proves nothing.
 func TestRabbitRefusesNonMirrorQueue(t *testing.T) {
-	_, err := Open(domain.SourceSpec{Adapter: "rabbitmq-mirror-v1", Scope: domain.SourceScope{Queue: "orders"}}, Env{})
-	if err == nil || !strings.Contains(err.Error(), "mirror") {
-		t.Fatalf("expected mirror-queue refusal, got %v", err)
+	for _, sc := range []domain.SourceScope{
+		{Queue: "orders"},                     // no declaration
+		{Queue: "orders-mirror"},              // a name is not a declaration
+		{Queue: "orders", MirrorOf: "orders"}, // the business queue itself
+		{MirrorOf: "orders"},                  // no queue
+	} {
+		_, err := Open(domain.SourceSpec{Adapter: "rabbitmq-mirror-v1", Location: "amqp://mq.internal:5672/", Scope: sc}, Env{AllowHosts: []string{"mq.internal"}})
+		if err == nil || !strings.Contains(err.Error(), "mirror") {
+			t.Errorf("scope %+v: expected mirror-queue refusal, got %v", sc, err)
+		}
+		if p := RabbitScopeProblem(domain.SourceSpec{Adapter: "rabbitmq-mirror-v1", Scope: sc}); p == "" {
+			t.Errorf("scope %+v: RabbitScopeProblem accepted it", sc)
+		}
+	}
+	if p := RabbitScopeProblem(domain.SourceSpec{Adapter: "rabbitmq-mirror-v1", Scope: domain.SourceScope{Queue: "sf-copy", MirrorOf: "orders"}}); p != "" {
+		t.Fatalf("declared mirror refused: %s", p)
 	}
 }
 
