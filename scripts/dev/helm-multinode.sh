@@ -48,6 +48,15 @@ diag() {
   kubectl -n "$ns" get pods,svc,pvc,networkpolicy -o wide || true
   kubectl -n "$ns" get events --sort-by=.lastTimestamp | tail -60 || true
   for d in $(kubectl -n "$ns" get deploy -o name 2>/dev/null); do kubectl -n "$ns" logs "$d" --all-containers --tail=60 || true; done
+  # Where jobs stand and what the database waits on: a session of a lost node that still
+  # holds locks shows up as "idle in transaction" with others waiting on Lock.
+  if declare -F api >/dev/null && [ -n "${token:-}" ]; then
+    for id in "${jobs[@]:-}"; do
+      [ -n "$id" ] && api GET "/v1/jobs/$id" 2>/dev/null | jq -c '{id, state, attempts, lease_owner, events: [.events[]? | .type + ": " + .message]}' || true
+    done
+  fi
+  kubectl -n "$ns" exec deploy/postgres -- psql -U stateforensics -d stateforensics -c \
+    "SELECT pid, client_addr, state, wait_event_type, wait_event, now() - state_change AS for, left(query, 60) AS query FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() ORDER BY state_change" || true
 }
 cleanup() {
   rc=$?

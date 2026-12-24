@@ -170,8 +170,11 @@ test("keyboard-only review: Source → Mapping → Case → Recovery", async ({ 
   const first = nodes.first();
   await press(page, first);
   await expect(first).toHaveAttribute("aria-pressed", "true");
+  // Focusing a node re-renders the graph; its edges must stay drawn.
+  await expect(graph.locator(".react-flow__edge").first()).toBeAttached();
   await page.keyboard.press("Escape");
   await expect(first).toHaveAttribute("aria-pressed", "false");
+  await expect(graph.locator(".react-flow__edge").first()).toBeAttached();
   await expectAccessible(page, "case with evidence graph");
   await graph.screenshot({ path: test.info().outputPath("evidence-graph.png") });
 
