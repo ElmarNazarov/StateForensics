@@ -33,3 +33,7 @@ Checked = implemented and verified by the tests listed in the test plan.
       SF-FR-21, SF-FR-24).
 - [ ] EXPERIMENT_SUPPORTED from a lab trial (SF-T-21): owned by the recovery-lab work; `explain`
       keeps accepting `Experiment` unchanged.
+- [x] Second unseen-failure holdout (`benchmarks/unseen-v2/cases`, 39 cases in 11 families, locked by
+      `benchmarks/unseen-v2-holdout.lock` before the first run): every fixture is valid against its
+      declared source spec, and `-check` refuses ingest quarantine or gaps a case does not declare as
+      its mechanic (SF-NFR-08).

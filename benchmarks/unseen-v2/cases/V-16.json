@@ -1,0 +1,254 @@
+{
+  "id": "V-16",
+  "family": "crosswalk_split_merge",
+  "title": "Split moves a billing account to a new customer",
+  "description": "On 2026-11-12 customer C-200 is split: billing account B-20 moves to the new customer C-201 and C-200 gets the new billing account B-21. CRM sets C-200 to 3000.00 and C-201 to 2500.00; billing sets B-21 to 3000.00 and reduces B-20 to 2000.00.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "crm",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "crm-v1",
+      "scope": {
+        "entityType": "crm_account"
+      },
+      "keys": {
+        "crm_account": [
+          "crm_id"
+        ]
+      },
+      "fields": {
+        "crm_id": {
+          "type": "id"
+        },
+        "credit_limit": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "crm-20",
+        "crm_id": "CR-200",
+        "credit_limit": "5000.00",
+        "ts": "2026-11-01T09:00:00Z"
+      },
+      {
+        "eid": "crm-21",
+        "crm_id": "CR-200",
+        "credit_limit": "3000.00",
+        "ts": "2026-11-12T09:00:00Z"
+      },
+      {
+        "eid": "crm-22",
+        "crm_id": "CR-201",
+        "credit_limit": "2500.00",
+        "ts": "2026-11-12T09:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "billing",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "billing-v1",
+      "scope": {
+        "entityType": "billing_account"
+      },
+      "keys": {
+        "billing_account": [
+          "bill_id"
+        ]
+      },
+      "fields": {
+        "bill_id": {
+          "type": "id"
+        },
+        "limit_amount": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "bil-20",
+        "bill_id": "B-20",
+        "limit_amount": "5000.00",
+        "ts": "2026-11-01T10:00:00Z"
+      },
+      {
+        "eid": "bil-21",
+        "bill_id": "B-20",
+        "limit_amount": "2000.00",
+        "ts": "2026-11-12T10:00:00Z"
+      },
+      {
+        "eid": "bil-22",
+        "bill_id": "B-21",
+        "limit_amount": "3000.00",
+        "ts": "2026-11-12T10:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-xw-split",
+    "entityTypes": {
+      "customer": {
+        "key": [
+          "customer_no"
+        ],
+        "sources": {
+          "crm": {
+            "entityType": "crm_account",
+            "useCrosswalk": true,
+            "fieldMap": {
+              "credit_limit": "credit_limit"
+            }
+          },
+          "billing": {
+            "entityType": "billing_account",
+            "useCrosswalk": true,
+            "fieldMap": {
+              "limit": "limit_amount"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "billing-limit-eq-crm-credit-limit",
+        "version": 1,
+        "entityType": "customer",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "limit",
+              "source": "billing"
+            },
+            {
+              "authority": "credit_limit"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "crm",
+          "billing"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "customer",
+        "field": "credit_limit",
+        "source": "crm",
+        "version": 1
+      }
+    ]
+  },
+  "crosswalk": [
+    {
+      "reason": "initial account mapping",
+      "entries": [
+        {
+          "source": "crm",
+          "namespace": "",
+          "externalId": "CR-200",
+          "logicalId": "customer:C-200",
+          "status": "approved"
+        },
+        {
+          "source": "billing",
+          "namespace": "",
+          "externalId": "B-20",
+          "logicalId": "customer:C-200",
+          "status": "approved"
+        }
+      ]
+    },
+    {
+      "reason": "customer C-200 split on 2026-11-12",
+      "entries": [
+        {
+          "source": "billing",
+          "namespace": "",
+          "externalId": "B-20",
+          "logicalId": "customer:C-200",
+          "status": "approved",
+          "validTo": "2026-11-12T00:00:00Z"
+        },
+        {
+          "source": "billing",
+          "namespace": "",
+          "externalId": "B-20",
+          "logicalId": "customer:C-201",
+          "status": "approved",
+          "validFrom": "2026-11-12T00:00:00Z"
+        },
+        {
+          "source": "billing",
+          "namespace": "",
+          "externalId": "B-21",
+          "logicalId": "customer:C-200",
+          "status": "approved",
+          "validFrom": "2026-11-12T00:00:00Z"
+        },
+        {
+          "source": "crm",
+          "namespace": "",
+          "externalId": "CR-201",
+          "logicalId": "customer:C-201",
+          "status": "approved",
+          "validFrom": "2026-11-12T00:00:00Z"
+        }
+      ]
+    }
+  ],
+  "truth": {
+    "categories": {
+      "customer:C-200": "MATCHED",
+      "customer:C-201": "CONFIRMED_MISMATCH"
+    },
+    "knowable": true,
+    "rationale": "At the cutoff C-200 is CR-200 (3000.00) and B-21 (3000.00); C-201 is CR-201 (2500.00) and B-20 (2000.00 since 2026-11-12), a real difference. Attaching B-20 to C-200 by its pre-split mapping would be wrong on both."
+  },
+  "baseline": {
+    "entityType": "customer",
+    "left": {
+      "key": [
+        "crm_id"
+      ],
+      "value": "credit_limit"
+    },
+    "right": {
+      "key": [
+        "bill_id"
+      ],
+      "value": "limit_amount"
+    }
+  }
+}

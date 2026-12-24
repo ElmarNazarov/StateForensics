@@ -1,0 +1,210 @@
+{
+  "id": "V-18",
+  "family": "approved_fx_scale",
+  "title": "EUR storefront against USD ERP with one approved rate",
+  "description": "The owner approved EUR->USD 1.0850 for November (version 1). The ERP books orders in USD at that rate, rounded to cents; one order was booked at a wrong rate.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "shop",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "shop-v1",
+      "scope": {
+        "entityType": "web_order"
+      },
+      "keys": {
+        "web_order": [
+          "order_ref"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "gross": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "shp-1",
+        "order_ref": "WO-1",
+        "gross": "100.00",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "shp-2",
+        "order_ref": "WO-2",
+        "gross": "59.99",
+        "ts": "2026-11-18T08:05:00Z"
+      },
+      {
+        "eid": "shp-3",
+        "order_ref": "WO-3",
+        "gross": "20.00",
+        "ts": "2026-11-18T08:10:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "erp_us",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "erp_us-v1",
+      "scope": {
+        "entityType": "sales_doc"
+      },
+      "keys": {
+        "sales_doc": [
+          "ext_ref"
+        ]
+      },
+      "fields": {
+        "ext_ref": {
+          "type": "id"
+        },
+        "booked": {
+          "type": "decimal",
+          "unit": "USD"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "erp-1",
+        "ext_ref": "WO-1",
+        "booked": "108.50",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "erp-2",
+        "ext_ref": "WO-2",
+        "booked": "65.09",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "erp-3",
+        "ext_ref": "WO-3",
+        "booked": "21.00",
+        "ts": "2026-11-18T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-fx-approved",
+    "entityTypes": {
+      "web_sale": {
+        "key": [
+          "order_ref"
+        ],
+        "sources": {
+          "shop": {
+            "entityType": "web_order",
+            "fieldMap": {
+              "gross": "gross"
+            }
+          },
+          "erp_us": {
+            "entityType": "sales_doc",
+            "fieldMap": {
+              "order_ref": "ext_ref",
+              "booked": "booked"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "erp-booked-eq-shop-gross",
+        "version": 1,
+        "entityType": "web_sale",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "booked",
+              "source": "erp_us"
+            },
+            {
+              "authority": "gross"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "shop",
+          "erp_us"
+        ],
+        "severity": "high",
+        "tolerance": {
+          "scale": 2
+        }
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "web_sale",
+        "field": "gross",
+        "source": "shop",
+        "version": 1
+      }
+    ],
+    "conversions": [
+      {
+        "from": "EUR",
+        "to": "USD",
+        "rate": "1.0850",
+        "version": 1,
+        "status": "approved",
+        "validFrom": "2026-11-01T00:00:00Z",
+        "validTo": "2026-12-01T00:00:00Z"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "web_sale:WO-1": "MATCHED",
+      "web_sale:WO-2": "MATCHED",
+      "web_sale:WO-3": "CONFIRMED_MISMATCH"
+    },
+    "knowable": true,
+    "rationale": "With the approved rate valid at the cutoff: 100.00 EUR = 108.50 USD; 59.99 EUR = 65.08915 USD, 65.09 at the declared scale 2 (also 59.99 when 65.09 USD is converted back); 20.00 EUR = 21.70 USD, not 21.00 (nor 19.35 EUR back). Raw value equality fails all three."
+  },
+  "baseline": {
+    "entityType": "web_sale",
+    "left": {
+      "key": [
+        "order_ref"
+      ],
+      "value": "gross"
+    },
+    "right": {
+      "key": [
+        "ext_ref"
+      ],
+      "value": "booked"
+    }
+  }
+}
