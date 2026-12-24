@@ -166,7 +166,9 @@ the remaining false definitives are U-11 (not knowable).
 Generated suites with the same engine: the labelled suite (`sfbench-all-20261224T125155Z`)
 keeps confirmed-mismatch precision and recall at 1.000 and 0 false `CONFIRMED`; exact category
 agreement falls from 100% to 93.3% because the `partial_feed` variant labels agreeing records
-of a partly read source `MATCHED`, which is now `SOURCE_GAP` (D-006-11). Fresh bundle replay
+of a partly read source `MATCHED`, which is now `SOURCE_GAP` (D-006-11). The labelled suite v2
+(owner decision 2026-12-24, D-006-17) labels those records `SOURCE_GAP`; with the same engine it
+measures 104/104 (`sfbench-labelled-v2-all-20261224T181453Z`), and v1 stays at 93.3% (`sfbench-all-20261224T181505Z`). Fresh bundle replay
 (`replay-all-20261224T125222Z`) certifies 127/127; the fuzzy suite is unchanged.
 
 Synthetic, hand-authored fixtures. Not a universal detection guarantee.

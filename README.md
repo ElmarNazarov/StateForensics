@@ -149,11 +149,11 @@ reference machines or clusters of the specification. Every number links to its a
 
 | What was measured | Result | Target | Artifact |
 |---|---|---|---|
-| Category agreement on 104 labelled cases (80 public, 24 locked holdout) | **100 %** (104 of 104) | — | [sfbench](benchmarks/results/sfbench-all-20261222T101540Z.md) |
-| False `CONFIRMED` where data was incomplete, ambiguous, pending or unknown | **0** (a naive key join: 20) | 0 | [sfbench](benchmarks/results/sfbench-all-20261222T101540Z.md) |
-| Correct cause where the evidence supports one | **20 of 20** | ≥ 70 % | [sfbench](benchmarks/results/sfbench-all-20261222T101540Z.md) |
-| Feasible fixes reaching `LAB_VERIFIED` / false `LAB_VERIFIED` | **8 of 8** / **0** | ≥ 70 % / 0 | [sfbench](benchmarks/results/sfbench-all-20261222T101540Z.md) |
-| Effects outside the lab | **0** | 0 | [sfbench](benchmarks/results/sfbench-all-20261222T101540Z.md) |
+| Category agreement on 104 labelled cases (80 public, 24 locked holdout; suite v2, where a partly read feed is a source gap as the specification requires; [versions](benchmarks/README.md#suite-versions-and-locked-holdouts)) | **100 %** (104 of 104) | — | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| False `CONFIRMED` where data was incomplete, ambiguous, pending or unknown | **0** (a naive key join: 20) | 0 | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Correct cause where the evidence supports one | **20 of 20** | ≥ 70 % | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Feasible fixes reaching `LAB_VERIFIED` / false `LAB_VERIFIED` | **8 of 8** / **0** | ≥ 70 % / 0 | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Effects outside the lab | **0** | 0 | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
 | Signed bundles that replay offline to the same result | **105 of 105** | ≥ 95 % | [replay](benchmarks/results/replay-all-20261222T101722Z.md) |
 | Fuzzy matching precision on the locked holdout | **1.0000** (95 % CI 0.9854–1.0000; recall 0.949) | ≥ 0.95 | [fuzzy](benchmarks/results/sfbench-fuzzy-holdout-20261221T235704Z.md) |
 

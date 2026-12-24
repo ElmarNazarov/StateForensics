@@ -28,7 +28,9 @@ same machine) and SF-NFR-17 lease recovery 31.1 s (target 300 s).
 ## What the benchmark does and does not show
 
 `benchmarks/sfbench` has 104 labelled synthetic cases (80 public, 24 holdout locked by
-digest). That holdout comes from the same generator templates with other seeds, so it tests
+digest). The current label set is suite v2 (`benchmarks/labelled-v2-holdout.lock`), where every
+record of a partly read feed is `SOURCE_GAP` (§8.3, D-006-17); the original v1 and its lock stay
+runnable as historical evidence (`just bench-v1`). That holdout comes from the same generator templates with other seeds, so it tests
 generalisation across data, not across unseen fault types. Real customer systems have not
 been used, and must not be used, as fixtures. The fuzzy and replay suites reuse the same
 generator; their labels are synthetic ground truth, not a human review of real data.

@@ -731,10 +731,17 @@ requirements:
   status: verified
   evidence:
   - benchmarks/results/
-  note: Measured on the synthetic suite only (0 false CONFIRMED, 0 false LAB_VERIFIED); committed artifact benchmarks/results/sfbench-all-20261219T112024Z.json.
+  - benchmarks/labelled-v2-holdout.lock
+  - benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.json
+  - benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md
+  note: Measured on the synthetic suite only (0 false CONFIRMED, 0 false LAB_VERIFIED); first artifact benchmarks/results/sfbench-all-20261219T112024Z.json (labelled/v1). Current suite labelled/v2 (partial_feed labelled SOURCE_GAP per spec 8.3, owner decision 2026-12-24, D-006-17), benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.json - 104/104 exact, 0 false CONFIRMED, 0 false LAB_VERIFIED.
   tests:
   - benchmarks/sfbench/score_test.go::TestScoreCaseNeverAssumesMatchedAndCountsUnexpectedFindings
   - benchmarks/sfbench/score_test.go::TestSummarizeCountsUnexpectedVerdictsAsFalsePositives
+  - benchmarks/sfbench/labelled_versions_test.go::TestLabelledV1IsPinnedByItsOriginalLock
+  - benchmarks/sfbench/labelled_versions_test.go::TestLabelledV2IsPinnedByItsOwnLock
+  - benchmarks/sfbench/labelled_versions_test.go::TestLabelledV2ChangesOnlyPartialFeedLabels
+  - benchmarks/sfbench/labelled_versions_test.go::TestDefaultLabelledSuiteIsV2AndV1StaysRunnable
   - crates/diff/tests/reconcile.rs::source_gap_never_confirms_missing
   - crates/plan/tests/plan.rs::lab_verdict_requires_every_guard
   - internal/service/retention_test.go::TestRetentionPurgeNeverCreatesConfirmedMismatch
@@ -765,6 +772,7 @@ requirements:
   evidence:
   - benchmarks/results/
   - benchmarks/holdout.lock
+  - benchmarks/labelled-v2-holdout.lock
   - benchmarks/unseen-holdout.lock
   - benchmarks/results/sfbench-unseen-20261222T094354Z.json
   - benchmarks/results/sfbench-unseen-20261222T094354Z.md
@@ -793,6 +801,7 @@ requirements:
   - crates/engine/tests/dispatch.rs::quarantined_newer_record_makes_an_agreeing_entity_a_source_gap
   - crates/engine/tests/dispatch.rs::quarantined_record_after_the_cutoff_leaves_the_state_at_the_cutoff
   - internal/service/quarantine_identity_test.go::TestQuarantinedNewerRecordIsNeverMatched
+  - benchmarks/sfbench/labelled_versions_test.go::TestLabelledV2LabelsWholePartialFeedSourceGap
 - id: SF-NFR-10
   feature: 003-sources-ingest
   status: verified
