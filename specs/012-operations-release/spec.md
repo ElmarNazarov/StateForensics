@@ -33,7 +33,8 @@ performance targets, release.
 
 - The Windows CLI and the Rust helper are built natively on Windows in CI and run the
   reference scenario S1 offline with Windows paths containing backslashes and spaces; the
-  engine is found next to `stateforensics.exe` (CI job `cli-windows`).
+  engine is found next to `stateforensics.exe` (CI job `cli-windows`). The whole Go test suite
+  also runs on Windows in that job; only tests that need live external services skip.
 - The Helm chart is installed on a throwaway kind cluster with the image built from the
   checkout: rollout, `/healthz`, `/readyz`, an authenticated API call and `helm test`
   (CI job `helm-kind`).

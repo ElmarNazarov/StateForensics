@@ -117,6 +117,9 @@ func Open(t testing.TB, o Options) *World {
 		if fst, err = storage.NewFileStore(filepath.Join(dir, "meta")); err != nil {
 			t.Fatal(err)
 		}
+		// Closed after the server and the lab stop (cleanups run last-in, first-out); an
+		// open store keeps its LOCK file, and Windows cannot remove the directory then.
+		t.Cleanup(func() { _ = fst.Close() })
 		st = fst
 	}
 	svc := service.New(st, cas.FS{Root: filepath.Join(dir, "cas")}, engine.New(), service.Config{DataDir: dir, ImportRoot: ExampleDir(t)})

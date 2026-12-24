@@ -61,6 +61,7 @@ func setup(t *testing.T) (*service.Service, string, func(subject string, admin b
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir, ImportRoot: dir})
 	svc.Jobs.Inline = true
 	srv := httptest.NewServer(api.New(svc).Handler())

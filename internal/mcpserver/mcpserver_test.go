@@ -29,6 +29,7 @@ func connect(t *testing.T) (*mcp.ClientSession, *client.Client) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir, ImportRoot: dir})
 	tok, _, err := auth.IssueToken(ctx, st, "agent", []string{"read", "reconcile", "lab", "export"}, nil, time.Hour)
 	if err != nil {
