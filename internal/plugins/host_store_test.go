@@ -142,7 +142,9 @@ func TestStorePluginEnvelopeChecks(t *testing.T) {
 		{name: "protocol", handle: func(req Request) Response { r := storeOK(req, 1); r.Protocol = "sf-plugin/0"; return r }, want: CodeContract},
 		{name: "request id", handle: func(req Request) Response { r := storeOK(req, 1); r.RequestID = "other"; return r }, want: CodeContract},
 		{name: "both", handle: func(req Request) Response { r := storeOK(req, 1); r.Error = &ResponseError{Code: "CONFLICT"}; return r }, want: CodeContract},
-		{name: "neither", handle: func(req Request) Response { return Response{Protocol: Protocol, Contract: req.Contract, RequestID: req.RequestID} }, want: CodeContract},
+		{name: "neither", handle: func(req Request) Response {
+			return Response{Protocol: Protocol, Contract: req.Contract, RequestID: req.RequestID}
+		}, want: CodeContract},
 		{name: "unknown refusal", handle: func(req Request) Response { return storeRefuse(req, "NOPE") }, want: CodeContract},
 		{name: "contract", handle: func(req Request) Response { r := storeOK(req, 1); r.Contract = "sf.other/v1"; return r }, want: CodeContract},
 		{name: "typed refusal", handle: func(req Request) Response { return storeRefuse(req, "CONFLICT") }, refusal: "CONFLICT"},
@@ -359,19 +361,19 @@ func TestStorePluginOutputValidation(t *testing.T) {
 // accepted WITH exceptions; anything else is refused.
 func TestStorePluginSPDXExpressions(t *testing.T) {
 	for expr, ok := range map[string]bool{
-		"MIT":                                       true,
-		"MIT OR Apache-2.0":                         true,
-		"(MIT AND BSD-3-Clause) OR ISC":             true,
-		"MIT\tOR\tISC":                            true,
+		"MIT":                           true,
+		"MIT OR Apache-2.0":             true,
+		"(MIT AND BSD-3-Clause) OR ISC": true,
+		"MIT\tOR\tISC":                  true,
 		"GPL-2.0-only WITH Classpath-exception-2.0": true,
-		"":                                          false,
-		"MIT WITH Made-Up-exception":                false,
-		"(MIT":                                      false,
-		"MIT)":                                      false,
-		"MIT AND":                                   false,
-		"MIT OR (ISC AND":                           false,
-		"MIT OR Proprietary":                        false,
-		strings.Repeat("MIT OR ", 40) + "MIT":       false,
+		"":                                    false,
+		"MIT WITH Made-Up-exception":          false,
+		"(MIT":                                false,
+		"MIT)":                                false,
+		"MIT AND":                             false,
+		"MIT OR (ISC AND":                     false,
+		"MIT OR Proprietary":                  false,
+		strings.Repeat("MIT OR ", 40) + "MIT": false,
 	} {
 		if err := ValidateSPDX(expr); (err == nil) != ok {
 			t.Errorf("%q: ok=%v, got %v", expr, ok, err)
@@ -387,12 +389,14 @@ func TestStorePluginManifestPreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mut := range map[string]func(*domain.PluginManifest){
-		"unknown kind":        func(m *domain.PluginManifest) { m.Kind = "exporter" },
-		"lab with types":      func(m *domain.PluginManifest) { m.EntityTypes = []string{"order"} },
-		"bad action":          func(m *domain.PluginManifest) { m.Actions = []string{"no-version"} },
-		"bad project":         func(m *domain.PluginManifest) { m.Projects = []string{"a/b"} },
-		"empty project":       func(m *domain.PluginManifest) { m.Projects = []string{""} },
-		"transform bad type":  func(m *domain.PluginManifest) { m.Kind, m.Contract, m.Actions, m.EntityTypes = KindTransform, ContractTransform, nil, []string{"Order"} },
+		"unknown kind":   func(m *domain.PluginManifest) { m.Kind = "exporter" },
+		"lab with types": func(m *domain.PluginManifest) { m.EntityTypes = []string{"order"} },
+		"bad action":     func(m *domain.PluginManifest) { m.Actions = []string{"no-version"} },
+		"bad project":    func(m *domain.PluginManifest) { m.Projects = []string{"a/b"} },
+		"empty project":  func(m *domain.PluginManifest) { m.Projects = []string{""} },
+		"transform bad type": func(m *domain.PluginManifest) {
+			m.Kind, m.Contract, m.Actions, m.EntityTypes = KindTransform, ContractTransform, nil, []string{"Order"}
+		},
 		"transform w/ action": func(m *domain.PluginManifest) { m.Kind, m.Contract = KindTransform, ContractTransform },
 	} {
 		m := base
@@ -422,7 +426,9 @@ func TestStorePluginLabProfileProtocol(t *testing.T) {
 		}
 		return m, nil
 	}}
-	req := func(method, path, body string) (int, map[string]any) { return storeLabRequest(t, p, method, path, body) }
+	req := func(method, path, body string) (int, map[string]any) {
+		return storeLabRequest(t, p, method, path, body)
+	}
 	if c, out := req("GET", "/v1/lab/profile", ""); c != 200 || out["profile"] != LabProfileName {
 		t.Fatalf("profile: %d %v", c, out)
 	}
