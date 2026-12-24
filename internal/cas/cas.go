@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"net/url"
@@ -32,6 +33,29 @@ type Store interface {
 // Lister enumerates the digests stored in a namespace (backups copy every object).
 type Lister interface {
 	List(ctx context.Context, ns string, fn func(digest string) error) error
+}
+
+// FilePutter stores the content of a file without reading it into memory: an artifact of a
+// large run (every finding of a million entities) is streamed (SF-NFR-01). Same semantics
+// as Put: the digest is the content's, an identical object makes it a no-op and different
+// bytes under the digest are ErrCorrupt.
+type FilePutter interface {
+	PutFile(ctx context.Context, ns, path string) (digest string, size int64, err error)
+}
+
+// fileDigest hashes a file by streaming it.
+func fileDigest(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
 // Namespaces are the CAS namespaces, in backup order.
@@ -114,6 +138,93 @@ func (f FS) Put(_ context.Context, ns string, b []byte) (string, error) {
 	}
 	return d, os.Rename(tmp.Name(), p)
 }
+
+// PutFile is Put of a file's content, copied in a stream.
+func (f FS) PutFile(_ context.Context, ns, src string) (string, int64, error) {
+	d, n, err := fileDigest(src)
+	if err != nil {
+		return "", 0, err
+	}
+	p, err := f.path(ns, d)
+	if err != nil {
+		return "", 0, err
+	}
+	if _, err := os.Stat(p); err == nil {
+		cur, _, err := fileDigest(p)
+		if err != nil {
+			return "", 0, err
+		}
+		if cur != d {
+			return "", 0, ErrCorrupt
+		}
+		return d, n, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return "", 0, err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return "", 0, err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".put-*.tmp")
+	if err != nil {
+		return "", 0, err
+	}
+	defer os.Remove(tmp.Name())
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmp, h), in); err != nil {
+		tmp.Close()
+		return "", 0, err
+	}
+	// The file changed while it was copied: what was copied is not the hashed content.
+	if "sha256:"+hex.EncodeToString(h.Sum(nil)) != d {
+		tmp.Close()
+		return "", 0, fmt.Errorf("%s changed while it was stored", filepath.Base(src))
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return "", 0, err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", 0, err
+	}
+	return d, n, os.Rename(tmp.Name(), p)
+}
+
+// Open streams a stored object; reading it to the end fails with ErrCorrupt when the bytes
+// do not hash to the digest.
+func (f FS) Open(_ context.Context, ns, d string) (io.ReadCloser, error) {
+	p, err := f.path(ns, d)
+	if err != nil {
+		return nil, err
+	}
+	fh, err := os.Open(p)
+	if os.IsNotExist(err) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &verifyingReader{f: fh, h: sha256.New(), want: d}, nil
+}
+
+type verifyingReader struct {
+	f    *os.File
+	h    hash.Hash
+	want string
+}
+
+func (v *verifyingReader) Read(p []byte) (int, error) {
+	n, err := v.f.Read(p)
+	v.h.Write(p[:n])
+	if err == io.EOF && "sha256:"+hex.EncodeToString(v.h.Sum(nil)) != v.want {
+		return n, ErrCorrupt
+	}
+	return n, err
+}
+
+func (v *verifyingReader) Close() error { return v.f.Close() }
 
 // List walks a namespace directory (temporary files are skipped).
 func (f FS) List(_ context.Context, ns string, fn func(digest string) error) error {
@@ -249,6 +360,33 @@ func (s *S3) Put(ctx context.Context, ns string, b []byte) (string, error) {
 	}
 	_, err = s.client.PutObject(ctx, s.bucket, k, bytes.NewReader(b), int64(len(b)), minio.PutObjectOptions{ContentType: "application/octet-stream"})
 	return d, err
+}
+
+// PutFile is Put of a file's content, uploaded in a stream.
+func (s *S3) PutFile(ctx context.Context, ns, src string) (string, int64, error) {
+	d, n, err := fileDigest(src)
+	if err != nil {
+		return "", 0, err
+	}
+	k, err := s.key(ns, d)
+	if err != nil {
+		return "", 0, err
+	}
+	// An existing object that reads back under its digest holds the same bytes.
+	_, err = s.Get(ctx, ns, d)
+	switch {
+	case err == nil:
+		return d, n, nil
+	case !errors.Is(err, ErrNotFound):
+		return "", 0, err
+	}
+	f, err := os.Open(src)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	_, err = s.client.PutObject(ctx, s.bucket, k, f, n, minio.PutObjectOptions{ContentType: "application/octet-stream"})
+	return d, n, err
 }
 
 // List enumerates the objects of a namespace.
