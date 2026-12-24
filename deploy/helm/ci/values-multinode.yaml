@@ -1,0 +1,52 @@
+# Values for the multi-node CI install (scripts/dev/helm-multinode.sh): the team profile with
+# separate api, core worker, connector, lab worker and lab deployments; core pods on the two
+# core nodes, the lab and lab workers on the lab node, replicas spread across nodes as a hard
+# rule. The image is built from this checkout and loaded into the cluster.
+image:
+  repository: stateforensics
+  tag: ci
+  pullPolicy: Never
+existingSecret: stateforensics
+persistence:
+  existingClaim: sf-ci-data
+imports:
+  existingClaim: sf-ci-imports
+nodeSelector: { stateforensics.io/pool: core }
+topologySpread:
+  enabled: true
+  topologyKey: kubernetes.io/hostname
+  maxSkew: 1
+  whenUnsatisfiable: DoNotSchedule
+api:
+  replicas: 2
+  bootstrapAdmin: admin
+  resources:
+    requests: { cpu: 50m, memory: 96Mi }
+worker:
+  replicas: 2
+  resources:
+    requests: { cpu: 50m, memory: 96Mi }
+connector:
+  replicas: 1
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+labWorker:
+  enabled: true
+  replicas: 2
+  nodeSelector: { stateforensics.io/pool: lab }
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+  networkPolicy:
+    enabled: true
+    # The throwaway PostgreSQL of deploy/helm/ci/multinode-prereqs.yaml.
+    egress:
+      - to: [{ podSelector: { matchLabels: { app: postgres } } }]
+        ports: [{ port: 5432, protocol: TCP }]
+lab:
+  nodeSelector: { stateforensics.io/pool: lab }
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+quotas:
+  projectRunning: 8
+  projectQueued: 100
+  poolRunning: { lab: 2 }

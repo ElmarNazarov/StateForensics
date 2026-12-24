@@ -1,0 +1,131 @@
+{
+  "kind": "helm-multinode",
+  "measured": true,
+  "time": "2026-12-24T12:32:32Z",
+  "source": "local run of scripts/dev/helm-multinode.sh; values transcribed from helm-multinode-20261224T123232Z.log (the run's JSON summary step failed on a missing output directory, fixed since)",
+  "environment": {
+    "containers": "linux",
+    "cpus": "20",
+    "docker_memory": "16 GB",
+    "kind": "v0.33.0",
+    "node_image": "kindest/node:v1.37.0",
+    "cni": "calico v3.33.1"
+  },
+  "cluster": {
+    "nodes": "1 control plane + 3 workers (2 core, 1 lab)",
+    "namespace_policies": [
+      "sf-stateforensics-lab-isolation",
+      "sf-stateforensics-lab-worker-egress"
+    ]
+  },
+  "placement": {
+    "api": {
+      "pods": 2,
+      "nodes": 2,
+      "pools": [
+        "core"
+      ]
+    },
+    "worker": {
+      "pods": 2,
+      "nodes": 2,
+      "pools": [
+        "core"
+      ]
+    },
+    "connector": {
+      "pods": 1,
+      "nodes": 1,
+      "pools": [
+        "core"
+      ]
+    },
+    "lab-worker": {
+      "pods": 2,
+      "nodes": 1,
+      "pools": [
+        "lab"
+      ]
+    },
+    "lab": {
+      "pods": 1,
+      "nodes": 1,
+      "pools": [
+        "lab"
+      ]
+    },
+    "distinct_nodes": 3
+  },
+  "network_probes": {
+    "passed": 26,
+    "failed": 0,
+    "lab_worker_blocked": [
+      "connector-metrics",
+      "api",
+      "source-endpoint",
+      "internet",
+      "internet-by-name"
+    ],
+    "lab_worker_open": [
+      "dns",
+      "lab",
+      "database"
+    ],
+    "lab_blocked": [
+      "database",
+      "connector-metrics",
+      "source-endpoint",
+      "api",
+      "internet",
+      "dns"
+    ],
+    "connector_or_core_worker_to_lab": "blocked",
+    "api_to_lab": "open",
+    "positive_controls_open": [
+      "control-plane client -> database, connector-metrics, source-endpoint, api",
+      "connector -> source-endpoint, internet, database"
+    ]
+  },
+  "secret_scope": {
+    "connector": {
+      "env_canary": "present",
+      "file_canary": "present",
+      "imports": "present"
+    },
+    "lab_workers": {
+      "pods": 2,
+      "env_canary": "absent",
+      "file_canary": "absent",
+      "imports": "absent",
+      "SF_DATABASE_URL": "present",
+      "SF_LAB_SECRET": "present"
+    }
+  },
+  "node_loss": {
+    "method": "docker kill of the core node running an in-flight ingest job",
+    "rows_per_job": 200000,
+    "jobs": 6,
+    "baseline_job_seconds": 34,
+    "node_notready_seconds": 19,
+    "in_flight_job": {
+      "attempts": 2,
+      "events": [
+        "QUEUED",
+        "RUNNING (attempt 1)",
+        "reaper: lease expired -> QUEUED",
+        "RUNNING (attempt 2)",
+        "SUCCEEDED"
+      ]
+    },
+    "all_jobs_succeeded_seconds_after_kill": 99,
+    "target_seconds": 300,
+    "job_after_loss": "SUCCEEDED",
+    "api_readyz_through_service": {
+      "ok": 144,
+      "lines": 157,
+      "longest_failure_streak_probes": 1,
+      "last_30_probes_ok": true
+    }
+  },
+  "pass": true
+}
