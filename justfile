@@ -292,3 +292,14 @@ bench-unseen-check: engine
 # Unit tests of the adapters/ and labs/ catalog drift check (scripts/spec/layout.py, run by spec-check).
 spec-layout-test:
     {{spec_run}} test_layout.py
+
+# Second version of the unseen-failure holdout (benchmarks/unseen-v2/cases, pinned by
+# benchmarks/unseen-v2-holdout.lock); every fixture is valid against its declared source spec.
+# Writes benchmarks/results/sfbench-unseen-v2-*.json|md.
+bench-unseen-v2 *args: engine
+    {{go_run}} go run ./benchmarks/sfbench -suite unseen-v2 -out benchmarks/results {{args}}
+
+# Validate the v2 fixtures without reconciling; ingest quarantine or gaps fail the check unless
+# the case declares them as its intended mechanic.
+bench-unseen-v2-check: engine
+    {{go_run}} go run ./benchmarks/sfbench -suite unseen-v2 -check
