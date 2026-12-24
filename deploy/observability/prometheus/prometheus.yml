@@ -2,7 +2,8 @@
 # (docker compose -f deploy/compose/docker-compose.yml --profile observability up -d).
 # The API serves /metrics on its HTTP port; worker and connector serve it on
 # SF_METRICS_LISTEN (9464). Set SF_METRICS_TOKEN on the services and a matching
-# authorization block here when the metrics port is reachable by others.
+# authorization block here when the metrics port is reachable by others. Without it the API
+# leaves project-labelled series (sf_schedule_alerts_*) out of anonymous scrapes.
 global:
   scrape_interval: 15s
   evaluation_interval: 30s

@@ -238,3 +238,17 @@ Requirements: SF-FR-02, SF-T-02.
   is accepted, because nothing below a missing component can redirect the path.
 - Tests: `TestSafeJoinRejectsTraversal` (now also on Windows), `TestSafeJoinRejectsSymlinkedDirectory`
   and the Windows-only `TestSafeJoinRejectsDirectoryJunction` (CI job `cli-windows`).
+
+## D-18 Classification and scope are validated at registration
+
+Requirements: SF-FR-02, SF-T-02.
+
+- `fieldClassifications` values must be one of the schema enum (public, internal, pii, secret,
+  money), matched case-sensitively; "Secret" or "PII" are refused instead of failing open (an
+  unknown class is not restricted, so the field would be exported in clear text). Keys must name
+  declared fields.
+- The scope is checked per adapter: SQL snapshots need `tables` (valid identifiers), Kafka and
+  Debezium against a broker (`kafka://`) need `topics`, RabbitMQ needs `queue` (its mirror declaration is D-13); a scope
+  kind the adapter does not read is refused. File adapters accept no scope kinds except XLSX sheets.
+- The registry record's `adapter_version` is the adapter id and the connector build
+  (`csv-v1@<version>`), also after an approved revision.

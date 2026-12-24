@@ -148,12 +148,27 @@ func (c *Client) PostIdem(ctx context.Context, path string, in, out any, key str
 	return c.Do(ctx, http.MethodPost, path, in, out, h)
 }
 
+// P builds a project resource path. Every part is one path segment and is escaped, so a
+// value that came from a user or a model ("x/approvals?", "../../projects/q") can never
+// address another route: it stays a single segment of the intended one.
 func P(project string, parts ...string) string {
-	s := "/v1/projects/" + url.PathEscape(project)
+	s := "/v1/projects/" + escapeSegment(project)
 	for _, p := range parts {
-		s += "/" + strings.TrimPrefix(p, "/")
+		s += "/" + escapeSegment(p)
 	}
 	return s
+}
+
+// escapeSegment escapes one path segment; "." and ".." are percent-encoded too, so a proxy
+// that normalises dot segments cannot turn them into a parent route.
+func escapeSegment(p string) string {
+	switch p {
+	case ".":
+		return "%2E"
+	case "..":
+		return "%2E%2E"
+	}
+	return url.PathEscape(p)
 }
 
 // Page is one page of a list resource. Next is an opaque cursor, empty on the last page.

@@ -43,6 +43,11 @@ type Principal struct {
 	// Via is how the principal authenticated: token (sf_ bearer), oidc (bearer JWT) or
 	// session (browser cookie).
 	Via string `json:"via,omitempty"`
+	// Impersonated marks a token a global administrator issued for a human subject that holds
+	// project memberships (break-glass impersonation: reasoned, at most 24 hours, audited in
+	// the subject's projects). It never reads evidence, exports, approves or changes policy,
+	// and it cannot mint further tokens or sessions.
+	Impersonated bool `json:"impersonated,omitempty"`
 }
 
 // Authentication channels recorded in Principal.Via.
@@ -99,6 +104,9 @@ type TokenSpec struct {
 	IssuedWith string
 	Kind       string
 	Origin     string
+	// Impersonation marks a break-glass token issued by an administrator for a human member.
+	Impersonation bool
+	Reason        string
 }
 
 // Mint creates a random secret for spec and stores only its hash.
@@ -114,7 +122,8 @@ func Mint(ctx context.Context, st storage.Store, spec TokenSpec) (string, domain
 	tok := prefix + hex.EncodeToString(b)
 	now := time.Now().UTC()
 	t := domain.APIToken{ID: domain.NewID(idp), Subject: spec.Subject, Hash: HashToken(tok), Scopes: spec.Scopes, Projects: spec.Projects, Sources: spec.Sources,
-		ExpiresAt: now.Add(spec.TTL), CreatedAt: now, Kind: spec.Kind, ParentID: spec.ParentID, IssuedWith: spec.IssuedWith, Origin: spec.Origin}
+		ExpiresAt: now.Add(spec.TTL), CreatedAt: now, Kind: spec.Kind, ParentID: spec.ParentID, IssuedWith: spec.IssuedWith, Origin: spec.Origin,
+		Impersonation: spec.Impersonation, Reason: spec.Reason}
 	return tok, t, st.Create(ctx, storage.KToken, storage.GlobalProject, t.ID, t)
 }
 
@@ -132,7 +141,7 @@ func Authenticate(ctx context.Context, st storage.Store, bearer string) (*Princi
 		kind = "service"
 	}
 	return &Principal{Subject: t.Subject, Kind: kind, Scopes: t.Scopes, Projects: t.Projects, Sources: t.Sources, Admin: slices.Contains(t.Scopes, "admin"), TokenID: t.ID,
-		ExpiresAt: t.ExpiresAt, Via: ViaToken}, nil
+		ExpiresAt: t.ExpiresAt, Via: ViaToken, Impersonated: t.Impersonation}, nil
 }
 
 // AuthenticateSession resolves a browser session secret (cookie) to a principal. A session is
@@ -369,7 +378,38 @@ func (az Authorizer) Authorize(ctx context.Context, p *Principal, project string
 	if (p.Kind == "service" || len(p.Scopes) > 0) && !ScopeAllows(p.Scopes, a) {
 		return ErrForbidden
 	}
+	if p.Impersonated && slices.Contains(impersonationDenied, a) {
+		return ErrForbidden
+	}
 	return nil
+}
+
+// impersonationDenied are the actions an administrator acting as another subject never gets:
+// evidence and raw reads, exports and detokenization, approvals and reviews, and policy.
+var impersonationDenied = []Action{EvidenceRead, RawRead, BundleExport, ProjectPolicy, SourceApprove, RulesApprove, PlanApprove, ScheduleApprove, MatchReview}
+
+// Live re-checks the credential a principal authenticated with: an API token or session must
+// still exist, be unrevoked, unexpired and have no revoked ancestor; any other credential
+// must not have passed its expiry. Long-lived streams call it while they run, so a revoked
+// or expired credential stops them as it stops a new request.
+func Live(ctx context.Context, st storage.Store, p *Principal) bool {
+	if p == nil {
+		return false
+	}
+	if !p.ExpiresAt.IsZero() && !time.Now().Before(p.ExpiresAt) {
+		return false
+	}
+	if p.TokenID == "" || (p.Via != ViaToken && p.Via != ViaSession) {
+		return true
+	}
+	var t domain.APIToken
+	if err := st.Get(ctx, storage.KToken, storage.GlobalProject, p.TokenID, &t); err != nil {
+		return false
+	}
+	if t.Revoked || !time.Now().Before(t.ExpiresAt) {
+		return false
+	}
+	return ancestorsLive(ctx, st, t.ParentID)
 }
 
 func AddMember(ctx context.Context, st storage.Store, project, subject string, role domain.Role) error {

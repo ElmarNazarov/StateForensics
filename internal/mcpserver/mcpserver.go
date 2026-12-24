@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -84,12 +85,33 @@ func ToolNames() []string { return append([]string(nil), toolNames...) }
 // result renders a tool result. Every successful result is marked untrusted: tool outputs
 // embed source-derived strings (logical ids, field names, spec locations), so there is no
 // safe subset to leave unmarked.
+//
+// A result is capped at MaxResultBytes (§17.2 size cap): a longer one is cut on a character
+// boundary and ends with TruncatedMarker, so an agent knows it saw only part of it and pages
+// or narrows the request instead of reasoning over a silently incomplete document.
 func result(v any) (*mcp.CallToolResult, any, error) {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return nil, nil, err
 	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: UntrustedNote + "\n" + string(b)}}}, nil, nil
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: UntrustedNote + "\n" + capText(string(b), MaxResultBytes)}}}, nil, nil
+}
+
+// MaxResultBytes caps the JSON body of one tool result.
+const MaxResultBytes = 256 << 10
+
+// TruncatedMarker ends a tool result that was cut at MaxResultBytes.
+const TruncatedMarker = "\n[TRUNCATED: the result exceeded the size cap; use paging (limit/cursor) or a narrower request]"
+
+func capText(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + TruncatedMarker
 }
 
 // fail turns API errors into tool errors with the stable code, so agents can branch on
@@ -100,6 +122,9 @@ func fail(err error) (*mcp.CallToolResult, any, error) {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
 }
 
+// need checks the identifier arguments of a tool: each is required and must be an opaque id
+// as the API issues them (§17.2: resource ids are opaque, never paths or URLs). A value such
+// as "plan_1/approvals?" or "../../projects/q" is refused before any API call.
 func need(fields map[string]string) error {
 	missing := map[string]string{}
 	for k, v := range fields {
@@ -109,6 +134,20 @@ func need(fields map[string]string) error {
 	}
 	if len(missing) > 0 {
 		return &service.Error{Code: service.CodeInvalidInput, Status: 400, Message: "missing required arguments", Fields: missing}
+	}
+	return ids(fields)
+}
+
+// ids checks that every non-empty identifier argument is an opaque id.
+func ids(fields map[string]string) error {
+	bad := map[string]string{}
+	for k, v := range fields {
+		if v != "" && !opaqueID.MatchString(v) {
+			bad[k] = "must be an opaque id issued by the API"
+		}
+	}
+	if len(bad) > 0 {
+		return &service.Error{Code: service.CodeInvalidInput, Status: 400, Message: "invalid identifier arguments", Fields: bad}
 	}
 	return nil
 }
@@ -188,7 +227,7 @@ func NewWithOptions(c *client.Client, o Options) *mcp.Server {
 				return fail(err)
 			}
 			var v any
-			if err := c.Get(ctx, client.P(in.Project, "findings", url.PathEscape(in.FindingID)), &v); err != nil {
+			if err := c.Get(ctx, client.P(in.Project, "findings", in.FindingID), &v); err != nil {
 				return fail(err)
 			}
 			return result(v)
@@ -201,23 +240,23 @@ func NewWithOptions(c *client.Client, o Options) *mcp.Server {
 				return fail(err)
 			}
 			var tl, hyp any
-			err := c.Get(ctx, client.P(in.Project, "findings", url.PathEscape(in.FindingID), "timeline"), &tl)
+			err := c.Get(ctx, client.P(in.Project, "findings", in.FindingID, "timeline"), &tl)
 			if e := service.AsError(err); err != nil && e.Code == service.CodeNotFound {
-				if err := c.Post(ctx, client.P(in.Project, "findings", url.PathEscape(in.FindingID), "investigate"), map[string]any{"use_ai": false}, nil); err != nil {
+				if err := c.Post(ctx, client.P(in.Project, "findings", in.FindingID, "investigate"), map[string]any{"use_ai": false}, nil); err != nil {
 					return fail(err)
 				}
-				err = c.Get(ctx, client.P(in.Project, "findings", url.PathEscape(in.FindingID), "timeline"), &tl)
+				err = c.Get(ctx, client.P(in.Project, "findings", in.FindingID, "timeline"), &tl)
 			}
 			if err != nil {
 				return fail(err)
 			}
-			if err := c.Get(ctx, client.P(in.Project, "findings", url.PathEscape(in.FindingID), "hypotheses"), &hyp); err != nil {
+			if err := c.Get(ctx, client.P(in.Project, "findings", in.FindingID, "hypotheses"), &hyp); err != nil {
 				return fail(err)
 			}
 			// Completed lab cause-injection experiments of the finding: the evidence behind an
 			// EXPERIMENT_SUPPORTED hypothesis (lab profile and fixture version only).
 			var exps any
-			if err := c.Get(ctx, client.P(in.Project, "findings", url.PathEscape(in.FindingID), "experiments"), &exps); err != nil {
+			if err := c.Get(ctx, client.P(in.Project, "findings", in.FindingID, "experiments"), &exps); err != nil {
 				return fail(err)
 			}
 			return result(map[string]any{"timeline": tl, "hypotheses": hyp, "experiments": exps})
@@ -230,7 +269,7 @@ func NewWithOptions(c *client.Client, o Options) *mcp.Server {
 				return fail(err)
 			}
 			var v any
-			if err := c.Post(ctx, client.P(in.Project, "findings", url.PathEscape(in.FindingID), "recovery-plans"), nil, &v); err != nil {
+			if err := c.Post(ctx, client.P(in.Project, "findings", in.FindingID, "recovery-plans"), nil, &v); err != nil {
 				return fail(err)
 			}
 			return result(v)
@@ -274,7 +313,13 @@ func NewWithOptions(c *client.Client, o Options) *mcp.Server {
 			if in.PlanID == "" && in.FindingID == "" {
 				return fail(&service.Error{Code: service.CodeInvalidInput, Status: 400, Message: "plan_id or finding_id is required"})
 			}
-			path := client.P(in.Project, "findings", url.PathEscape(in.FindingID), "export")
+			if err := need(map[string]string{"project": in.Project}); err != nil {
+				return fail(err)
+			}
+			if err := ids(map[string]string{"plan_id": in.PlanID, "finding_id": in.FindingID}); err != nil {
+				return fail(err)
+			}
+			path := client.P(in.Project, "findings", in.FindingID, "export")
 			if in.PlanID != "" {
 				path = client.P(in.Project, "recovery-plans", in.PlanID, "export")
 			}

@@ -385,7 +385,7 @@ func cmdBreakGlass(a *app) *cobra.Command {
 }
 
 func cmdToken(a *app) *cobra.Command {
-	var subject string
+	var subject, tokReason string
 	var scopes, projects, sources []string
 	var ttl int
 	c := &cobra.Command{Use: "token", Short: "Issue, list and revoke API tokens"}
@@ -395,7 +395,11 @@ func cmdToken(a *app) *cobra.Command {
 			return err
 		}
 		var out map[string]any
-		if err := cl.Post(cmd.Context(), "/v1/tokens", map[string]any{"subject": subject, "scopes": scopes, "projects": projects, "sources": sources, "ttl_hours": ttl}, &out); err != nil {
+		req := map[string]any{"subject": subject, "scopes": scopes, "projects": projects, "sources": sources, "ttl_hours": ttl}
+		if tokReason != "" {
+			req["reason"] = tokReason
+		}
+		if err := cl.Post(cmd.Context(), "/v1/tokens", req, &out); err != nil {
 			return err
 		}
 		a.print(out, func(w io.Writer) {
@@ -404,6 +408,7 @@ func cmdToken(a *app) *cobra.Command {
 		return nil
 	}}
 	cr.Flags().StringVar(&subject, "subject", "", "subject (default: yourself)")
+	cr.Flags().StringVar(&tokReason, "reason", "", "break-glass reason (10..500 characters) when an administrator issues a token for a human subject that is already a project member (max 24 hours, no evidence, export or approvals)")
 	cr.Flags().StringSliceVar(&scopes, "scopes", nil, "scopes: read,write,ingest,reconcile,lab,export[,admin]")
 	cr.Flags().StringSliceVar(&projects, "projects", nil, "restrict the token to these project ids")
 	cr.Flags().StringSliceVar(&sources, "sources", nil, "restrict the token to these source ids of its projects (connector tokens: read the project and ingest only)")
@@ -709,9 +714,11 @@ func (a *app) applyRules(ctx context.Context, cl *client.Client, p, path string,
 	if err := cl.Post(ctx, client.P(p, "rulesets"), doc, &rs); err != nil {
 		return nil, err
 	}
-	// Reuse an identical, already approved version instead of piling up drafts.
+	// Reuse an identical, already approved version instead of piling up drafts. The server
+	// numbers every version and the rule hash covers that number, so versions are compared by
+	// their spec without it.
 	for _, old := range pg.Items {
-		if old["name"] == rs["name"] && old["hash"] == rs["hash"] && old["status"] == "approved" {
+		if old["name"] == rs["name"] && old["status"] == "approved" && sameRuleSpec(old["spec"], rs["spec"]) {
 			return old, nil
 		}
 	}
@@ -721,6 +728,26 @@ func (a *app) applyRules(ctx context.Context, cl *client.Client, p, path string,
 		}
 	}
 	return rs, nil
+}
+
+// sameRuleSpec reports whether two rule set specs are equal apart from their version number.
+func sameRuleSpec(a, b any) bool {
+	am, ok1 := a.(map[string]any)
+	bm, ok2 := b.(map[string]any)
+	if !ok1 || !ok2 {
+		return false
+	}
+	strip := func(m map[string]any) string {
+		c := make(map[string]any, len(m))
+		for k, v := range m {
+			if k != "version" {
+				c[k] = v
+			}
+		}
+		j, _ := json.Marshal(c)
+		return string(j)
+	}
+	return strip(am) == strip(bm)
 }
 
 func cmdRules(a *app) *cobra.Command {
@@ -953,7 +980,7 @@ func cmdFinding(a *app) *cobra.Command {
 			return err
 		}
 		var f map[string]any
-		if err := cl.Get(ctx, client.P(p, "findings", url.PathEscape(args[0])), &f); err != nil {
+		if err := cl.Get(ctx, client.P(p, "findings", args[0]), &f); err != nil {
 			return err
 		}
 		a.print(f, func(w io.Writer) {

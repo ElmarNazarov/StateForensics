@@ -619,7 +619,7 @@ func (s *Server) replay(w http.ResponseWriter, r *http.Request) {
 	if k := r.URL.Query().Get("trusted_key"); k != "" {
 		trusted = append(trusted, k)
 	}
-	v, err := s.Svc.Replay(r.Context(), z, trusted)
+	v, err := s.Svc.ReplayUpload(r.Context(), z, trusted)
 	s.respond(w, r, 200, v, err)
 }
 
@@ -674,8 +674,9 @@ func (s *Server) sse(w http.ResponseWriter, r *http.Request, jobID string) {
 	if v := r.URL.Query().Get("after"); v != "" {
 		last, _ = strconv.Atoi(v)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+	ctx, cancel := s.streamContext(r)
 	defer cancel()
+	live := s.liveCheck(r)
 	for {
 		for _, e := range job.Events {
 			if e.Seq <= last {
@@ -697,9 +698,40 @@ func (s *Server) sse(w http.ResponseWriter, r *http.Request, jobID string) {
 			return
 		case <-time.After(500 * time.Millisecond):
 		}
+		if !live(ctx) {
+			return // the credential was revoked or expired: end the stream
+		}
 		if job, err = s.Svc.GetJob(ctx, jobID); err != nil {
 			return
 		}
+	}
+}
+
+// streamLiveInterval is how often a running stream re-checks its credential.
+var streamLiveInterval = 2 * time.Second
+
+// streamContext bounds a Server-Sent Events stream: 30 minutes, and never past the expiry of
+// the credential that opened it.
+func (s *Server) streamContext(r *http.Request) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(30 * time.Minute)
+	if p := auth.From(r.Context()); p != nil && !p.ExpiresAt.IsZero() && p.ExpiresAt.Before(deadline) {
+		deadline = p.ExpiresAt
+	}
+	return context.WithDeadline(r.Context(), deadline)
+}
+
+// liveCheck returns a function a stream calls on every poll: it re-checks, at most every
+// streamLiveInterval, that the credential that opened the stream is still unrevoked and
+// unexpired (revocation is checked on every request, so a stream must not outlive it).
+func (s *Server) liveCheck(r *http.Request) func(context.Context) bool {
+	p := auth.From(r.Context())
+	var last time.Time
+	return func(ctx context.Context) bool {
+		if time.Since(last) < streamLiveInterval {
+			return true
+		}
+		last = time.Now()
+		return auth.Live(ctx, s.Svc.Store, p)
 	}
 }
 
@@ -711,6 +743,7 @@ type tokenReq struct {
 	Projects []string `json:"projects"`
 	Sources  []string `json:"sources"`
 	TTLHours int      `json:"ttl_hours"`
+	Reason   string   `json:"reason"`
 }
 
 func (s *Server) issueToken(w http.ResponseWriter, r *http.Request) {
@@ -722,7 +755,7 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request) {
 		in.Subject = auth.From(r.Context()).Subject
 	}
 	tok, t, err := s.Svc.IssueTokenFor(r.Context(), service.TokenRequest{Subject: in.Subject, Scopes: in.Scopes, Projects: in.Projects, Sources: in.Sources,
-		TTL: time.Duration(in.TTLHours) * time.Hour})
+		TTL: time.Duration(in.TTLHours) * time.Hour, Reason: in.Reason})
 	w.Header().Set("Cache-Control", "no-store")
 	s.respond(w, r, 201, map[string]any{"token": tok, "id": t.ID, "expires_at": t.ExpiresAt, "scopes": t.Scopes, "projects": t.Projects, "sources": t.Sources}, err)
 }
@@ -770,7 +803,7 @@ func (s *Server) doctor(w http.ResponseWriter, r *http.Request) {
 // connectorHealth and workerPools: a project operator (ops.read) passes ?project=<id>; the
 // deployment-wide view (no project) needs a global administrator. The service authorizes.
 func (s *Server) connectorHealth(w http.ResponseWriter, r *http.Request) {
-	paged(s, w, r, func(x map[string]any) string { return fmt.Sprint(x["project"]) + "/" + fmt.Sprint(x["id"]) }, func() ([]map[string]any, error) {
+	paged(s, w, r, func(x map[string]any) string { return fmt.Sprint(x["project"]) + "/" + fmt.Sprint(x["source_id"]) }, func() ([]map[string]any, error) {
 		return s.Svc.ConnectorHealth(r.Context(), r.URL.Query().Get("project"))
 	})
 }
