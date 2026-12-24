@@ -59,6 +59,7 @@ func TestStoreFileStoreDeleteProjectDropsLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = s.Close() }) // an open store keeps its directory on Windows
 	for _, p := range []string{"p1", "p2"} {
 		if r, err := s.AppendEvents(ctx, p, []domain.LedgerEvent{storeLedgerEvent("E1", "1"), storeLedgerEvent("E2", "")}); err != nil || len(r.Inserted) != 2 {
 			t.Fatalf("append %s: %+v %v", p, r, err)

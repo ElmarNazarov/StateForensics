@@ -167,6 +167,7 @@ func storeRunContract(t *testing.T, f *storeFaultStore) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = mem.Close() })
 	f.Store = mem
 	ct := &storeContractT{}
 	func() {
