@@ -110,6 +110,23 @@ fn skewed_clocks_never_create_causation() {
     assert!(close.edges.iter().all(|e| e.edge_kind != EdgeKind::ObservedPrecedes && e.edge_kind != EdgeKind::ExplicitCausation));
     let h = explain(&finding("ol:1", Category::ConfirmedMismatch, 10, 8), &close, &[]);
     assert!(h.iter().all(|h| h.evidence_class != EvidenceClass::MechanismSupported));
+    // The explanation half with causation: a failure explicitly caused by the upstream change
+    // supports a mechanism when the clocks agree, but not when the effect is stamped before
+    // its cause (the clock-conflicted edge is not evidence).
+    let f = finding("ol:1", Category::ConfirmedMismatch, 10, 8);
+    let agree = build(&input(
+        vec![ev("erp", "E1", Some("1"), "ol:1", "2026-12-20T00:00:00Z", None, Some("APPROVED")), ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:05Z", Some("E1"), Some("PARTIAL_FAILURE"))],
+        vec![],
+    ));
+    assert!(explain(&f, &agree, &[]).iter().any(|h| h.evidence_class == EvidenceClass::MechanismSupported), "control: consistent clocks support the mechanism");
+    let skewed = build(&input(
+        vec![ev("erp", "E1", Some("1"), "ol:1", "2026-12-20T00:00:10Z", None, Some("APPROVED")), ev("warehouse", "W1", Some("7"), "ol:1", "2026-12-20T00:00:00Z", Some("E1"), Some("PARTIAL_FAILURE"))],
+        vec![],
+    ));
+    let e = skewed.edges.iter().find(|e| e.edge_kind == EdgeKind::ExplicitCausation).unwrap();
+    assert!(e.conflict_flags.contains(&"clock_conflict".to_string()));
+    let h = explain(&f, &skewed, &[]);
+    assert!(h.iter().all(|h| h.evidence_class != EvidenceClass::MechanismSupported), "{h:#?}");
 }
 
 /// S1 + T-20/T-21: failure event explicitly caused by the upstream change → mechanism
