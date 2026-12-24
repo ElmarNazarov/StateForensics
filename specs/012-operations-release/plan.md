@@ -36,6 +36,12 @@
   `sf_job_lease_renew_failures_total`) with tests in
   `internal/service/quota_metrics_test.go`; alert unit tests in
   `deploy/observability/prometheus/alerts.test.yaml` (`scripts/dev/alerts-test.sh`).
+- Ingest quota and invariant-drift metrics (`sf_ingest_quota_refused_total`,
+  `sf_ingest_backpressure_total`, `sf_project_ingest_quota_usage_ratio`,
+  `sf_open_confirmed_mismatches`) with tests in
+  `internal/service/ingest_quota_internal_test.go` and `internal/service/ingest_quota_test.go`;
+  alerts `StateForensicsIngestQuota*`, `StateForensicsIngestBackpressure` and
+  `StateForensicsInvariantDrift` (behaviour in `specs/003-sources-ingest/decisions.md` D-12).
 
 ## Contracts
 

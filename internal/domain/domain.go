@@ -78,6 +78,17 @@ type Project struct {
 type ProjectLimits struct {
 	// ReconcileEventBudget caps the ledger events one reconciliation may stream to the engine.
 	ReconcileEventBudget int `json:"reconcile_event_budget,omitempty"`
+	// Ingest quotas (§11 quarantine overflow, §17.3 storage budgets). A read that starts over
+	// a quota is refused and recorded as an open gap; a read that reaches one stops at the
+	// next page boundary (backpressure) and leaves the unread remainder at the source.
+	// QuarantineRecords caps the open (not reprocessed, unexpired) quarantined records.
+	QuarantineRecords int64 `json:"quarantine_records,omitempty"`
+	// StorageBytes caps the project's stored bytes: CAS artifacts that have not expired plus
+	// the ledger record bytes appended by ingestion (less those removed by retention).
+	StorageBytes int64 `json:"storage_bytes,omitempty"`
+	// IngestBytes caps the ledger record bytes appended per ingest period (UTC-aligned,
+	// deployment-configured; one day by default).
+	IngestBytes int64 `json:"ingest_bytes,omitempty"`
 }
 
 type Membership struct {
@@ -290,6 +301,13 @@ type Source struct {
 	// off polling a streaming source that keeps failing.
 	ConsecutiveFailures int        `json:"consecutive_failures,omitempty"`
 	LastFailedAt        *time.Time `json:"last_failed_at,omitempty"`
+	// QuotaLimited names the project quota (quarantine_records, storage_bytes, ingest_bytes)
+	// that refused or stopped the source's latest read; empty after a read no quota limited.
+	QuotaLimited   string     `json:"quota_limited,omitempty"`
+	QuotaLimitedAt *time.Time `json:"quota_limited_at,omitempty"`
+	// LedgerBytesPurged counts ledger record bytes of this source removed by retention; they
+	// no longer count towards the project's storage quota.
+	LedgerBytesPurged int64 `json:"ledger_bytes_purged,omitempty"`
 }
 
 // CompletenessState is one entry of a source's completeness history, recorded when a read
@@ -334,7 +352,8 @@ type Gap struct {
 	Resolved   bool      `json:"resolved"`
 	ResolvedBy string    `json:"resolved_by,omitempty"`
 	// Kind: offset_discontinuity, retention, unreadable_page, checkpoint_skip,
-	// legacy_retention, quarantine or ledger_conflict (empty: derived from the reason).
+	// legacy_retention, quarantine, ledger_conflict or quota (a read refused or stopped by a
+	// project quota; empty: derived from the reason).
 	Kind string `json:"kind,omitempty"`
 	// EntityType scopes the gap to one entity type of the source (quarantined records of a
 	// known type); empty: the whole source.
@@ -420,6 +439,12 @@ type IngestBatch struct {
 	// Deleted counts explicit DELETE events appended for keys a complete SQL snapshot read no
 	// longer contains.
 	Deleted int `json:"deleted,omitempty"`
+	// Bytes is the size of the ledger records this batch appended (canonical event JSON);
+	// it counts towards the project's storage and ingest-bytes quotas.
+	Bytes int64 `json:"bytes,omitempty"`
+	// QuotaStopped names the project quota that stopped this read at a page boundary
+	// (backpressure): the unread remainder stays at the source behind the checkpoint.
+	QuotaStopped string `json:"quota_stopped,omitempty"`
 }
 
 // SchemaVersion is one approved schema version of a source (§7 schema_versions): its field
