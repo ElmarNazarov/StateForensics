@@ -39,7 +39,7 @@ reference) and was shared with other work (the load average is in each artifact)
 | SF-NFR-15 | auditable approvals, retention, revoke | — | not measured (tests) | — |
 | SF-NFR-16 | metadata API p95 ≤ 500 ms at 50 clients | p95 92.0 ms, p99 194.7 ms, 0 errors in 128,733 requests | **measured, not on the reference setup** (one node, file store; PostgreSQL not measured) | [`nfr16-api-50c-20261221T201939Z.md`](../../benchmarks/results/nfr16-api-50c-20261221T201939Z.md) |
 | SF-NFR-17 | lost lease recovered ≤ 5 min, no duplicate effects | 31.0–31.1 s over 3 trials, one handler run each | **measured** (file store) | [`sfops-20261221T192838Z.md`](../../benchmarks/results/sfops-20261221T192838Z.md) |
-| SF-NFR-18 | RPO ≤ 15 min, RTO ≤ 2 h | backup 3.9 s, restore 1.9 s, RPO bound 604 s, restored state equal | **measured, not on the reference setup** (3,000 documents on the file store; PostgreSQL, S3 and reference-size data not measured) | [`sfops-20261221T192838Z.md`](../../benchmarks/results/sfops-20261221T192838Z.md) |
+| SF-NFR-18 | RPO ≤ 15 min, RTO ≤ 2 h | PostgreSQL + S3 CAS + S3 backup bucket at 5 %, 10 % and 25 % of the declared reference dataset (25 %: 500k ledger events, 71 MB CAS, 349 MB database): backup 11.3 s, restore into a fresh deployment 81.2 s, RPO bound 611 s, ledger / document / CAS digests equal, audit chain verified with signed anchors. Extrapolated to the reference size (2M ledger events, 286 MB CAS): RPO bound 652 s, RTO 425 s, 1.08 GB metadata snapshot, about 8 GiB peak heap. Earlier file-store run: backup 3.9 s, restore 1.9 s on 3,000 documents | **measured, not on the reference setup** (one Docker host; the reference size is extrapolated, not measured; the specification states no backup dataset size, so the reference is declared from the SF-NFR-01 workload) | [`nfr18-backup-pg-s3-20261224T122734Z.md`](../../benchmarks/results/nfr18-backup-pg-s3-20261224T122734Z.md), [`sfops-20261221T192838Z.md`](../../benchmarks/results/sfops-20261221T192838Z.md) |
 | SF-NFR-19 | coverage ≥ 85 % on the critical engine set | critical set 90.5 %, Rust 91.3 %, web 99.3 %, Python 87.0 %, Go overall 71.0 % | **measured** for the critical-set mapping in `scripts/coverage/summarize.py` | [`coverage-20261221.json`](../../benchmarks/results/coverage-20261221.json) |
 | SF-NFR-20 | keyboard, EN/RU, explicit states | — | not measured (Playwright + axe-core job `web-e2e`) | — |
 | SF-NFR-21 | SBOM, licences, no open critical/high findings | — | not measured (CI job `supply-chain`) | — |
@@ -55,7 +55,8 @@ Every recipe runs in pinned containers (ADR-0001) and writes a new timestamped a
 | `just bench` (split `public`, `holdout` or `all`) | SF-NFR-06, -08, -09 | refuses to run if the generator changed the locked holdout |
 | `just bench-fuzzy` | SF-NFR-07 | `-fuzzy-threshold` for the sensitivity run |
 | `just bench-replay` | SF-NFR-11 | |
-| `just bench-ops` | SF-NFR-17, -18 | |
+| `just bench-ops` | SF-NFR-17, -18 | file store |
+| `just bench-backup-drill` (scales, default `0.05,0.1,0.25`) | SF-NFR-18 | PostgreSQL, S3 CAS and S3 backup bucket in throwaway containers; extrapolates to the declared reference size |
 | `just bench-scale 1000000` | SF-NFR-01 | needs the 32 GiB reference machine; `SF_BENCH_CPUS` (default 8) and `SF_BENCH_MEMORY` set the container limits |
 | `just bench-latency` | SF-NFR-04 | |
 | `just bench-api` | SF-NFR-16 | |
@@ -70,5 +71,7 @@ not comparable.
 
 - SF-NFR-01 at 1M rows on the 8 vCPU / 32 GiB reference machine.
 - SF-NFR-03 and SF-NFR-04 on a real 3-node team topology.
-- SF-NFR-16 and SF-NFR-18 on PostgreSQL and S3 with reference-size data.
+- SF-NFR-16 on PostgreSQL.
+- SF-NFR-18 at the full reference size (measured up to 25 %, extrapolated beyond) and on
+  separate hosts for the deployment and the backup bucket.
 - SF-NFR-08 on independently authored cases with failure types the generator does not produce.

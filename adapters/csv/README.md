@@ -8,6 +8,7 @@ A CSV file below the import root (`SF_IMPORT_ROOT`, or `--import-root` in local 
 
 ## Read-only guarantees
 
+- A malformed row is quarantined with its line number and raw bytes. A cell that looks like a formula (`=` or `@`, or `+`/`-` followed by a letter or containing `(` or `!`) quarantines its row, as XLSX formula cells do; `-5` and `+7 999 ...` stay values.
 - Opens the file read-only; absolute paths, `..`, symlinked directories and the reserved entries of the data directory are refused.
 - Numbers stay text and ids keep leading zeros; typing is done by the engine.
 - Malformed rows and duplicate headers are quarantined with a reason and the raw digest, never dropped silently.
@@ -29,6 +30,9 @@ Schema: `schemas/source/source-spec.v1.schema.json`. Full reference: [sources gu
 
 ## Tests
 
+- `internal/sources/file_parsing_test.go::TestCSVParseErrorInFirstFieldIsQuarantined`
+- `internal/sources/file_parsing_test.go::TestCSVRejectRawHoldsRowBytes`
+- `internal/sources/file_parsing_test.go::TestCSVFormulaLikeCellsQuarantined`
 - `internal/sources/sources_test.go::TestCSVQuarantinesMalformedRows`
 - `internal/sources/sources_test.go::TestCSVRejectsDuplicateHeader`
 - `internal/sources/encoding_test.go::TestCSVDeclaredEncodingDecodesToUTF8`

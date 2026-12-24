@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -414,13 +416,16 @@ func (c *streamConnector) ReadPage(ctx context.Context, cursor map[string]string
 		if len(bytes.TrimSpace(m.value)) == 0 || string(bytes.TrimSpace(m.value)) == "null" {
 			continue // Kafka tombstone: compaction marker, not a business event
 		}
-		rec, boundary, err := c.decode(m, pk, off, now)
+		rec, boundary, skip, err := c.decode(m, pk, off, now)
 		if err != nil {
-			pg.Rejects = append(pg.Rejects, Reject{Index: i, Reason: err.Error(), RawDigest: digest(m.value), Partition: pk, Offset: off})
+			pg.Rejects = append(pg.Rejects, Reject{Index: i, Reason: err.Error(), RawDigest: digest(m.value), Partition: pk, Offset: off, Raw: append([]byte(nil), m.value...)})
 			continue
 		}
 		if boundary != "" {
 			pg.Boundary[pk] = boundary
+		}
+		if skip {
+			continue
 		}
 		pg.Records = append(pg.Records, rec)
 	}
@@ -499,44 +504,68 @@ func debeziumTxOrder(value []byte) (string, int64, bool) {
 
 var debeziumOps = map[string]string{"c": "CREATE", "u": "UPDATE", "d": "DELETE", "r": "SNAPSHOT", "t": "TRUNCATE", "m": "MESSAGE"}
 
-// decode maps a Debezium envelope (with or without the schema/payload wrapper) to a RawRecord.
-func (c *streamConnector) decode(m stream, pk, off string, now time.Time) (RawRecord, string, error) {
-	dec := json.NewDecoder(bytes.NewReader(m.value))
-	dec.UseNumber()
-	var doc map[string]any
-	if err := dec.Decode(&doc); err != nil {
-		return RawRecord{}, "", errors.New("malformed JSON message")
+// decode maps a Debezium envelope (with or without the schema/payload wrapper), or a plain
+// JSON event, to a RawRecord. skip is set for a message that carries no record: a Debezium
+// transaction metadata event (BEGIN/END), which becomes a boundary marker instead.
+func (c *streamConnector) decode(m stream, pk, off string, now time.Time) (rec RawRecord, boundary string, skip bool, err error) {
+	doc, err := decodeStrictObject(m.value)
+	if err != nil {
+		return RawRecord{}, "", false, fmt.Errorf("malformed JSON message: %v", err)
 	}
 	if !c.debezium {
-		f := map[string]*string{}
-		flatten("", doc, f)
+		f, err := flattenStrict(doc)
+		if err != nil {
+			return RawRecord{}, "", false, err
+		}
+		if err := c.putMessageKey(f, m.key); err != nil {
+			return RawRecord{}, "", false, err
+		}
 		rec := buildRecordFor(c.spec, m.topic, pk, off, f, now)
 		if rec.EventID == nil {
 			rec.EventID = sp(pk + ":" + off)
 		}
-		return rec, "", nil
+		return rec, "", false, nil
 	}
 	if p, ok := doc["payload"].(map[string]any); ok {
 		doc = p
 	}
-	opc, _ := doc["op"].(string)
+	opc, hasOp := doc["op"].(string)
+	if status, ok := doc["status"].(string); ok && !hasOp {
+		// Transaction metadata topic (provide.transaction.metadata): BEGIN and END markers
+		// of a source transaction, with its id and, on END, its event count.
+		id := fmt.Sprint(doc["id"])
+		switch status {
+		case "BEGIN":
+			return RawRecord{}, "tx-begin:" + id + "@" + off, true, nil
+		case "END":
+			return RawRecord{}, fmt.Sprintf("tx-end:%s@%s;events=%v", id, off, doc["event_count"]), true, nil
+		}
+		return RawRecord{}, "", false, fmt.Errorf("unknown debezium transaction status %q", status)
+	}
 	op, ok := debeziumOps[opc]
 	if !ok {
-		return RawRecord{}, "", fmt.Errorf("unknown debezium op %q", opc)
+		return RawRecord{}, "", false, fmt.Errorf("unknown debezium op %q", opc)
 	}
 	state, _ := doc["after"].(map[string]any)
 	if op == "DELETE" || state == nil {
 		state, _ = doc["before"].(map[string]any)
 	}
 	if state == nil && op != "TRUNCATE" && op != "MESSAGE" {
-		return RawRecord{}, "", errors.New("debezium event without before/after state")
+		return RawRecord{}, "", false, errors.New("debezium event without before/after state")
 	}
-	f := map[string]*string{}
-	flatten("", state, f)
+	f, err := flattenStrict(state)
+	if err != nil {
+		return RawRecord{}, "", false, err
+	}
+	if state == nil {
+		f = map[string]*string{}
+	}
+	if err := c.putMessageKey(f, m.key); err != nil {
+		return RawRecord{}, "", false, err
+	}
 	src, _ := doc["source"].(map[string]any)
-	rec := buildRecordFor(c.spec, m.topic, pk, off, f, now)
+	rec = buildRecordFor(c.spec, m.topic, pk, off, f, now)
 	rec.Op = sp(op)
-	boundary := ""
 	if src != nil {
 		if s, ok := src["snapshot"]; ok {
 			switch fmt.Sprint(s) {
@@ -559,20 +588,106 @@ func (c *streamConnector) decode(m stream, pk, off string, now time.Time) (RawRe
 				}
 			}
 		}
-		pos := ""
-		for _, k := range []string{"lsn", "pos", "file"} {
-			if v, ok := src[k]; ok && v != nil {
-				pos += k + "=" + fmt.Sprint(v) + ";"
-			}
-		}
-		if rec.EventID == nil && pos != "" {
-			rec.EventID = sp(fmt.Sprintf("dbz:%s%s", pos, digest(m.value)[7:19]))
-		}
+	}
+	// Without a source transaction id, the transaction block names the transaction as the
+	// metadata topic does (BEGIN/END ids; for PostgreSQL "<txId>:<lsn>").
+	if tx, ok := doc["transaction"].(map[string]any); ok && tx["id"] != nil && rec.TransactionRef == nil {
+		rec.TransactionRef = sp(fmt.Sprint(tx["id"]))
+	}
+	if rec.EventID == nil {
+		rec.EventID = debeziumEventID(src, op, m.key, state)
 	}
 	if rec.EventID == nil {
 		rec.EventID = sp(pk + ":" + off)
 	}
-	return rec, boundary, nil
+	return rec, boundary, false, nil
+}
+
+// debeziumEventID identifies a change by its source coordinates (table, log position,
+// transaction, row, operation) and its row key, never by the envelope: a connector restart
+// re-emits the same change at a new Kafka offset with a new ts_ms and must deduplicate, and a
+// change at the same position with different content must surface as a conflict. Without a
+// log position it returns nil (the Kafka position is used).
+func debeziumEventID(src map[string]any, op string, key []byte, state map[string]any) *string {
+	if src == nil {
+		return nil
+	}
+	var b strings.Builder
+	pos := false
+	for _, k := range []string{"lsn", "file", "pos", "row", "gtid"} {
+		if v, ok := src[k]; ok && v != nil {
+			fmt.Fprintf(&b, "%s=%v;", k, v)
+			pos = true
+		}
+	}
+	if !pos {
+		return nil
+	}
+	for _, k := range []string{"db", "schema", "table", "txId", "xid", "snapshot"} {
+		if v, ok := src[k]; ok && v != nil {
+			fmt.Fprintf(&b, "%s=%v;", k, v)
+		}
+	}
+	b.WriteString("op=" + op + ";")
+	if k := keyPayload(key); k != "" {
+		b.WriteString("key=" + k)
+	} else if state != nil {
+		// No message key (a keyless table): the row state stands in for it. Snapshot rows
+		// share one log position, so the position alone would merge them.
+		sb, _ := json.Marshal(state)
+		b.WriteString("row=" + string(sb))
+	}
+	return sp("dbz:" + digest([]byte(b.String()))[7:39])
+}
+
+// keyPayload is the canonical text of a message key: the payload of a Debezium JSON key
+// (with or without the schema wrapper) re-encoded with sorted keys, or the raw key text.
+func keyPayload(key []byte) string {
+	if len(bytes.TrimSpace(key)) == 0 || string(bytes.TrimSpace(key)) == "null" {
+		return ""
+	}
+	v, err := decodeStrict(key)
+	if err != nil {
+		return messageKeyText(key)
+	}
+	if m, ok := v.(map[string]any); ok {
+		if p, ok := m["payload"]; ok && m["schema"] != nil {
+			v = p
+		}
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	b, _ := json.Marshal(v) // map keys are sorted
+	return string(b)
+}
+
+// messageKeyText is a message key as text: UTF-8 as is, other bytes base64-encoded.
+func messageKeyText(key []byte) string {
+	if utf8.Valid(key) {
+		return string(key)
+	}
+	return "base64:" + base64.StdEncoding.EncodeToString(key)
+}
+
+// putMessageKey stores the Kafka record key in the field eventId.messageKeyField names (a
+// declared field), so per-key order can be checked from the ledger. A record whose payload
+// already has that field is refused rather than overwritten.
+func (c *streamConnector) putMessageKey(f map[string]*string, key []byte) error {
+	name := c.spec.EventID.MessageKeyField
+	if name == "" || key == nil {
+		return nil
+	}
+	if _, dup := f[name]; dup {
+		return fmt.Errorf("field name collision %q: the payload already has the message key field", name)
+	}
+	k := keyPayload(key)
+	if k == "" {
+		f[name] = nil
+		return nil
+	}
+	f[name] = &k
+	return nil
 }
 
 func (c *streamConnector) Close() error {
