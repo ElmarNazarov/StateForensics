@@ -312,12 +312,12 @@ func TestSvc1RevokeScheduleCancelsItsQueuedRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := domain.Job{ID: "job_svc1_done", ProjectID: e.project, Kind: "reconcile", State: domain.JobSucceeded, Input: json.RawMessage(`{"schedule_id":"`+sc.ID+`"}`)}
+	done := domain.Job{ID: "job_svc1_done", ProjectID: e.project, Kind: "reconcile", State: domain.JobSucceeded, Input: json.RawMessage(`{"schedule_id":"` + sc.ID + `"}`)}
 	if err := e.s.Store.Put(ctx, storage.KJob, storage.GlobalProject, done.ID, done); err != nil {
 		t.Fatal(err)
 	}
 	// A running run of the schedule gets a cancel request and its in-process cancel is fired.
-	running := domain.Job{ID: "job_svc1_running", ProjectID: e.project, Kind: "reconcile", State: domain.JobRunning, Input: json.RawMessage(`{"schedule_id":"`+sc.ID+`"}`)}
+	running := domain.Job{ID: "job_svc1_running", ProjectID: e.project, Kind: "reconcile", State: domain.JobRunning, Input: json.RawMessage(`{"schedule_id":"` + sc.ID + `"}`)}
 	if err := e.s.Store.Put(ctx, storage.KJob, storage.GlobalProject, running.ID, running); err != nil {
 		t.Fatal(err)
 	}
