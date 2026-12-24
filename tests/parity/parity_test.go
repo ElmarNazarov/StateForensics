@@ -49,6 +49,14 @@ type scenarioCase struct {
 	Args   map[string]any `json:"args"`
 	Follow bool           `json:"follow"`
 	Expect string         `json:"expect"`
+	// Surfaces limits a case: "non-mcp" for writes that have no MCP tool by design (they are
+	// required on every other surface and must not be reported by MCP surfaces).
+	Surfaces string `json:"surfaces"`
+}
+
+// appliesTo reports whether a case runs on a surface.
+func appliesTo(c scenarioCase, surface string) bool {
+	return c.Surfaces != "non-mcp" || !strings.HasPrefix(surface, "mcp-")
 }
 
 type scenarioDoc struct {
@@ -73,6 +81,13 @@ type surface interface {
 	getFinding(ctx context.Context, tok, id string) (string, string)
 	reconciliationStatus(ctx context.Context, tok, id string) (string, string)
 	cancelJob(ctx context.Context, tok, id string) (string, string)
+	// §9 surface routes. listRuleComponents returns one page of rule-set version ids (MCP: the
+	// whole capped list of the rules resource, no cursor); the writes are non-MCP only.
+	listRuleComponents(ctx context.Context, tok, component string, limit int, cursor string) ([]string, string, string)
+	entityViews(ctx context.Context, tok, entity string) (string, string)
+	resumeReconciliation(ctx context.Context, tok, id, key string) (string, string)
+	reviewReconciliation(ctx context.Context, tok, id, decision, comment string) (string, string)
+	cancelPlan(ctx context.Context, tok, id, reason string) (string, string)
 }
 
 type env struct {
@@ -131,6 +146,38 @@ func run(ctx context.Context, e env, s surface, c scenarioCase) result {
 		return set(code, map[string]any{"id": id})
 	case "cancel_job":
 		id, code := s.cancelJob(ctx, tok, str(c.Args, "id"))
+		return set(code, map[string]any{"id": id})
+	case "list_rule_components":
+		// Every surface reports the full id list; REST/SDK/CLI follow the cursors with the
+		// case's page size (each page must respect it), MCP reads the rules resource once.
+		limit, cursor := num(c.Args, "limit"), str(c.Args, "cursor")
+		all := []string{}
+		for range 20 {
+			ids, next, code := s.listRuleComponents(ctx, tok, str(c.Args, "component"), limit, cursor)
+			if code != "" {
+				return set(code, nil)
+			}
+			if limit > 0 && len(ids) > limit && !strings.HasPrefix(s.name(), "mcp-") {
+				return set("PAGE_LIMIT_EXCEEDED", nil)
+			}
+			all = append(all, ids...)
+			if next == "" {
+				return set("", map[string]any{"ids": all})
+			}
+			cursor = next
+		}
+		return set("PAGINATION_DID_NOT_END", nil)
+	case "entity_views":
+		id, code := s.entityViews(ctx, tok, str(c.Args, "entity"))
+		return set(code, map[string]any{"logical_id": id})
+	case "resume_reconciliation":
+		id, code := s.resumeReconciliation(ctx, tok, str(c.Args, "id"), str(c.Args, "idempotency_key"))
+		return set(code, map[string]any{"job_id": id})
+	case "review_reconciliation":
+		id, code := s.reviewReconciliation(ctx, tok, str(c.Args, "id"), str(c.Args, "decision"), str(c.Args, "comment"))
+		return set(code, map[string]any{"id": id})
+	case "cancel_plan":
+		id, code := s.cancelPlan(ctx, tok, str(c.Args, "id"), str(c.Args, "reason"))
 		return set(code, map[string]any{"id": id})
 	}
 	return set("UNKNOWN_OP", nil)
@@ -213,6 +260,25 @@ func (s restSurface) cancelJob(ctx context.Context, tok, id string) (string, str
 	out, code := s.do(ctx, tok, "POST", "/v1/jobs/"+url.PathEscape(id)+"/cancel", nil, nil)
 	return str(out, "id"), code
 }
+func (s restSurface) listRuleComponents(ctx context.Context, tok, component string, limit int, cursor string) ([]string, string, string) {
+	return s.list(ctx, tok, client.P(s.e.seed.Project, url.PathEscape(component)), limit, cursor)
+}
+func (s restSurface) entityViews(ctx context.Context, tok, entity string) (string, string) {
+	out, code := s.do(ctx, tok, "GET", client.P(s.e.seed.Project, "entities", url.PathEscape(entity), "views"), nil, nil)
+	return str(out, "logical_id"), code
+}
+func (s restSurface) resumeReconciliation(ctx context.Context, tok, id, key string) (string, string) {
+	out, code := s.do(ctx, tok, "POST", client.P(s.e.seed.Project, "reconciliations", url.PathEscape(id), "resume"), nil, map[string]string{"Idempotency-Key": key})
+	return str(out, "id"), code
+}
+func (s restSurface) reviewReconciliation(ctx context.Context, tok, id, decision, comment string) (string, string) {
+	out, code := s.do(ctx, tok, "POST", client.P(s.e.seed.Project, "reconciliations", url.PathEscape(id), "review"), map[string]any{"decision": decision, "comment": comment}, nil)
+	return str(out, "id"), code
+}
+func (s restSurface) cancelPlan(ctx context.Context, tok, id, reason string) (string, string) {
+	out, code := s.do(ctx, tok, "POST", client.P(s.e.seed.Project, "recovery-plans", url.PathEscape(id), "cancel"), map[string]any{"reason": reason}, nil)
+	return str(out, "id"), code
+}
 
 // ---------------------------------------------------------------- Go client
 
@@ -267,6 +333,25 @@ func (s goSurface) cancelJob(ctx context.Context, tok, id string) (string, strin
 	var j client.Job
 	err := s.c(tok).Post(ctx, "/v1/jobs/"+url.PathEscape(id)+"/cancel", nil, &j)
 	return j.ID, codeOf(err)
+}
+func (s goSurface) listRuleComponents(ctx context.Context, tok, component string, limit int, cursor string) ([]string, string, string) {
+	return s.list(ctx, tok, client.RuleComponentPath(s.e.seed.Project, component, ""), limit, cursor)
+}
+func (s goSurface) entityViews(ctx context.Context, tok, entity string) (string, string) {
+	v, err := s.c(tok).EntityViews(ctx, s.e.seed.Project, entity, "")
+	return str(v, "logical_id"), codeOf(err)
+}
+func (s goSurface) resumeReconciliation(ctx context.Context, tok, id, key string) (string, string) {
+	j, err := s.c(tok).ResumeReconciliation(ctx, s.e.seed.Project, id, key)
+	return j.ID, codeOf(err)
+}
+func (s goSurface) reviewReconciliation(ctx context.Context, tok, id, decision, comment string) (string, string) {
+	v, err := s.c(tok).ReviewReconciliation(ctx, s.e.seed.Project, id, decision, comment)
+	return str(v, "id"), codeOf(err)
+}
+func (s goSurface) cancelPlan(ctx context.Context, tok, id, reason string) (string, string) {
+	v, err := s.c(tok).CancelPlan(ctx, s.e.seed.Project, id, reason)
+	return str(v, "id"), codeOf(err)
 }
 
 // ---------------------------------------------------------------- CLI binary
@@ -335,6 +420,33 @@ func (s cliSurface) cancelJob(ctx context.Context, tok, id string) (string, stri
 	out, code := s.run(ctx, tok, "cancel", id)
 	return str(out, "id"), code
 }
+func (s cliSurface) listRuleComponents(ctx context.Context, tok, component string, limit int, cursor string) ([]string, string, string) {
+	return s.list(ctx, tok, append([]string{"rules", component, "list"}, pagingArgs(limit, cursor)...))
+}
+func (s cliSurface) entityViews(ctx context.Context, tok, entity string) (string, string) {
+	out, code := s.run(ctx, tok, "entity", "views", entity)
+	return str(out, "logical_id"), code
+}
+func (s cliSurface) resumeReconciliation(ctx context.Context, tok, id, key string) (string, string) {
+	out, code := s.run(ctx, tok, "reconcile", "resume", id, "--idempotency-key", key, "--no-wait")
+	return str(out, "id"), code
+}
+func (s cliSurface) reviewReconciliation(ctx context.Context, tok, id, decision, comment string) (string, string) {
+	args := []string{"reconcile", "review", id, decision}
+	if comment != "" {
+		args = append(args, "--comment", comment)
+	}
+	out, code := s.run(ctx, tok, args...)
+	return str(out, "id"), code
+}
+func (s cliSurface) cancelPlan(ctx context.Context, tok, id, reason string) (string, string) {
+	args := []string{"cancel-plan", id}
+	if reason != "" {
+		args = append(args, "--reason", reason)
+	}
+	out, code := s.run(ctx, tok, args...)
+	return str(out, "id"), code
+}
 
 // ---------------------------------------------------------------- MCP (Go SDK client)
 
@@ -392,6 +504,11 @@ func rpcCode(err error) string {
 	}
 	if m := mcpCode.FindStringSubmatch(msg); m != nil {
 		return m[1]
+	}
+	// resources/read of an unknown resource: "Resource not found" with code -32602 (current
+	// MCP specification) or -32002 (earlier revisions).
+	if re != nil && (re.Code == jsonrpc.CodeInvalidParams || re.Code == -32002) && strings.Contains(strings.ToLower(msg), "not found") {
+		return service.CodeNotFound
 	}
 	return transportCode(err)
 }
@@ -467,6 +584,55 @@ func (s *mcpSurface) reconciliationStatus(ctx context.Context, tok, id string) (
 func (s *mcpSurface) cancelJob(ctx context.Context, tok, id string) (string, string) {
 	out, code := s.tool(ctx, tok, "cancel_job", map[string]any{"job_id": id})
 	return str(out, "id"), code
+}
+
+// resource reads one resource and returns its data object (the untrusted-note envelope).
+func (s *mcpSurface) resource(ctx context.Context, tok, uri string) (map[string]any, string) {
+	cs, code := s.session(ctx, tok)
+	if code != "" {
+		return nil, code
+	}
+	r, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+	if err != nil {
+		return nil, rpcCode(err)
+	}
+	var doc struct {
+		Data map[string]any `json:"data"`
+	}
+	if len(r.Contents) == 0 || json.Unmarshal([]byte(r.Contents[0].Text), &doc) != nil {
+		return nil, "MCP_BAD_RESULT"
+	}
+	return doc.Data, ""
+}
+
+// listRuleComponents reads the rules resource: the whole (capped) version list, no cursor.
+func (s *mcpSurface) listRuleComponents(ctx context.Context, tok, component string, _ int, _ string) ([]string, string, string) {
+	data, code := s.resource(ctx, tok, "stateforensics://projects/"+s.e.seed.Project+"/rules/"+component)
+	if code != "" {
+		return nil, "", code
+	}
+	versions, _ := data["versions"].(map[string]any)
+	ids, _ := pageIDs(versions)
+	return ids, "", ""
+}
+
+// entityViews reads the views resource; {entity} is fully percent-encoded (':' as %3A).
+func (s *mcpSurface) entityViews(ctx context.Context, tok, entity string) (string, string) {
+	enc := strings.ReplaceAll(url.PathEscape(entity), ":", "%3A")
+	data, code := s.resource(ctx, tok, "stateforensics://projects/"+s.e.seed.Project+"/entities/"+enc+"/views")
+	v, _ := data["entity_views"].(map[string]any)
+	return str(v, "logical_id"), code
+}
+
+// The §9 writes have no MCP tool by design; the scenario marks those cases non-mcp.
+func (s *mcpSurface) resumeReconciliation(context.Context, string, string, string) (string, string) {
+	return "", "NO_MCP_TOOL"
+}
+func (s *mcpSurface) reviewReconciliation(context.Context, string, string, string, string) (string, string) {
+	return "", "NO_MCP_TOOL"
+}
+func (s *mcpSurface) cancelPlan(context.Context, string, string, string) (string, string) {
+	return "", "NO_MCP_TOOL"
 }
 
 // host records what an MCP host sees on connect (compared across MCP client SDKs).
@@ -549,6 +715,9 @@ func TestSurfaceParity(t *testing.T) {
 	var results []result
 	for _, c := range e.sc.Cases {
 		for _, s := range surfaces {
+			if !appliesTo(c, s.name()) {
+				continue
+			}
 			r := run(ctx, e, s, c)
 			results = append(results, r)
 			if r.Outcome != c.Expect {

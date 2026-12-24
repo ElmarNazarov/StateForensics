@@ -23,6 +23,20 @@ Positive, negative, missing-information and denial cases are covered where liste
 | SF-T-09 | verified | `crates/canonical/src/envelope.rs::redelivery_has_same_content_digest_but_distinct_delivery`<br>`crates/engine/tests/dispatch.rs::pipeline_s1_end_to_end`<br>`internal/service/knowledge_time_test.go::TestCrossBatchLedgerConflictQuarantinesAndBlocksAbsence` |
 | SF-T-10 | verified | `crates/canonical/src/envelope.rs::unknown_schema_version_is_quarantined`<br>`crates/canonical/src/envelope.rs::undeclared_field_is_quarantined`<br>`internal/service/sources_lifecycle_test.go::TestSchemaVersionAcceptedAfterApprovedRevisionQuarantinedBefore` |
 
+## Ingest quotas (D-19)
+
+| Behaviour | Tests |
+|---|---|
+| Read over a quota refused (429) with an open quota gap; full read closes it | `internal/service/ingest_quota_test.go::TestIngestOverStorageQuotaIsRefusedWithOpenGap` |
+| Backpressure at a page boundary; checkpoint covers only appended pages; ingest-bytes period reset | `internal/service/ingest_quota_test.go::TestIngestBackpressureStopsBeforeNextPage` |
+| Quarantined records of a read page kept past the quarantine quota | `internal/service/ingest_quota_test.go::TestQuarantineQuotaKeepsReadPageAndStops` |
+| Storage usage: unexpired artifacts plus record bytes; retention purge frees it | `internal/service/ingest_quota_test.go::TestStorageQuotaCountsUnexpiredArtifactsAndRecords`, `internal/service/ingest_quota_test.go::TestRetentionPurgeFreesStorageQuota` |
+| Webhook over quota refused, replay keys released, retry accepted | `internal/service/ingest_quota_test.go::TestWebhookOverQuotaRefusedAndRetryAccepted` |
+| Limits validation, project-admin authorization, capabilities | `internal/service/ingest_quota_test.go::TestProjectQuotaLimitsValidationAndAuthz` |
+| Deployment configuration, period alignment, effective values | `internal/service/ingest_quota_internal_test.go::TestParseIngestQuotas`, `internal/service/ingest_quota_internal_test.go::TestIngestPeriodStartIsUTCAligned`, `internal/service/ingest_quota_internal_test.go::TestEffectiveQuota` |
+| Usage-ratio and open-confirmed-mismatch gauges | `internal/service/ingest_quota_internal_test.go::TestIngestQuotaAndInvariantDriftGauges` |
+| Quota and invariant-drift alerts | `deploy/observability/prometheus/alerts.test.yaml` (`just alerts-test`) |
+
 ## Stream ordering regression tests
 
 | Requirement | Tests |

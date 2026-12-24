@@ -460,8 +460,13 @@ func (s *Service) CancelJob(ctx context.Context, id string) (domain.Job, error) 
 			return domain.Job{}, err
 		}
 	}
+	return s.cancelJob(ctx, id, job)
+}
+
+// cancelJob requests cancellation of a job the caller was authorized to cancel.
+func (s *Service) cancelJob(ctx context.Context, id string, job domain.Job) (domain.Job, error) {
 	requested, cancelledQueued := false, false
-	err = s.Store.Update(ctx, storage.KJob, storage.GlobalProject, id, &job, func() error {
+	err := s.Store.Update(ctx, storage.KJob, storage.GlobalProject, id, &job, func() error {
 		if job.State == domain.JobSucceeded || job.State == domain.JobFailed || job.State == domain.JobCancelled {
 			return nil
 		}

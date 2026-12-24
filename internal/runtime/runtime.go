@@ -236,6 +236,11 @@ func Open(ctx context.Context, o Options) (_ *Runtime, err error) {
 		}
 		cfg.MaxEvents = n
 	}
+	// SF_QUOTA_*: per-project ingest quotas (deployment default and maximum; unset = unlimited).
+	if cfg.IngestQuotas, err = service.ParseIngestQuotas(os.Getenv("SF_QUOTA_QUARANTINE_RECORDS"), os.Getenv("SF_QUOTA_STORAGE_BYTES"),
+		os.Getenv("SF_QUOTA_INGEST_BYTES"), os.Getenv("SF_QUOTA_INGEST_PERIOD")); err != nil {
+		return nil, err
+	}
 	if err := accessConfig(&cfg); err != nil {
 		return nil, err
 	}

@@ -590,6 +590,15 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	if err != nil {
 		return IngestResult{}, err
 	}
+	// Project ingest quotas: a read that would start over a quota is refused before anything
+	// is read, and the source keeps an open quota gap (never complete by omission).
+	quota, err := s.loadQuotaState(ctx, project)
+	if err != nil {
+		return IngestResult{}, err
+	}
+	if q := quota.reached(0, 0); q != "" {
+		return IngestResult{}, s.refuseRead(ctx, project, src, quota, q)
+	}
 	// A streaming source stays STREAMING whatever one run finds: the connector daemon keeps
 	// polling it, a failed run is recorded as last error with unknown completeness and a
 	// quarantined record as an open gap, and the next good read recovers. A snapshot source
@@ -637,11 +646,20 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 			return res, err
 		}
 	}
+	quotaStop := ""
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		pg, err := conn.ReadPage(ctx, cursor, 5000)
+		// Backpressure: once this run has filled a project quota, stop before reading the next
+		// page. Checkpoints cover only what was appended; the rest stays at the source.
+		if page > 0 {
+			if q := quota.reached(batch.Bytes, batch.Quarantined); q != "" {
+				quotaStop = q
+				break
+			}
+		}
+		pg, err := conn.ReadPage(ctx, cursor, s.Cfg.IngestPageRecords)
 		if err != nil {
 			return res, fmt.Errorf("read page: %w", err)
 		}
@@ -704,6 +722,17 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 	// (later pages, stream backlog) must not count as absent.
 	if !reachedDone {
 		completeness = "partial"
+	}
+	// A read stopped by a quota is partial and keeps an open quota gap until a later full read.
+	if quotaStop != "" {
+		batch.QuotaStopped = quotaStop
+		g, err := s.recordQuotaGap(ctx, project, src, quotaStop, fmt.Sprintf("read stopped at a page boundary: the project's %s quota was reached (%s, with this read); "+
+			"the unread remainder stays at the source after the checkpoint, so absence is not inferred from this source until a later full read",
+			quotaStop, quota.describeWith(quotaStop, batch.Bytes, batch.Quarantined)))
+		if err != nil {
+			return res, fmt.Errorf("record quota gap: %w", err)
+		}
+		res.Gaps = append(res.Gaps, g)
 	}
 	// Streams: complete up to the minimum per-partition watermark, each the start of the
 	// latest read that caught up with that partition's end offset (ADR-0004). A partition
@@ -818,6 +847,14 @@ func (s *Service) ingest(ctx context.Context, project, id string, maxPages int) 
 		return res, err
 	}
 	res.Batch, res.Completeness = batch, completeness
+	if quotaStop != "" {
+		s.markQuotaLimited(ctx, project, id, quotaStop)
+		s.Metrics.Inc(telemetry.MIngestBackpressure, project, quotaStop)
+		s.audit(ctx, project, "source.ingest.backpressure", id, map[string]any{"batch": batch.ID, "quota": quotaStop, "limit": quota.limits[quotaStop],
+			"used": quota.usage.of(quotaStop), "batch_bytes": batch.Bytes, "quarantined": batch.Quarantined, "pages": res.Pages})
+	} else if src.QuotaLimited != "" {
+		s.markQuotaLimited(ctx, project, id, "")
+	}
 	s.audit(ctx, project, "source.ingest", id, map[string]any{"batch": batch.ID, "accepted": batch.Accepted, "quarantined": batch.Quarantined, "conflicts": batch.Conflicts, "gaps": len(res.Gaps),
 		"unchanged": batch.Unchanged, "deleted": batch.Deleted})
 	return res, nil
@@ -1128,6 +1165,9 @@ func (s *Service) ingestPage(ctx context.Context, project string, src domain.Sou
 			return err
 		}
 		batch.Accepted += len(lr.Inserted)
+		for _, e := range lr.Inserted {
+			batch.Bytes += int64(len(e.Event))
+		}
 		batch.Duplicates += lr.Duplicates + lr.Redelivered
 		// Cross-batch conflict: same offset/event id with different content → quarantine + gap.
 		for _, c := range lr.Conflicts {
@@ -1300,6 +1340,19 @@ func (s *Service) ReceiveWebhook(ctx context.Context, project, sourceID, sig, no
 		for _, k := range sources.WebhookReplayKeys(src.Spec, sig, nonce) {
 			_ = ns.Release(context.WithoutCancel(ctx), k)
 		}
+	}
+	// A push over a project quota is refused unacknowledged: the replay keys are released,
+	// so the sender's retry is accepted once there is room (nothing acknowledged is dropped).
+	quota, err := s.loadQuotaState(ctx, project)
+	if err != nil {
+		release()
+		return 0, err
+	}
+	if q := quota.reached(0, 0); q != "" {
+		release()
+		s.Metrics.Inc(telemetry.MIngestQuotaRefused, project, q, "push")
+		s.audit(ctx, project, "webhook.refused", src.ID, map[string]any{"quota": q, "used": quota.usage.of(q), "limit": quota.limits[q]})
+		return 0, quotaRefusal(project, q, quota.describe(q), "the delivery was not acknowledged and its replay keys were released, so the sender's retry is accepted")
 	}
 	salt, err := s.projectSalt(ctx, project)
 	if err != nil {

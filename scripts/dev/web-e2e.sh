@@ -4,7 +4,7 @@
 #
 # The API and the lab fixture run on a throwaway Docker network marked --internal (no route
 # out); Playwright joins that network and talks only to them. File sources read the synthetic
-# examples/erp-demo files, mounted read-only.
+# examples/ files (erp-demo, ambiguous), mounted read-only as the import root.
 #
 #   sh scripts/dev/web-e2e.sh                 # builds stateforensics:e2e first
 #   SF_E2E_SKIP_BUILD=1 sh scripts/dev/web-e2e.sh
@@ -45,7 +45,7 @@ docker run -d --name "$lab" --network "$net" --network-alias lab \
 docker run -d --name "$api" --network "$net" --network-alias api \
   -e SF_BOOTSTRAP_ADMIN=admin -e SF_LISTEN=0.0.0.0:8080 -e SF_LISTEN_PUBLISHED_LOOPBACK_ONLY=true -e SF_LAB_SECRET="$lab_secret" \
   -e SF_LAB_PROFILES=compose-demo@1=http://lab:8099 -e SF_LAB_ALLOW_HOSTS=lab \
-  -v "$root/examples/erp-demo:/imports:ro" "$image" >/dev/null
+  -v "$root/examples:/imports:ro" "$image" >/dev/null
 
 token=""
 for _ in $(seq 1 60); do

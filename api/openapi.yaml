@@ -1790,7 +1790,7 @@ paths:
     get:
       tags:
         - "projects"
-      summary: "Effective resource limits of the project (reconcile event budget and the deployment maximum)"
+      summary: "Effective resource limits of the project: reconcile event budget and ingest quotas (quarantine records, storage bytes, ingest bytes per period) with deployment maximums and current usage"
       operationId: "get_v1_projects_project_limits"
       parameters:
         - name: "project"
@@ -1838,7 +1838,7 @@ paths:
     put:
       tags:
         - "projects"
-      summary: "Set the project's reconcile event budget (project admin; 0 restores the default, never above the deployment maximum)"
+      summary: "Set the project's reconcile event budget and ingest quotas (project admin; 0 restores the deployment default, never negative or above the deployment maximum)"
       operationId: "put_v1_projects_project_limits"
       parameters:
         - name: "project"
@@ -4118,6 +4118,738 @@ paths:
             "application/problem+json":
               schema:
                 $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/entities/{entity}/views":
+    get:
+      tags:
+        - "identity"
+      summary: "State views of one logical entity (<entityType>:<key>, URL-escaped) in every source of a completed reconciliation (?reconciliation=<id>, default: the latest completed run whose rule set declares the entity type), rebuilt from that run's frozen inputs, with per-source evidence references (evidence.read; INCONCLUSIVE when the inputs can no longer be reproduced)"
+      operationId: "get_v1_projects_project_entities_entity_views"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "entity"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/EntityViews"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/mappings":
+    get:
+      tags:
+        - "rules"
+      summary: "Entity type mappings of every rule-set version (?ruleset=<name>)"
+      operationId: "get_v1_projects_project_mappings"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Page"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+    post:
+      tags:
+        - "rules"
+      summary: "Propose new mappings: a new draft version of the named rule set with only its entityTypes replaced (engine-validated; runs nothing until approved)"
+      operationId: "post_v1_projects_project_mappings"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/RuleComponentRequest"
+      responses:
+        "201":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RuleComponent"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/mappings/{ruleset}":
+    get:
+      tags:
+        - "rules"
+      summary: "Mappings of one rule-set version"
+      operationId: "get_v1_projects_project_mappings_ruleset"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "ruleset"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RuleComponent"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/mappings/{ruleset}/approve":
+    post:
+      tags:
+        - "rules"
+      summary: "Approve the rule-set version carrying these mappings (rules.approve; reviewer must differ from the author)"
+      operationId: "post_v1_projects_project_mappings_ruleset_approve"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "ruleset"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RuleComponent"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/authorities":
+    get:
+      tags:
+        - "rules"
+      summary: "Field authorities of every rule-set version (?ruleset=<name>)"
+      operationId: "get_v1_projects_project_authorities"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Page"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+    post:
+      tags:
+        - "rules"
+      summary: "Propose new authorities: a new draft version of the named rule set with only its authorities replaced"
+      operationId: "post_v1_projects_project_authorities"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/RuleComponentRequest"
+      responses:
+        "201":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RuleComponent"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/authorities/{ruleset}":
+    get:
+      tags:
+        - "rules"
+      summary: "Authorities of one rule-set version"
+      operationId: "get_v1_projects_project_authorities_ruleset"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "ruleset"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RuleComponent"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/authorities/{ruleset}/approve":
+    post:
+      tags:
+        - "rules"
+      summary: "Approve the rule-set version carrying these authorities (reviewer must differ from the author)"
+      operationId: "post_v1_projects_project_authorities_ruleset_approve"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "ruleset"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RuleComponent"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/invariants":
+    get:
+      tags:
+        - "rules"
+      summary: "Invariants of every rule-set version (?ruleset=<name>)"
+      operationId: "get_v1_projects_project_invariants"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            default: 1000
+          description: "Page size; values above 1000 are capped"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 2048
+          description: "Opaque cursor: the next value of the previous page, unchanged. A cursor from another list or filter is 400 INVALID_INPUT"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Page"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+    post:
+      tags:
+        - "rules"
+      summary: "Propose new invariants: a new draft version of the named rule set with only its invariants replaced"
+      operationId: "post_v1_projects_project_invariants"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/RuleComponentRequest"
+      responses:
+        "201":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RuleComponent"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/invariants/{ruleset}":
+    get:
+      tags:
+        - "rules"
+      summary: "Invariants of one rule-set version"
+      operationId: "get_v1_projects_project_invariants_ruleset"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "ruleset"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RuleComponent"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/invariants/{ruleset}/approve":
+    post:
+      tags:
+        - "rules"
+      summary: "Approve the rule-set version carrying these invariants (reviewer must differ from the author)"
+      operationId: "post_v1_projects_project_invariants_ruleset_approve"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "ruleset"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RuleComponent"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
   "/v1/projects/{project}/reconciliations":
     post:
       tags:
@@ -4503,6 +5235,127 @@ paths:
             "application/json":
               schema:
                 $ref: "#/components/schemas/Job"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/reconciliations/{rec}/resume":
+    post:
+      tags:
+        - "reconciliation"
+      summary: "Resume a FAILED or CANCELLED reconciliation: the same rule set (still approved), cutoff and pinned knowledge time as a new job; the new run records resumed_from"
+      operationId: "post_v1_projects_project_reconciliations_rec_resume"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "rec"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "Idempotency-Key"
+          in: "header"
+          required: false
+          schema:
+            type: "string"
+            maxLength: 200
+          description: "Same key + same input returns the same job; same key + different input is 409 CONFLICT"
+      responses:
+        "202":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/reconciliations/{rec}/review":
+    post:
+      tags:
+        - "reconciliation"
+      summary: "Reviewer sign-off of a COMPLETED reconciliation (accept or reject; reviewer must differ from whoever ran it unless the project allows self-approval; final)"
+      operationId: "post_v1_projects_project_reconciliations_rec_review"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "rec"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ReconciliationReview"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Object"
         "400":
           description: "invalid input"
           content:
@@ -5444,6 +6297,66 @@ paths:
             "application/json":
               schema:
                 $ref: "#/components/schemas/Object"
+        "400":
+          description: "invalid input"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: "unauthenticated"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: "policy denied or approval required (code POLICY_DENIED / APPROVAL_REQUIRED)"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: "not found or not visible to the caller"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: "conflict / stale / inconclusive"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+  "/v1/projects/{project}/recovery-plans/{plan}/cancel":
+    post:
+      tags:
+        - "recovery"
+      summary: "Withdraw a recovery plan (plan.create or plan.approve): state CANCELLED (terminal, idempotent), its queued or running rehearsals are cancelled, it can no longer be approved or rehearsed; recorded trials stay as evidence"
+      operationId: "post_v1_projects_project_recovery_plans_plan_cancel"
+      parameters:
+        - name: "project"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "plan"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/PlanCancel"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RecoveryPlan"
         "400":
           description: "invalid input"
           content:
@@ -6913,6 +7826,21 @@ components:
         reconcile_event_budget:
           type: "integer"
           minimum: 0
+        quarantine_records:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+          description: "max open quarantined records (0: deployment default)"
+        storage_bytes:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+          description: "max stored bytes: unexpired CAS artifacts plus ledger record bytes (0: deployment default)"
+        ingest_bytes:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+          description: "max ledger record bytes appended per ingest period (0: deployment default)"
     ProjectLimitsView:
       type: "object"
       properties:
@@ -6922,6 +7850,56 @@ components:
           type: "integer"
         reconcile_event_budget_default:
           type: "boolean"
+        quarantine_records:
+          type: "integer"
+          format: "int64"
+          description: "effective quarantine_records quota (0: unlimited)"
+        quarantine_records_max:
+          type: "integer"
+          format: "int64"
+          description: "deployment maximum of quarantine_records (0: unlimited)"
+        quarantine_records_used:
+          type: "integer"
+          format: "int64"
+          description: "current usage of quarantine_records"
+        storage_bytes:
+          type: "integer"
+          format: "int64"
+          description: "effective storage_bytes quota (0: unlimited)"
+        storage_bytes_max:
+          type: "integer"
+          format: "int64"
+          description: "deployment maximum of storage_bytes (0: unlimited)"
+        storage_bytes_used:
+          type: "integer"
+          format: "int64"
+          description: "current usage of storage_bytes"
+        ingest_bytes:
+          type: "integer"
+          format: "int64"
+          description: "effective ingest_bytes quota (0: unlimited)"
+        ingest_bytes_max:
+          type: "integer"
+          format: "int64"
+          description: "deployment maximum of ingest_bytes (0: unlimited)"
+        ingest_bytes_used:
+          type: "integer"
+          format: "int64"
+          description: "current usage of ingest_bytes"
+        storage_artifact_bytes:
+          type: "integer"
+          format: "int64"
+          description: "unexpired CAS artifact bytes in storage_bytes_used"
+        storage_record_bytes:
+          type: "integer"
+          format: "int64"
+          description: "ledger record bytes in storage_bytes_used"
+        ingest_period_seconds:
+          type: "integer"
+          format: "int64"
+        ingest_period_start:
+          type: "string"
+          format: "date-time"
     QuarantineRaw:
       type: "object"
       properties:
@@ -7053,6 +8031,176 @@ components:
           enum:
             - "accept"
             - "reject"
+    ReconciliationReview:
+      type: "object"
+      required:
+        - "decision"
+      properties:
+        decision:
+          type: "string"
+          enum:
+            - "accept"
+            - "reject"
+        comment:
+          type: "string"
+          maxLength: 2000
+    PlanCancel:
+      type: "object"
+      properties:
+        reason:
+          type: "string"
+          maxLength: 2000
+    RuleComponentRequest:
+      type: "object"
+      required:
+        - "ruleset"
+        - "spec"
+      properties:
+        ruleset:
+          type: "string"
+          description: "name of an existing rule set"
+        spec:
+          description: "the component: entityTypes object (mappings), authorities array or invariants array of rule-spec v1"
+        base_version:
+          type: "integer"
+          minimum: 0
+          description: "when set, must be the latest version of the rule set (else 409)"
+    RuleComponent:
+      type: "object"
+      required:
+        - "id"
+        - "component"
+        - "ruleset"
+        - "version"
+        - "status"
+        - "spec"
+        - "hash"
+      properties:
+        id:
+          type: "string"
+          description: "the rule-set version id"
+        component:
+          type: "string"
+          enum:
+            - "mappings"
+            - "authorities"
+            - "invariants"
+        ruleset:
+          type: "string"
+        version:
+          type: "integer"
+        status:
+          type: "string"
+          enum:
+            - "draft"
+            - "invalid"
+            - "approved"
+        spec: {}
+        hash:
+          type: "string"
+        ruleset_hash:
+          type: "string"
+        created_by:
+          type: "string"
+        created_at:
+          type: "string"
+          format: "date-time"
+        approved_by:
+          type: "string"
+        approved_at:
+          type: "string"
+          format: "date-time"
+        errors:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "string"
+        warnings:
+          type:
+            - "array"
+            - "null"
+          items:
+            type: "string"
+    EntityViews:
+      type: "object"
+      required:
+        - "logical_id"
+        - "entity_type"
+        - "identity"
+        - "reconciliation_id"
+        - "cutoff"
+        - "views"
+      properties:
+        logical_id:
+          type: "string"
+        entity_type:
+          type: "string"
+        identity:
+          type: "string"
+          enum:
+            - "resolved"
+            - "ambiguous"
+            - "unmatched"
+        parent:
+          type: "string"
+        reconciliation_id:
+          type: "string"
+        cutoff:
+          type: "string"
+        known_at:
+          type: "string"
+        ruleset_id:
+          type: "string"
+        rule_hash:
+          type: "string"
+        crosswalk_revision:
+          type: "integer"
+        events_digest:
+          type: "string"
+        views:
+          type: "array"
+          items:
+            type: "object"
+            required:
+              - "source"
+              - "present"
+              - "fields"
+              - "evidence"
+            properties:
+              source:
+                type: "string"
+              present:
+                type: "boolean"
+              fields:
+                type: "object"
+                additionalProperties: true
+              last_change:
+                type: "string"
+              order_basis:
+                type: "string"
+                enum:
+                  - ""
+                  - "offset"
+                  - "time"
+              completeness: {}
+              evidence:
+                type: "array"
+                items:
+                  type: "object"
+                  properties:
+                    source:
+                      type: "string"
+                    event_id:
+                      type: "string"
+                    partition:
+                      type: "string"
+                    offset:
+                      type:
+                        - "string"
+                        - "null"
+                    digest:
+                      type: "string"
     ReconcileRequest:
       type: "object"
       required:
