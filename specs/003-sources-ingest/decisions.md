@@ -170,3 +170,17 @@ Requirements: SF-FR-04, SF-T-04, SF-NFR-13.
   the SQLLive tests with `SF_REQUIRE_LIVE_TESTS=1`.
 - The CI job `sql-live` runs the same tests against service containers of the same images, so the
   READ ONLY transaction is checked on live PostgreSQL and MySQL for every pull request.
+
+## D-12 Classification and scope are validated at registration
+
+Requirements: SF-FR-02, SF-T-02.
+
+- `fieldClassifications` values must be one of the schema enum (public, internal, pii, secret,
+  money), matched case-sensitively; "Secret" or "PII" are refused instead of failing open (an
+  unknown class is not restricted, so the field would be exported in clear text). Keys must name
+  declared fields.
+- The scope is checked per adapter: SQL snapshots need `tables` (valid identifiers), Kafka and
+  Debezium against a broker (`kafka://`) need `topics`, RabbitMQ needs a mirror `queue`; a scope
+  kind the adapter does not read is refused. File adapters accept no scope kinds except XLSX sheets.
+- The registry record's `adapter_version` is the adapter id and the connector build
+  (`csv-v1@<version>`), also after an approved revision.

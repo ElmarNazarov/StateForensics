@@ -18,6 +18,7 @@ import (
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
+	"github.com/stateforensics/stateforensics/internal/telemetry"
 )
 
 var sourceIDRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
@@ -99,11 +100,99 @@ func ValidateSpec(spec domain.SourceSpec) map[string]string {
 	if spec.Time.AllowedLateSeconds < 0 {
 		errs["time.allowedLateSeconds"] = "must be >= 0"
 	}
+	validateClassifications(spec, errs)
+	validateAdapterScope(spec, errs)
 	validateEntityTypesAndFormat(spec, errs)
 	if t := spec.Transform; t != nil && (!transformPluginRe.MatchString(t.Plugin) || !transformDigestRe.MatchString(t.Digest)) {
 		errs["transform"] = "transform needs plugin <name>@<version> and its pinned digest sha256:<64 hex>"
 	}
 	return errs
+}
+
+// AdapterVersion is the version recorded in a source's registry record: the certified
+// adapter id and the build of the connector implementation that reads it ("csv-v1@0.9.0").
+func AdapterVersion(adapter string) string { return adapter + "@" + Version }
+
+// fieldClasses is the fieldClassifications enum of source-spec.v1.schema.json. Values are
+// matched exactly (case-sensitive): an unknown class such as "Secret" or "PII" would
+// otherwise fail open and export the field in clear text.
+var fieldClasses = map[string]bool{"public": true, "internal": true, "pii": true, "secret": true, "money": true}
+
+// validateClassifications checks fieldClassifications against the schema enum and the
+// declared fields.
+func validateClassifications(spec domain.SourceSpec, errs map[string]string) {
+	names := make([]string, 0, len(spec.FieldClassifications))
+	for f := range spec.FieldClassifications {
+		names = append(names, f)
+	}
+	sort.Strings(names)
+	for _, f := range names {
+		c := spec.FieldClassifications[f]
+		switch {
+		case !fieldClasses[c]:
+			errs["fieldClassifications."+f] = fmt.Sprintf("unknown classification %q: public|internal|pii|secret|money (lower case)", c)
+		case len(spec.Fields) > 0:
+			if _, ok := spec.Fields[f]; !ok {
+				errs["fieldClassifications."+f] = fmt.Sprintf("field %q is not declared in fields", f)
+			}
+		}
+	}
+}
+
+// adapterScopeKinds lists, per adapter, the scope kinds it reads and whether one is required.
+// A scope kind the adapter does not read is refused at registration instead of being ignored.
+var adapterScopeKinds = map[string]struct {
+	allowed  []string
+	required string
+}{
+	"csv-v1": {}, "json-v1": {}, "jsonl-v1": {}, "otlp-json-v1": {}, "webhook-v1": {},
+	"xlsx-v1":              {allowed: []string{"tables"}},
+	"postgres-snapshot-v1": {allowed: []string{"tables"}, required: "tables"},
+	"mysql-snapshot-v1":    {allowed: []string{"tables"}, required: "tables"},
+	"rest-v1":              {allowed: []string{"entitySets"}},
+	"odata-v4":             {allowed: []string{"entitySets"}},
+	"odata-v3":             {allowed: []string{"entitySets"}},
+	"debezium-postgres-v1": {allowed: []string{"topics", "consumerGroup"}, required: "topics"},
+	"debezium-mysql-v1":    {allowed: []string{"topics", "consumerGroup"}, required: "topics"},
+	"kafka-v1":             {allowed: []string{"topics", "consumerGroup"}, required: "topics"},
+	"rabbitmq-mirror-v1":   {allowed: []string{"queue"}, required: "queue"},
+}
+
+var sqlTableRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62})?$`)
+
+// validateAdapterScope checks the scope against what the adapter reads (registration-time
+// checks of the rules the connectors enforce when they open).
+func validateAdapterScope(spec domain.SourceSpec, errs map[string]string) {
+	rule, ok := adapterScopeKinds[spec.Adapter]
+	if !ok {
+		return
+	}
+	present := map[string]bool{"tables": len(spec.Scope.Tables) > 0, "entitySets": len(spec.Scope.EntitySets) > 0, "topics": len(spec.Scope.Topics) > 0,
+		"queue": spec.Scope.Queue != "", "consumerGroup": spec.Scope.ConsumerGroup != ""}
+	for _, kind := range []string{"tables", "entitySets", "topics", "queue", "consumerGroup"} {
+		if present[kind] && !slices.Contains(rule.allowed, kind) {
+			errs["scope."+kind] = fmt.Sprintf("adapter %s does not read scope.%s", spec.Adapter, kind)
+		}
+	}
+	required := rule.required
+	if required == "topics" && !strings.HasPrefix(spec.Location, "kafka://") {
+		required = "" // a recorded export file (local fixture mode) lists its own topics
+	}
+	if required != "" && !present[required] {
+		errs["scope."+required] = fmt.Sprintf("adapter %s needs scope.%s", spec.Adapter, required)
+	}
+	switch spec.Adapter {
+	case "postgres-snapshot-v1", "mysql-snapshot-v1":
+		for _, t := range spec.Scope.Tables {
+			if !sqlTableRe.MatchString(t) {
+				errs["scope.tables"] = fmt.Sprintf("invalid table identifier %q", t)
+			}
+		}
+	case "rabbitmq-mirror-v1":
+		if q := spec.Scope.Queue; q != "" && !strings.Contains(strings.ToLower(q), "mirror") {
+			errs["scope.queue"] = "must name a dedicated mirror queue (name containing 'mirror'); production queues are never consumed"
+		}
+	}
 }
 
 var (
@@ -155,7 +244,7 @@ func (s *Service) CreateSource(ctx context.Context, project string, spec domain.
 		}
 	}
 	src := domain.Source{ID: domain.NewID("src"), ProjectID: project, Spec: spec, State: domain.SrcCreated, Capabilities: sources.SupportedAdapters[spec.Adapter],
-		AdapterVersion: spec.Adapter, SpecHash: hashJSON(spec), CreatedAt: s.Now(), UpdatedAt: s.Now(), Completeness: "unknown", CreatedBy: p.Subject}
+		AdapterVersion: AdapterVersion(spec.Adapter), SpecHash: hashJSON(spec), CreatedAt: s.Now(), UpdatedAt: s.Now(), Completeness: "unknown", CreatedBy: p.Subject}
 	if err := s.Store.Create(ctx, storage.KSource, project, src.ID, src); err != nil {
 		return domain.Source{}, err
 	}
@@ -163,25 +252,73 @@ func (s *Service) CreateSource(ctx context.Context, project string, spec domain.
 	return src, nil
 }
 
+// GetSource returns a source. The text of its last error (driver and HTTP errors can carry
+// host names, user names or value fragments) is shown to evidence readers only; other
+// callers (operators, connector tokens) get its stable code and correlation reference.
 func (s *Service) GetSource(ctx context.Context, project, id string) (domain.Source, error) {
-	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+	p, err := s.authorize(ctx, project, auth.ProjectRead)
+	if err != nil {
 		return domain.Source{}, err
 	}
 	if !sourceAllowed(ctx, id) {
 		return domain.Source{}, storage.ErrNotFound
 	}
 	var src domain.Source
-	return src, s.Store.Get(ctx, storage.KSource, project, id, &src)
+	if err := s.Store.Get(ctx, storage.KSource, project, id, &src); err != nil {
+		return src, err
+	}
+	if s.Authz.Authorize(ctx, p, project, auth.EvidenceRead) != nil {
+		src.LastError = sanitizedSourceError(src)
+	}
+	return src, nil
 }
 
+// ListSources lists the sources the caller may see, under the GetSource error rules.
 func (s *Service) ListSources(ctx context.Context, project string) ([]domain.Source, error) {
-	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+	p, err := s.authorize(ctx, project, auth.ProjectRead)
+	if err != nil {
 		return nil, err
 	}
 	out := []domain.Source{}
-	err := listAll(ctx, s.Store, storage.KSource, project, nil, &out)
+	err = listAll(ctx, s.Store, storage.KSource, project, nil, &out)
 	out = slices.DeleteFunc(out, func(x domain.Source) bool { return !sourceAllowed(ctx, x.ID) })
+	if s.Authz.Authorize(ctx, p, project, auth.EvidenceRead) != nil {
+		for i := range out {
+			out[i].LastError = sanitizedSourceError(out[i])
+		}
+	}
 	return out, err
+}
+
+// sanitizedSourceError is the last error of a source as shown to callers that are not
+// evidence readers: its stable code and the correlation reference of the server log entry
+// that holds the full text, never the driver's message.
+func sanitizedSourceError(src domain.Source) string {
+	if src.LastError == "" {
+		return ""
+	}
+	code := src.LastErrorCode
+	if code == "" {
+		code = "source_error"
+	}
+	if src.LastErrorRef == "" {
+		return code
+	}
+	return code + " (details in the server log, correlation " + src.LastErrorRef + ")"
+}
+
+// sourceErrorRef logs a source failure with its full text and returns the correlation
+// reference stored with it (the request's trace id, else its request id, else a new id).
+func (s *Service) sourceErrorRef(ctx context.Context, project, id, msg string) string {
+	ref := telemetry.TraceID(ctx)
+	if ref == "" {
+		ref = RequestID(ctx)
+	}
+	if ref == "" {
+		ref = domain.NewID("err")
+	}
+	slog.WarnContext(ctx, "source error", "project", project, "source", id, "correlation_ref", ref, "error", msg)
+	return ref
 }
 
 func (s *Service) sourceByName(ctx context.Context, project, name string) (domain.Source, error) {
@@ -727,10 +864,14 @@ func (s *Service) nextBatchRevision(ctx context.Context, project, id string) (in
 func (s *Service) markSource(ctx context.Context, project, id, state, lastErr, completeness, watermark string) {
 	var src domain.Source
 	from, to := "", state
+	ref := ""
+	if lastErr != "" {
+		ref = s.sourceErrorRef(ctx, project, id, lastErr)
+	}
 	_ = s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
 		from = src.State
 		to, _ = nextSourceState(from, state)
-		src.State, src.LastError, src.UpdatedAt = to, lastErr, s.Now()
+		src.State, src.LastError, src.LastErrorRef, src.UpdatedAt = to, lastErr, ref, s.Now()
 		switch {
 		case state == domain.SrcFailed || lastErr != "":
 			src.Completeness = "unknown"

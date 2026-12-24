@@ -179,6 +179,8 @@ type Config struct {
 	// TokenMaxTTL is the longest lifetime that may be requested (default 90 days).
 	TokenDefaultTTL time.Duration
 	TokenMaxTTL     time.Duration
+	// MaxReplayBytes caps an uploaded bundle for replay (default and maximum 128 MiB).
+	MaxReplayBytes int64
 	// SessionTTL is the longest browser session (default 8 hours); a session never outlives
 	// the credential it was opened with.
 	SessionTTL time.Duration
@@ -232,6 +234,8 @@ type Service struct {
 	publicKey  string
 
 	labSlots chan struct{}
+	// replaySlots bounds concurrent uploaded-bundle replays (each runs the engine inline).
+	replaySlots chan struct{}
 
 	schedKeyMu sync.Mutex
 	schedKey   []byte
@@ -257,6 +261,9 @@ func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service
 	if cfg.LabTimeout <= 0 || cfg.LabTimeout > 30*time.Minute {
 		cfg.LabTimeout = 30 * time.Minute
 	}
+	if cfg.MaxReplayBytes <= 0 || cfg.MaxReplayBytes > MaxReplayUpload {
+		cfg.MaxReplayBytes = MaxReplayUpload
+	}
 	if cfg.MaxLabs <= 0 || cfg.MaxLabs > 2 {
 		cfg.MaxLabs = 2
 	}
@@ -270,7 +277,8 @@ func New(st storage.Store, c cas.Store, eng *engine.Client, cfg Config) *Service
 	if cfg.SessionTTL <= 0 {
 		cfg.SessionTTL = 8 * time.Hour
 	}
-	s := &Service{Store: st, CAS: c, Engine: eng, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }, Metrics: telemetry.NewMetrics(), labSlots: make(chan struct{}, cfg.MaxLabs)}
+	s := &Service{Store: st, CAS: c, Engine: eng, Cfg: cfg, Now: func() time.Time { return time.Now().UTC() }, Metrics: telemetry.NewMetrics(), labSlots: make(chan struct{}, cfg.MaxLabs),
+		replaySlots: make(chan struct{}, MaxConcurrentReplays)}
 	s.Authz = auth.Authorizer{Store: st, Now: func() time.Time { return s.Now() }}
 	s.Env = sources.Env{ImportRoot: cfg.ImportRoot, Protected: ProtectedDataPaths(cfg.DataDir), AllowHosts: cfg.AllowHosts, Now: func() time.Time { return s.Now() },
 		Secrets: sources.EnvSecrets{FileRoot: filepath.Join(cfg.DataDir, "secrets"), Vault: cfg.Vault}}
@@ -397,7 +405,11 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProject) (domain.P
 	}
 	pr := domain.Project{ID: domain.NewID("prj"), Name: name, CreatedAt: s.Now(), CreatedBy: p.Subject, Retention: domain.DefaultRetention(), Salt: hex.EncodeToString(salt), AIProvider: "off"}
 	if in.Retention != nil {
-		pr.Retention = *in.Retention
+		r, err := s.checkRetention(p.Subject, *in.Retention)
+		if err != nil {
+			return domain.Project{}, err
+		}
+		pr.Retention = r
 	}
 	if err := s.Store.Create(ctx, storage.KProject, pr.ID, pr.ID, pr); err != nil {
 		return domain.Project{}, err
@@ -407,8 +419,61 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProject) (domain.P
 	}
 	_ = s.indexMember(ctx, p.Subject, pr.ID, true)
 	s.audit(ctx, pr.ID, "project.create", pr.ID, map[string]string{"name": name})
+	if in.Retention != nil {
+		s.audit(ctx, pr.ID, "retention.set", pr.ID, map[string]any{"sanitized_days": pr.Retention.SanitizedDays, "raw_days": pr.Retention.RawDays, "audit_days": pr.Retention.AuditDays})
+	}
+	if pr.Retention.LegalHold {
+		s.audit(ctx, pr.ID, "retention.legal_hold", pr.ID, map[string]any{"hold": true, "reason": pr.Retention.LegalHoldReason, "by": pr.Retention.LegalHoldBy})
+	}
 	pr.Salt = ""
 	return pr, nil
+}
+
+// ValidateRetention checks retention days against the bounds of §17.3 (domain.Min*/Max*):
+// a value outside them is refused on create and on change, never clamped.
+func ValidateRetention(r domain.Retention) map[string]string {
+	errs := map[string]string{}
+	check := func(field string, v, lo, hi int) {
+		if v < lo || v > hi {
+			errs[field] = fmt.Sprintf("%d..%d days", lo, hi)
+		}
+	}
+	check("retention.sanitized_days", r.SanitizedDays, domain.MinSanitizedDays, domain.MaxSanitizedDays)
+	check("retention.raw_days", r.RawDays, domain.MinRawDays, domain.MaxRawDays)
+	check("retention.audit_days", r.AuditDays, domain.MinAuditDays, domain.MaxAuditDays)
+	if r.LegalHold {
+		if n := len(strings.TrimSpace(r.LegalHoldReason)); n < 10 || n > 500 {
+			errs["retention.legal_hold_reason"] = "a legal hold needs a reason of 10..500 characters"
+		}
+	}
+	return errs
+}
+
+// checkRetention fills omitted values with the defaults, validates, and records the authority of a legal hold:
+// the hold is placed by the authenticated caller now, never by values the request carries.
+func (s *Service) checkRetention(by string, r domain.Retention) (domain.Retention, error) {
+	// An omitted (zero) value takes the default; zero never disables a purge.
+	def := domain.DefaultRetention()
+	if r.SanitizedDays == 0 {
+		r.SanitizedDays = def.SanitizedDays
+	}
+	if r.RawDays == 0 {
+		r.RawDays = def.RawDays
+	}
+	if r.AuditDays == 0 {
+		r.AuditDays = def.AuditDays
+	}
+	if errs := ValidateRetention(r); len(errs) > 0 {
+		return domain.Retention{}, &Error{Code: CodeInvalidInput, Status: 400, Message: "invalid retention", Fields: errs}
+	}
+	r.LegalHoldBy, r.LegalHoldAt = "", nil
+	if r.LegalHold {
+		now := s.Now()
+		r.LegalHoldReason, r.LegalHoldBy, r.LegalHoldAt = strings.TrimSpace(r.LegalHoldReason), by, &now
+	} else {
+		r.LegalHoldReason = ""
+	}
+	return r, nil
 }
 
 func (s *Service) GetProject(ctx context.Context, id string) (domain.Project, error) {
