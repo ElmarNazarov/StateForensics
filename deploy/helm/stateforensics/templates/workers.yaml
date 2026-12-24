@@ -32,6 +32,36 @@ spec:
       {{- $env = append $env (dict "name" "SF_METRICS_LISTEN" "value" (printf "0.0.0.0:%v" $.Values.metrics.port)) }}
       {{- $ports = list (dict "name" "metrics" "containerPort" $.Values.metrics.port) }}
       {{- end }}
-      {{- include "sf.pod" (dict "root" $ "name" $c "command" (ternary "worker" $c (eq $c "lab-worker")) "resources" $v.resources "extraEnv" $env "ports" $ports "noLab" (and $split (ne $c "lab-worker"))) | nindent 6 }}
+      {{- include "sf.pod" (dict "root" $ "name" $c "command" (ternary "worker" $c (eq $c "lab-worker")) "resources" $v.resources "extraEnv" $env "ports" $ports "noLab" (and $split (ne $c "lab-worker")) "scoped" (eq $c "lab-worker") "sched" $v) | nindent 6 }}
 {{- end }}
+{{- end }}
+{{- if and .Values.labWorker.enabled .Values.labWorker.networkPolicy.enabled }}
+---
+# Lab workers run rehearsals against the lab and never read sources (spec §11 "separate
+# networks"): they may send only DNS, calls to the lab service and the listed egress (the
+# metadata database, S3), and receive only metrics scrapes. No route to sources, the
+# connector, the API or the internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "sf.name" . }}-lab-worker-egress
+  labels: {{- include "sf.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: lab-worker }
+  policyTypes: [Ingress, Egress]
+  {{- if .Values.metrics.enabled }}
+  ingress:
+    - ports: [{ port: {{ .Values.metrics.port }}, protocol: TCP }]
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    - to: {{- toYaml .Values.networkPolicy.dns | nindent 8 }}
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: lab }
+      ports: [{ port: 8099, protocol: TCP }]
+    {{- toYaml .Values.labWorker.networkPolicy.egress | nindent 4 }}
 {{- end }}

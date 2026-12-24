@@ -1,0 +1,377 @@
+{
+  "id": "V-08",
+  "family": "truncated_cdc_transaction",
+  "title": "Transaction event missing while Kafka offsets stay contiguous",
+  "description": "Transaction 8100 updates ACC-11, ACC-12 and ACC-13 (Debezium transaction total_order 1, 2, 3). The topic holds total_order 1 and 3 at contiguous offsets 3 and 4; the total_order 2 event (ACC-12) never reached the topic. ACC-14 is created by a later transaction.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "core",
+      "adapter": "debezium-postgres-v1",
+      "schemaVersion": "core-v1",
+      "scope": {
+        "entityType": "account",
+        "topics": [
+          "core.public.accounts"
+        ]
+      },
+      "keys": {
+        "account": [
+          "account_no"
+        ]
+      },
+      "fields": {
+        "account_no": {
+          "type": "id"
+        },
+        "balance": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "change_id"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "changed_at",
+        "allowedLateSeconds": 60
+      }
+    },
+    "records": [
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 0,
+        "key": {
+          "account_no": "ACC-11"
+        },
+        "value": {
+          "op": "c",
+          "before": null,
+          "after": {
+            "account_no": "ACC-11",
+            "balance": "300.00",
+            "change_id": "chg-11",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 8000,
+            "lsn": 8016,
+            "ts_ms": 1794981600000
+          },
+          "transaction": {
+            "id": "8000:8016",
+            "total_order": 1,
+            "data_collection_order": 1
+          }
+        }
+      },
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 1,
+        "key": {
+          "account_no": "ACC-12"
+        },
+        "value": {
+          "op": "c",
+          "before": null,
+          "after": {
+            "account_no": "ACC-12",
+            "balance": "300.00",
+            "change_id": "chg-12",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 8000,
+            "lsn": 8032,
+            "ts_ms": 1794981600000
+          },
+          "transaction": {
+            "id": "8000:8032",
+            "total_order": 2,
+            "data_collection_order": 2
+          }
+        }
+      },
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 2,
+        "key": {
+          "account_no": "ACC-13"
+        },
+        "value": {
+          "op": "c",
+          "before": null,
+          "after": {
+            "account_no": "ACC-13",
+            "balance": "300.00",
+            "change_id": "chg-13",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 8000,
+            "lsn": 8048,
+            "ts_ms": 1794981600000
+          },
+          "transaction": {
+            "id": "8000:8048",
+            "total_order": 3,
+            "data_collection_order": 3
+          }
+        }
+      },
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 3,
+        "key": {
+          "account_no": "ACC-11"
+        },
+        "value": {
+          "op": "u",
+          "before": {
+            "account_no": "ACC-11",
+            "balance": "300.00",
+            "change_id": "chg-11",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "after": {
+            "account_no": "ACC-11",
+            "balance": "250.00",
+            "change_id": "chg-14",
+            "changed_at": "2026-11-18T09:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 8100,
+            "lsn": 8064,
+            "ts_ms": 1794992400000
+          },
+          "transaction": {
+            "id": "8100:8064",
+            "total_order": 1,
+            "data_collection_order": 1
+          }
+        }
+      },
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 4,
+        "key": {
+          "account_no": "ACC-13"
+        },
+        "value": {
+          "op": "u",
+          "before": {
+            "account_no": "ACC-13",
+            "balance": "300.00",
+            "change_id": "chg-13",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "after": {
+            "account_no": "ACC-13",
+            "balance": "400.00",
+            "change_id": "chg-16",
+            "changed_at": "2026-11-18T09:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 8100,
+            "lsn": 8080,
+            "ts_ms": 1794992400000
+          },
+          "transaction": {
+            "id": "8100:8080",
+            "total_order": 3,
+            "data_collection_order": 3
+          }
+        }
+      },
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 5,
+        "key": {
+          "account_no": "ACC-14"
+        },
+        "value": {
+          "op": "c",
+          "before": null,
+          "after": {
+            "account_no": "ACC-14",
+            "balance": "90.00",
+            "change_id": "chg-17",
+            "changed_at": "2026-11-18T11:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 8200,
+            "lsn": 8096,
+            "ts_ms": 1794999600000
+          },
+          "transaction": {
+            "id": "8200:8096",
+            "total_order": 1,
+            "data_collection_order": 1
+          }
+        }
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "gl",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "gl-v1",
+      "scope": {
+        "entityType": "gl_account"
+      },
+      "keys": {
+        "gl_account": [
+          "account_code"
+        ]
+      },
+      "fields": {
+        "account_code": {
+          "type": "id"
+        },
+        "ledger_balance": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "gl-11",
+        "account_code": "ACC-11",
+        "ledger_balance": "250.00",
+        "ts": "2026-11-18T12:00:00Z"
+      },
+      {
+        "eid": "gl-12",
+        "account_code": "ACC-12",
+        "ledger_balance": "350.00",
+        "ts": "2026-11-18T12:00:00Z"
+      },
+      {
+        "eid": "gl-13",
+        "account_code": "ACC-13",
+        "ledger_balance": "400.00",
+        "ts": "2026-11-18T12:00:00Z"
+      },
+      {
+        "eid": "gl-14",
+        "account_code": "ACC-14",
+        "ledger_balance": "90.00",
+        "ts": "2026-11-18T12:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-cdc-tx-order-gap",
+    "entityTypes": {
+      "account": {
+        "key": [
+          "account_no"
+        ],
+        "sources": {
+          "core": {
+            "entityType": "account",
+            "fieldMap": {
+              "balance": "balance"
+            }
+          },
+          "gl": {
+            "entityType": "gl_account",
+            "fieldMap": {
+              "account_no": "account_code",
+              "ledger_balance": "ledger_balance"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "gl-balance-eq-core-balance",
+        "version": 1,
+        "entityType": "account",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "ledger_balance",
+              "source": "gl"
+            },
+            {
+              "authority": "balance"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "core",
+          "gl"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "account",
+        "field": "balance",
+        "source": "core",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "account:ACC-11": "NON_DEFINITIVE",
+      "account:ACC-12": "NON_DEFINITIVE",
+      "account:ACC-13": "MATCHED",
+      "account:ACC-14": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "The transaction blocks of transaction 8100 jump from total_order 1 to 3: one change of a committed transaction is missing although offsets are contiguous. ACC-12 (300.00 in the stream, 350.00 in GL) was changed by that event, and ACC-11 could have been changed again by it, so neither can be decided. ACC-13 (order 3) and ACC-14 (created later) are known and agree with GL."
+  },
+  "baseline": {
+    "entityType": "account",
+    "left": {
+      "key": [
+        "account_no"
+      ],
+      "value": "balance"
+    },
+    "right": {
+      "key": [
+        "account_code"
+      ],
+      "value": "ledger_balance"
+    }
+  }
+}

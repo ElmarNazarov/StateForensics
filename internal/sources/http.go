@@ -1,7 +1,6 @@
 package sources
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,8 +32,76 @@ type httpConnector struct {
 	// collections that an earlier read finished (or follows their delta link) and restarts
 	// collections an earlier read could not finish, instead of skipping them forever.
 	started bool
-	// delta records, per entity set, whether this read follows a delta link.
+	// delta records, per entity set, whether this read follows a delta link or token.
 	delta map[string]bool
+	// tokens holds, per entity set, the opaque delta token the first request of this read
+	// sends back (spec.delta); it is consumed by that request.
+	tokens map[string]string
+}
+
+var (
+	deltaTokenFieldRe = regexp.MustCompile(`^[A-Za-z_@][A-Za-z0-9_.@-]{0,63}$`)
+	deltaQueryParamRe = regexp.MustCompile(`^[A-Za-z0-9$_][A-Za-z0-9_.$-]{0,63}$`)
+	deltaHeaderRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,63}$`)
+)
+
+// reservedDeltaHeaders are request headers a delta token may never be sent in: they carry
+// credentials, routing or the protocol of the read itself.
+var reservedDeltaHeaders = map[string]bool{
+	"authorization": true, "proxy-authorization": true, "cookie": true, "host": true, "accept": true,
+	"content-type": true, "content-length": true, "transfer-encoding": true, "connection": true,
+	"te": true, "upgrade": true, "prefer": true, "odata-maxversion": true, "odata-version": true,
+	"x-forwarded-for": true, "x-forwarded-host": true, "forwarded": true,
+}
+
+// maxDeltaToken bounds the opaque token kept in a checkpoint and sent back.
+const maxDeltaToken = 4096
+
+// DeltaProblem returns why spec.delta is not usable, or "" (also when it is absent).
+func DeltaProblem(spec domain.SourceSpec) string {
+	d := spec.Delta
+	if d == nil {
+		return ""
+	}
+	if spec.Adapter != "rest-v1" {
+		return "delta applies to rest-v1 only (OData follows @odata.deltaLink)"
+	}
+	if (d.QueryParam == "") == (d.Header == "") {
+		return "delta needs exactly one of queryParam or header"
+	}
+	if d.TokenField != "" && !deltaTokenFieldRe.MatchString(d.TokenField) {
+		return "delta.tokenField is not a valid field name"
+	}
+	if d.QueryParam != "" && !deltaQueryParamRe.MatchString(d.QueryParam) {
+		return "delta.queryParam is not a valid query parameter name"
+	}
+	if d.Header != "" && (!deltaHeaderRe.MatchString(d.Header) || reservedDeltaHeaders[strings.ToLower(d.Header)]) {
+		return fmt.Sprintf("delta.header %q is not allowed (a plain header name that carries no credentials or protocol)", d.Header)
+	}
+	return ""
+}
+
+func (c *httpConnector) tokenField() string {
+	if c.spec.Delta != nil && c.spec.Delta.TokenField != "" {
+		return c.spec.Delta.TokenField
+	}
+	return "delta_token"
+}
+
+// withToken returns the request URL and headers that send tok back as spec.delta declares.
+func (c *httpConnector) withToken(u, tok string) (string, http.Header) {
+	d := c.spec.Delta
+	if d.Header != "" {
+		return u, http.Header{http.CanonicalHeaderKey(d.Header): {tok}}
+	}
+	pu, err := url.Parse(u)
+	if err != nil {
+		return u, nil
+	}
+	q := pu.Query()
+	q.Set(d.QueryParam, tok)
+	pu.RawQuery = q.Encode()
+	return pu.String(), nil
 }
 
 func newHTTPConnector(spec domain.SourceSpec, env Env) (*httpConnector, error) {
@@ -48,7 +116,10 @@ func newHTTPConnector(spec domain.SourceSpec, env Env) (*httpConnector, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &httpConnector{spec: spec, env: env, secret: secret, delta: map[string]bool{}}
+	if p := DeltaProblem(spec); p != "" {
+		return nil, errors.New(p)
+	}
+	c := &httpConnector{spec: spec, env: env, secret: secret, delta: map[string]bool{}, tokens: map[string]string{}}
 	switch c.authType() {
 	case "bearer":
 		c.token = secret
@@ -183,6 +254,11 @@ func retryAfter(h string, now time.Time) time.Duration {
 // get issues a GET with bounded retries. pageSize > 0 asks an OData service for server-driven
 // pages of that size (Prefer: odata.maxpagesize); $top is never sent, it caps the total.
 func (c *httpConnector) get(ctx context.Context, u string, pageSize int) ([]byte, int, error) {
+	return c.getWith(ctx, u, pageSize, nil)
+}
+
+// getWith is get with extra request headers (the delta token header).
+func (c *httpConnector) getWith(ctx context.Context, u string, pageSize int, hdr http.Header) ([]byte, int, error) {
 	pu, err := url.Parse(u)
 	if err != nil || !hostAllowed(pu.Host, c.env.AllowHosts) {
 		return nil, 0, fmt.Errorf("next link host not allowed")
@@ -211,6 +287,9 @@ func (c *httpConnector) get(ctx context.Context, u string, pageSize int) ([]byte
 		wait = 0
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		req.Header.Set("Accept", "application/json")
+		for k, v := range hdr {
+			req.Header[k] = v
+		}
 		if c.spec.Adapter != "rest-v1" {
 			req.Header.Set("OData-MaxVersion", "4.0")
 			if pageSize > 0 {
@@ -248,25 +327,30 @@ func (c *httpConnector) get(ctx context.Context, u string, pageSize int) ([]byte
 }
 
 type collectionPage struct {
-	items     []map[string]any
-	removed   []bool // per item: a deleted-entity entry of a delta response
-	next      string
-	delta     string
+	items   []map[string]any
+	removed []bool   // per item: a deleted-entity entry of a delta response
+	raws    [][]byte // per item: the raw JSON of an element that is not an object (item nil)
+	next    string
+	delta   string
+	// token: delta is an opaque token (rest-v1), not a link
+	token     bool
 	totalHint int
 }
 
 func (c *httpConnector) parse(b []byte) (collectionPage, error) {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.UseNumber()
-	var doc map[string]any
-	if err := dec.Decode(&doc); err != nil {
-		return collectionPage{}, fmt.Errorf("malformed JSON page")
+	doc, err := decodeStrictObject(b)
+	if err != nil {
+		return collectionPage{}, fmt.Errorf("malformed JSON page: %v", err)
 	}
 	var p collectionPage
 	var arr []any
+	// collection names the member that must hold the page's items: a 200 response without
+	// it (an error document from a proxy, an empty object) is not an empty collection.
+	collection, found := "", false
 	switch c.spec.Adapter {
 	case "odata-v4":
-		arr, _ = doc["value"].([]any)
+		collection = "value"
+		arr, found = doc["value"].([]any)
 		p.next, _ = doc["@odata.nextLink"].(string)
 		p.delta, _ = doc["@odata.deltaLink"].(string)
 		if n, ok := doc["@odata.count"].(json.Number); ok {
@@ -275,16 +359,19 @@ func (c *httpConnector) parse(b []byte) (collectionPage, error) {
 		}
 	case "odata-v3":
 		if d, ok := doc["d"].(map[string]any); ok {
-			arr, _ = d["results"].([]any)
+			collection = "d.results"
+			arr, found = d["results"].([]any)
 			p.next, _ = d["__next"].(string)
 		} else {
-			arr, _ = doc["value"].([]any)
+			collection = "value"
+			arr, found = doc["value"].([]any)
 			p.next, _ = doc["odata.nextLink"].(string)
 		}
 	default:
+		collection = "items, data, results or value"
 		for _, k := range []string{"items", "data", "results", "value"} {
 			if a, ok := doc[k].([]any); ok {
-				arr = a
+				arr, found = a, true
 				break
 			}
 		}
@@ -293,18 +380,30 @@ func (c *httpConnector) parse(b []byte) (collectionPage, error) {
 				p.next = s
 			}
 		}
-		if s, ok := doc["delta_token"].(string); ok {
-			p.delta = s
+		if s, ok := doc[c.tokenField()].(string); ok && s != "" && len(s) <= maxDeltaToken && !strings.ContainsAny(s, "\r\n") {
+			p.delta, p.token = s, true
 		}
 		// A delta link (a URL, not a bare token) is followed by the next read.
 		for _, k := range []string{"deltaLink", "delta_link", "@odata.deltaLink"} {
 			if s, ok := doc[k].(string); ok && s != "" {
-				p.delta = s
+				p.delta, p.token = s, false
 			}
 		}
 	}
+	if !found {
+		return collectionPage{}, fmt.Errorf("malformed collection page: no %s array", collection)
+	}
 	for _, it := range arr {
-		if m, ok := it.(map[string]any); ok {
+		m, ok := it.(map[string]any)
+		if !ok {
+			// Not an entity: kept as a reject of this position, never silently dropped.
+			raw, _ := json.Marshal(it)
+			p.items = append(p.items, nil)
+			p.removed = append(p.removed, false)
+			p.raws = append(p.raws, raw)
+			continue
+		}
+		{
 			delete(m, "__metadata")
 			_, r1 := m["@removed"]       // OData 4.01 JSON
 			_, r2 := m["@odata.removed"] // OData 4.0 JSON
@@ -322,6 +421,7 @@ func (c *httpConnector) parse(b []byte) (collectionPage, error) {
 			}
 			p.items = append(p.items, m)
 			p.removed = append(p.removed, removed)
+			p.raws = append(p.raws, nil)
 		}
 	}
 	return p, nil
@@ -368,8 +468,10 @@ func (c *httpConnector) Discover(ctx context.Context) (Discovery, error) {
 	}
 	seen := map[string]bool{}
 	for _, it := range p.items {
-		f := map[string]*string{}
-		flatten("", it, f)
+		f, err := flattenStrict(it)
+		if it == nil || err != nil {
+			continue
+		}
 		for k := range f {
 			if !seen[k] {
 				seen[k] = true
@@ -386,9 +488,11 @@ func (c *httpConnector) Discover(ctx context.Context) (Discovery, error) {
 }
 
 // ReadPage reads one page per entity set. Cursor values are the next URL, "done:<delta
-// link>" for a finished collection, or "gap:<url>" for a page that could not be read. A new
-// read follows a collection's OData v4 delta link (falling back to a full re-read when the
-// link has expired) and restarts a collection whose earlier read ended in a gap.
+// link>" or "done:token:<opaque token>" for a finished collection, or "gap:<url>" for a page
+// that could not be read. A new read follows a collection's OData v4 or REST delta link
+// (falling back to a full re-read when the link has expired), sends a REST source's opaque
+// delta token back as spec.delta declares (410 Gone: full re-read; another 4xx refusal: a
+// gap) and restarts a collection whose earlier read ended in a gap.
 // Completeness is "declared-complete" only with an approved owner declaration
 // (spec.completeness); a paginated API without one is heuristic (§8.1).
 func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, limit int) (Page, error) {
@@ -420,8 +524,15 @@ func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, 
 			case strings.HasPrefix(cur, "done:"):
 				d := strings.TrimPrefix(cur, "done:")
 				cur = ""
-				if d != "" && (c.spec.Adapter == "odata-v4" || (c.spec.Adapter == "rest-v1" && isLink(d))) {
+				tok, isToken := strings.CutPrefix(d, "token:")
+				switch {
+				case d == "":
+				case !isToken && (c.spec.Adapter == "odata-v4" || (c.spec.Adapter == "rest-v1" && isLink(d))):
 					cur, c.delta[set] = resolveNext(c.collectionURL(set), d), true
+				case c.spec.Adapter == "rest-v1" && c.spec.Delta != nil && tok != "":
+					// An opaque token (a legacy checkpoint stores it without the prefix) is sent
+					// back as spec.delta declares; the server answers with the changes since.
+					c.tokens[set], c.delta[set] = tok, true
 				}
 			}
 		}
@@ -440,8 +551,43 @@ func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, 
 		if first {
 			attempted++
 		}
-		b, status, err := c.get(ctx, u, pageSize)
-		if err != nil && first && c.delta[set] && status >= 400 && status < 500 && status != 401 && status != 403 && status != 429 {
+		tok := c.tokens[set]
+		delete(c.tokens, set)
+		var b []byte
+		var status int
+		var err error
+		if tok != "" {
+			fromStart = false // a delta read, not a snapshot from the beginning
+			reqURL, hdr := c.withToken(u, tok)
+			b, status, err = c.getWith(ctx, reqURL, pageSize, hdr)
+			if err != nil {
+				// The token never appears in gaps or errors: it is replaced by a marker.
+				err = errors.New(strings.NewReplacer(reqURL, u, url.QueryEscape(tok), "[delta-token]", tok, "[delta-token]").Replace(err.Error()))
+			}
+			switch {
+			case err != nil && status == http.StatusGone:
+				// The token expired: the server can no longer say what changed since, so the
+				// collection is read again in full (a new snapshot, not a delta).
+				c.delta[set] = false
+				fromStart = true
+				pg.Boundary["delta-reset:"+set] = "delta token expired (status 410): collection re-read in full"
+				b, status, err = c.get(ctx, u, pageSize)
+			case err != nil && status >= 400 && status < 500 && status != 401 && status != 403 && status != 429:
+				// The server refused the token: the changes since the previous read are unknown.
+				// That is a gap in the data, not a failed read; the next read re-reads the
+				// collection in full and closes it.
+				attempted--
+				pg.Gaps = append(pg.Gaps, domain.Gap{Source: c.spec.SourceID, Partition: part, From: u, To: "",
+					Reason: fmt.Sprintf("delta token refused (status %d): changes since the previous read are unknown; the next read re-reads the collection in full", status), DetectedAt: now})
+				pg.Next[part] = "gap:" + u
+				pg.Completeness = "partial"
+				pg.Fresh = false
+				continue
+			}
+		} else {
+			b, status, err = c.get(ctx, u, pageSize)
+		}
+		if err != nil && tok == "" && first && c.delta[set] && status >= 400 && status < 500 && status != 401 && status != 403 && status != 429 {
 			// Expired or unknown delta link: read the whole collection again.
 			c.delta[set] = false
 			u, fromStart = c.collectionURL(set), true
@@ -469,8 +615,16 @@ func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, 
 		}
 		keys := c.spec.Keys[entityTypeOf(c.spec)]
 		for i, it := range p.items {
-			f := map[string]*string{}
-			flatten("", it, f)
+			if it == nil {
+				pg.Rejects = append(pg.Rejects, Reject{Index: i, Reason: "collection element is not a JSON object", RawDigest: digest(p.raws[i]), Partition: part, Raw: p.raws[i]})
+				continue
+			}
+			f, ferr := flattenStrict(it)
+			if ferr != nil {
+				raw, _ := json.Marshal(it)
+				pg.Rejects = append(pg.Rejects, Reject{Index: i, Reason: ferr.Error(), RawDigest: digest(raw), Partition: part, Raw: raw})
+				continue
+			}
 			body, _ := json.Marshal(f)
 			if p.removed[i] {
 				// A deleted entity of a delta response is a deletion of the record with its
@@ -502,6 +656,9 @@ func (c *httpConnector) ReadPage(ctx context.Context, cursor map[string]string, 
 			pg.Done = false
 		} else {
 			pg.Next[part] = "done:" + p.delta
+			if p.token {
+				pg.Next[part] = "done:token:" + p.delta
+			}
 			if p.delta != "" {
 				pg.Boundary["delta:"+set] = p.delta
 			}

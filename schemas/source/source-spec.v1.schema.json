@@ -68,6 +68,10 @@
         "queue": {
           "type": "string"
         },
+        "mirrorOf": {
+          "type": "string",
+          "description": "rabbitmq-mirror-v1: the business queue that queue mirrors (required, different from queue). Declares, in the approved spec, that queue is a dedicated copy that only StateForensics reads; the business queue is never read."
+        },
         "consumerGroup": {
           "type": "string"
         },
@@ -261,6 +265,10 @@
         "field": {
           "type": "string"
         },
+        "messageKeyField": {
+          "type": "string",
+          "description": "kafka-v1 and debezium-*: a declared field that receives the Kafka record key (Debezium: the key payload as canonical JSON; a binary key as base64:...)."
+        },
         "offsetField": {
           "type": "string"
         },
@@ -312,6 +320,25 @@
           "items": {
             "type": "string"
           }
+        }
+      }
+    },
+    "delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "rest-v1 only: how the next pull sends back the opaque delta token of the previous response. tokenField names the response field (default delta_token); exactly one of queryParam or header names where the token is sent. 410 Gone means the token expired (full re-read); any other 4xx refusal is a gap and the next read is a full re-read.",
+      "properties": {
+        "tokenField": {
+          "type": "string",
+          "pattern": "^[A-Za-z_@][A-Za-z0-9_.@-]{0,63}$"
+        },
+        "queryParam": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9$_][A-Za-z0-9_.$-]{0,63}$"
+        },
+        "header": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,63}$"
         }
       }
     },
