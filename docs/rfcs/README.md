@@ -1,7 +1,7 @@
 # RFCs
 
 An RFC (request for comments) records a change that needs a decision before it is built.
-SD-10 of the [specification](../specifications/technical-specification.md) requires one for
+SD-10 of the master specification requires one for
 behaviour changes; section 17.4 requires one for breaking changes. ADRs
 ([`docs/adr/`](../adr/)) record technical decisions taken within the specification; an RFC
 proposes a change *to* what the specification, a public contract or the security model says.
@@ -33,7 +33,7 @@ change no contract. If unsure, open a short RFC; it is cheap to close.
 |---|---|
 | `draft` | being written; may change freely |
 | `proposed` | ready for a decision; open for review in a pull request |
-| `accepted` | approved by the owner (D2 decisions) or by a maintainer review (D1); the specification, `traceability.yaml` and tests are updated in the implementing pull requests |
+| `accepted` | approved by the owner (D2 decisions) or by a maintainer review (D1); the specification, the requirement registry and tests are updated in the implementing pull requests |
 | `rejected` | declined; kept for the record with the reason |
 | `implemented` | merged, with the tests and evidence it promised; the RFC lists the pull requests |
 | `superseded` | replaced by a later RFC, which it links |
@@ -53,7 +53,8 @@ and needs the owner.
 4. On a decision, set the status, the decision date and who decided, and merge the RFC.
 5. Implementing pull requests link the RFC (the pull request template asks for it), update
    the feature folder in `specs/NNN-*/`, add the failing tests first, and keep
-   `docs/specifications/traceability.yaml` in sync. The last one sets the status to
+   the requirement status in sync (`specs/revision-manifest.json`, see the
+   [spec process guide](../guides/spec-process.md)). The last one sets the status to
    `implemented`.
 
 ## Index

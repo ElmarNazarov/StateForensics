@@ -3,11 +3,11 @@ status: implemented
 ---
 # 001 Governance and spec-driven delivery
 
-Status: see `docs/specifications/traceability.yaml`.
+Status: see `specs/revision-manifest.json`.
 
 ## Scope
 
-Master revision, constitution, requirement registry, traceability, CI gates and contribution rules.
+Master revision record, requirement registry and its public manifest, traceability, CI gates and contribution rules.
 
 ## Requirements
 
@@ -27,7 +27,7 @@ Master revision, constitution, requirement registry, traceability, CI gates and 
 
 ## Out of scope
 
-- Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
+- Any write to a production source, publication to a live topic, or free-form SQL/commands (CONTRIBUTING.md hard rules).
 
 ## Readiness
 

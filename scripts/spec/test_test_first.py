@@ -108,6 +108,16 @@ class EvaluateTest(unittest.TestCase):
         )
         self.assertEqual(r.errors, [])
 
+    def test_unknown_requirement_id_fails(self) -> None:
+        known = {"SF-FR-01", "SD-05"}
+        r = tf.evaluate([c("fix(api): x", "Refs SF-FR-99")], self.SRC + self.TEST, "fix(api): x", "", [], None, known)
+        self.assertTrue(any("unknown requirement ID(s) SF-FR-99" in e for e in r.errors))
+        # also for changes that are not fix/feat: a typo in any ID is caught
+        r = tf.evaluate([c("docs: x", "SD-77")], [("M", "docs/x.md")], "docs: x", "", [], None, known)
+        self.assertTrue(any("SD-77" in e for e in r.errors))
+        r = tf.evaluate([c("fix(api): x", "SF-FR-01")], self.SRC + self.TEST, "", "", [], None, known)
+        self.assertEqual(r.errors, [])
+
     def test_exemption_label_waives_tests_not_ids(self) -> None:
         r = tf.evaluate([c("fix(api): x")], self.SRC, "", "SD-05", [tf.EXEMPT_LABEL])
         self.assertEqual(r.errors, [])
@@ -161,6 +171,7 @@ class RepoTest(unittest.TestCase):
         self.git("config", "user.name", "dev")
         self.write("calc/calc.go", "package calc\n\nfunc Add(a, b int) int { return a - b }\n")
         self.write("calc/calc_test.go", 'package calc\n\nimport "testing"\n\nfunc TestSub(t *testing.T) {}\n')
+        self.write(tf.MANIFEST, json.dumps({"requirements": [{"id": "SF-FR-01"}, {"id": "SD-05"}]}))
         self.commit("feat(calc): add")
         self.base = self.git("rev-parse", "HEAD").strip()
 
@@ -240,6 +251,20 @@ class RepoTest(unittest.TestCase):
         self.assertFalse(any("head" in e for e in r.errors))
         self.assertTrue(any("inconclusive" in n and "the ci jobs verify head" in n for n in r.notes))
 
+    def test_main_without_manifest_fails(self) -> None:
+        self.git("rm", "-q", tf.MANIFEST)
+        head = self.commit("docs: drop manifest")
+        old = {k: os.environ.get(k) for k in ("PR_TITLE", "PR_BODY", "PR_LABELS")}
+        os.environ.update({"PR_TITLE": "docs: x", "PR_BODY": "", "PR_LABELS": "[]"})
+        try:
+            self.assertEqual(tf.main(["--repo", self.repo, "--base", self.base, "--head", head]), 1)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
     def test_main_end_to_end(self) -> None:
         self.write("calc/calc.go", "package calc\n\nfunc Add(a, b int) int { return a + b }\n")
         head = self.commit("fix(calc): add adds")
@@ -250,6 +275,8 @@ class RepoTest(unittest.TestCase):
             self.assertEqual(tf.main(["--repo", self.repo, "--base", self.base, "--head", head]), 1)
             os.environ["PR_LABELS"] = '[{"name": "no-test-needed"}]'
             self.assertEqual(tf.main(["--repo", self.repo, "--base", self.base, "--head", head]), 0)
+            os.environ["PR_BODY"] = "SF-FR-77"
+            self.assertEqual(tf.main(["--repo", self.repo, "--base", self.base, "--head", head]), 1)
         finally:
             for k, v in old.items():
                 if v is None:

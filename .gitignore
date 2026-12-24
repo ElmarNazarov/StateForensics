@@ -16,6 +16,8 @@ coverage/
 *.egg-info/
 /bin/
 /.sf/
+# Internal specification (SF_INTERNAL_DIR default); kept in a separate repository.
+/.internal/
 /var/
 *.duckdb
 *.duckdb.wal

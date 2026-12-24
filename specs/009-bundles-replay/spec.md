@@ -3,7 +3,7 @@ status: verified
 ---
 # 009 Case bundles and offline replay
 
-Status: see `docs/specifications/traceability.yaml`.
+Status: see `specs/revision-manifest.json`.
 
 ## Scope
 
@@ -50,7 +50,7 @@ finding's recovery plans.
 
 ## Out of scope
 
-- Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
+- Any write to a production source, publication to a live topic, or free-form SQL/commands (CONTRIBUTING.md hard rules).
 - Differential privacy: tokens reveal equality of identifiers; counts and timing stay visible.
 
 ## Readiness

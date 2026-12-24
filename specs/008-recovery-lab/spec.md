@@ -3,7 +3,7 @@ status: verified
 ---
 # 008 Recovery planning and lab rehearsal
 
-Status: see `docs/specifications/traceability.yaml`.
+Status: see `specs/revision-manifest.json`.
 
 ## Scope
 
@@ -90,7 +90,7 @@ experiments, see `specs/014-lab-experiments/`).
 
 ## Out of scope
 
-- Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
+- Any write to a production source, publication to a live topic, or free-form SQL/commands (CONTRIBUTING.md hard rules).
 
 ## Readiness
 

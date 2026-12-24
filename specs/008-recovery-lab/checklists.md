@@ -1,6 +1,6 @@
 # Checklists — Recovery planning and lab rehearsal
 
-## Safety (constitution)
+## Safety
 
 - [x] No code path writes to a production source, publishes to a live topic or runs
       free-form SQL/commands; every lab effect is recorded in the in-memory fixture and

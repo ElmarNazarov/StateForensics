@@ -65,6 +65,6 @@ governance change that adds this file.
 | F13 | SF-FR-34 | orphaned idempotency claim | fixed in #39 |
 | F14 | §3 | raw driver errors shown to non-evidence roles | fixed in #39 |
 | F15 | SF-FR-33, §17.2 | missing review flows in the web UI, `unsafe-inline` CSP, stale web README, uncapped MCP results | flows, CSP and README in #44; MCP result cap in #39 |
-| — | SD-11 | rested on AGENTS.md alone | this change cites branch protection, CONTRIBUTING.md and the secret scan |
+| — | SD-11 | rested on the rules file for AI tools alone | this change cites branch protection, CONTRIBUTING.md and the secret scan |
 | — | SD-06, SD-12 | no approving review required on `main` | unchanged: single maintainer; stated in the notes and in known limits |
 | — | §11 | "CSV cells escaped on export" has no export path | open: not yet recorded as not applicable in the threat model |

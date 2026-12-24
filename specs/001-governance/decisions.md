@@ -18,9 +18,9 @@ What this record does and does not show:
 
 | Ref | Subject | Decision | Recorded in |
 |---|---|---|---|
-| OD-1 | Master technical specification, edition 1.0-draft.1, SHA-256 `d14602be51e7dee21cac84c0f9db3482136fa34e376ae2742cc57c882a8d48cb` | approved by the owner; recorded on the owner's written instruction of 2026-12-24 | [MASTER_REVISION.md](../../docs/specifications/MASTER_REVISION.md) |
-| OD-2 | Constitution | approved by the owner; recorded on the owner's written instruction of 2026-12-24 | [constitution](../../.specify/memory/constitution.md) |
-| OD-3 | Final support matrix (section 2 of the master specification) | approved by the owner; recorded on the owner's written instruction of 2026-12-24 | [MASTER_REVISION.md](../../docs/specifications/MASTER_REVISION.md) |
+| OD-1 | Master technical specification, edition 1.0-draft.1, SHA-256 `d14602be51e7dee21cac84c0f9db3482136fa34e376ae2742cc57c882a8d48cb` | approved by the owner; recorded on the owner's written instruction of 2026-12-24 | revision record in [`specs/revision-manifest.json`](../revision-manifest.json) (`master.revision_record`) |
+| OD-2 | Constitution | approved by the owner; recorded on the owner's written instruction of 2026-12-24 | constitution status and SHA-256 in [`specs/revision-manifest.json`](../revision-manifest.json) (`constitution`) |
+| OD-3 | Final support matrix (section 2 of the master specification) | approved by the owner; recorded on the owner's written instruction of 2026-12-24 | revision record in [`specs/revision-manifest.json`](../revision-manifest.json) (`master.revision_record`) |
 | OD-4 | [RFC 0001](../../docs/rfcs/0001-lease-queue-instead-of-temporal.md): lease-based job queue instead of Temporal | accepted by the owner on 2026-12-24; recorded on the owner's written instruction of 2026-12-24 | the RFC and the [RFC index](../../docs/rfcs/README.md) |
 | OD-5 | [ADR-0002](../../docs/adr/0002-scope-and-deviations.md) stack deviation: a lease queue in the metadata store instead of Temporal, and the Rust engine instead of DuckDB and Apache Arrow for the analytic path | accepted by the owner on 2026-12-24; recorded on the owner's written instruction of 2026-12-24. The product purpose is unchanged | ADR-0002, update of 2026-12-24 |
 

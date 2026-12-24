@@ -1,6 +1,6 @@
 # Checklists: Knowledge-time completeness
 
-## Safety (constitution)
+## Safety
 
 - [x] No write to a production source. The OAuth2 token request is an authentication call to
       an allowlisted token URL, not a write to the source.

@@ -1,5 +1,8 @@
 """Extract stable requirement IDs from the Master Specification into requirements.yaml.
 
+Both files are in the internal specification (SF_INTERNAL_DIR); without it this prints SKIPPED.
+Regenerate specs/revision-manifest.json afterwards (scripts/spec/manifest.py).
+
 Run once per approved Master revision. IDs are never deleted (§16.3); removed IDs must be
 marked `status: withdrawn` through an RFC instead.
 """
@@ -8,13 +11,9 @@ from __future__ import annotations
 import hashlib
 import re
 import sys
-from pathlib import Path
 
 import yaml
-
-ROOT = Path(__file__).resolve().parents[2]
-SPEC = ROOT / "docs/specifications/technical-specification.md"
-OUT = ROOT / "docs/specifications/requirements.yaml"
+from _common import MASTER, REQUIREMENTS, ROOT, resolve_internal_or_exit, skipped
 
 ROW = re.compile(r"^\|\s*(SF-(?:FR|NFR|T)-\d{2})\s*\|\s*(.+?)\s*\|(?:\s*(.+?)\s*\|)?\s*$")
 SD = re.compile(r"^- (?:Gate )?(SD-\d{2}):\s*(.+)$")
@@ -22,6 +21,11 @@ RTM = re.compile(r"^\|\s*(SF-FR-\d{2})\s*\|\s*(\d+)\s*\|\s*([^|]+)\|\s*$")
 
 
 def main() -> int:
+    internal = resolve_internal_or_exit(ROOT)
+    if internal is None:
+        skipped("requirement extraction")
+        return 0
+    SPEC, OUT = internal / MASTER, internal / REQUIREMENTS  # noqa: N806
     text = SPEC.read_text(encoding="utf-8")
     section = ""
     reqs: dict[str, dict] = {}

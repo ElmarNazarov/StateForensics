@@ -116,7 +116,7 @@ Deployments need operator configuration (per-project secret names, file secrets,
 directory, shared storage for Helm); see [operations](../guides/operations.md).
 Historical re-runs can still use data read after their cutoff, audit storage grows without
 bound, and schedule alerts must be pulled (no push delivery). These are listed in
-[known limits](../guides/known-limits.md) and in `docs/specifications/traceability.yaml`.
+[known limits](../guides/known-limits.md) and in the requirement statuses of `specs/revision-manifest.json`.
 
 ## Open
 

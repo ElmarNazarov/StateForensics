@@ -13,8 +13,8 @@ Status values:
   three nodes);
 - **measured-missed**: measured, and the target was not met;
 - **not measured**: no benchmark artifact. Several of these requirements are properties
-  checked by tests instead; the test evidence is in
-  [`traceability.yaml`](../specifications/traceability.yaml).
+  checked by tests instead; the tests are listed in the `test-plan.md` of each
+  feature folder under [`specs/`](../../specs/).
 
 All data is synthetic. Results from 2026-12-19 to 2026-12-24, pinned containers, linux/amd64;
 the Docker host had 20 logical CPUs and 15.6 GiB memory (below the 32 GiB reference) and was

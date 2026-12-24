@@ -1,6 +1,6 @@
 # Secret scan configuration (gitleaks). The default rules apply; the allowlist below covers
 # only synthetic test values that look like secrets to a pattern match. Every fixture,
-# credential and token in this repository is synthetic: see AGENTS.md.
+# credential and token in this repository is synthetic: see CONTRIBUTING.md.
 title = "StateForensics secret scan"
 
 [extend]

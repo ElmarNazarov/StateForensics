@@ -2,7 +2,7 @@
 
 This page states what has **not** been built, measured or tested, and where a measured
 result falls short of its target. The status of every requirement is in
-[traceability-report.md](../specifications/traceability-report.md). Items marked
+[`specs/revision-manifest.json`](../../specs/revision-manifest.json). Items marked
 *mitigated* are partly addressed but not closed; items marked *open* are not addressed yet.
 Nothing is `accepted`: acceptance needs an independent reviewer (SD-08).
 
