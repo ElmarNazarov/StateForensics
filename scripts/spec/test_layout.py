@@ -11,6 +11,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import layout
+import manifest
 
 SPEC = "# Spec\n\n```text\n  adapters/{csv,kafka}\n  labs/{state-model}\n```\n"
 CONNECTOR = """package sources
@@ -63,8 +64,8 @@ def adapter_readme(ids: str, status: str = "supported", extra: str = "") -> str:
 class LayoutTest(unittest.TestCase):
     def setUp(self) -> None:
         self.root = pathlib.Path(tempfile.mkdtemp())
+        self.sections = manifest.section10(SPEC)
         files = {
-            "docs/specifications/technical-specification.md": SPEC,
             "internal/sources/connector.go": CONNECTOR,
             "internal/lab/profiles.go": PROFILES,
             "internal/plugins/labprofile.go": PLUGIN,
@@ -88,7 +89,7 @@ class LayoutTest(unittest.TestCase):
         (self.root / rel).write_text(text, encoding="utf-8")
 
     def errors(self) -> list[str]:
-        return layout.check(self.root)
+        return layout.check(self.root, self.sections)
 
     def assertError(self, fragment: str) -> None:
         errs = self.errors()

@@ -1,4 +1,5 @@
 .git
+.internal
 .stateforensics
 target
 bin
