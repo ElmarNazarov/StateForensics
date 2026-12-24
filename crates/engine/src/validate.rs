@@ -194,7 +194,18 @@ fn negative_control(inv: &Invariant, rules: &RuleSpec) -> Result<(), String> {
         .sources
         .iter()
         .map(|(s, fields)| {
-            (s.clone(), SourceState { present: true, fields: fields.clone(), last_change: Some(last_change.clone()), history: vec![fields.clone()], evidence: vec![], order_basis: "offset".into() })
+            (
+                s.clone(),
+                SourceState {
+                    present: true,
+                    fields: fields.clone(),
+                    last_change: Some(last_change.clone()),
+                    history: vec![fields.clone()],
+                    evidence: vec![],
+                    order_basis: "offset".into(),
+                    ..Default::default()
+                },
+            )
         })
         .collect();
     let mut control = inv.clone();

@@ -35,6 +35,45 @@ pub struct SourceState {
     /// Transition rules are decisive only over "offset".
     #[serde(default)]
     pub order_basis: String,
+    /// Fields whose latest value is not observable: changes ordered only by time whose clock
+    /// uncertainty intervals overlap disagree on them (§8.1: overlapping events are
+    /// incomparable). A rule reading such a field is not decisive.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unordered: BTreeSet<String>,
+}
+
+/// Partitions whose offsets are positions within one read (a file's row numbers, a snapshot
+/// read's rows), not a change sequence (§8.1: some sources have no offsets). Rows of one entity
+/// there are ordered by event time when every row has one.
+fn positional(partition: &str) -> bool {
+    partition.starts_with("file:") || partition.starts_with("snapshot:")
+}
+
+fn instant(e: &CanonicalEvent) -> Option<chrono::DateTime<chrono::Utc>> {
+    e.event_time.as_deref().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Utc))
+}
+
+/// Fields whose latest value is not observable in a time-ordered history: the changes whose
+/// clock-uncertainty intervals overlap the last one's are all candidates for the latest, and
+/// the fields they disagree on are unknown.
+fn unordered_fields(applied: &[(&CanonicalEvent, BTreeMap<String, Value>, bool)]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let Some((last, ..)) = applied.last() else { return out };
+    let Some(tl) = instant(last) else { return out };
+    let cands: Vec<&(&CanonicalEvent, BTreeMap<String, Value>, bool)> =
+        applied.iter().filter(|(e, ..)| instant(e).is_some_and(|t| (t - tl).num_milliseconds().unsigned_abs() <= e.clock_uncertainty_ms + last.clock_uncertainty_ms)).collect();
+    if cands.len() < 2 {
+        return out;
+    }
+    let keys: BTreeSet<&String> = cands.iter().flat_map(|(_, f, _)| f.keys()).collect();
+    let presence_differs = cands.iter().any(|c| c.2 != cands[0].2);
+    for k in keys {
+        let v0 = cands[0].1.get(k);
+        if presence_differs || cands.iter().any(|c| c.1.get(k) != v0) {
+            out.insert(k.clone());
+        }
+    }
+    out
 }
 
 fn offset_num(e: &CanonicalEvent) -> Option<u128> {
@@ -51,7 +90,8 @@ pub fn project_events(events: &[CanonicalEvent]) -> BTreeMap<String, BTreeMap<St
     let mut out: BTreeMap<String, BTreeMap<String, SourceState>> = BTreeMap::new();
     for ((lid, src), mut evs) in grouped {
         let single_partition = evs.iter().map(|e| &e.partition).collect::<BTreeSet<_>>().len() == 1;
-        let by_offset = single_partition && evs.iter().all(|e| offset_num(e).is_some());
+        let rows_with_times = evs.iter().all(|e| positional(&e.partition) && e.event_time.is_some());
+        let by_offset = single_partition && evs.iter().all(|e| offset_num(e).is_some()) && !rows_with_times;
         if by_offset {
             evs.sort_by_key(|e| (offset_num(e), e.event_id.clone()));
         } else {
@@ -73,6 +113,7 @@ pub fn project_events(events: &[CanonicalEvent]) -> BTreeMap<String, BTreeMap<St
         };
         let mut st = SourceState { order_basis: order_basis.into(), ..Default::default() };
         let mut seen = BTreeSet::new();
+        let mut applied = Vec::new();
         for e in evs {
             if !seen.insert(e.event_id.clone()) {
                 continue;
@@ -88,12 +129,16 @@ pub fn project_events(events: &[CanonicalEvent]) -> BTreeMap<String, BTreeMap<St
                 }
             }
             st.history.push(st.fields.clone());
+            if !by_offset {
+                applied.push((e, st.fields.clone(), st.present));
+            }
             let t = e.event_time.clone().unwrap_or_else(|| e.observed_time.clone());
             if st.last_change.as_ref().is_none_or(|c| &t > c) {
                 st.last_change = Some(t);
             }
             st.evidence.push(EvidenceRef { source: e.source.clone(), event_id: e.event_id.clone(), partition: e.partition.clone(), offset: e.offset.clone(), digest: e.digest.clone() });
         }
+        st.unordered = unordered_fields(&applied);
         out.entry(lid).or_default().insert(src, st);
     }
     out

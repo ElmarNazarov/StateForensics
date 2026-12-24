@@ -12,7 +12,7 @@ fn dec(s: &str) -> Value {
 
 fn st(fields: &[(&str, Value)], t: &str) -> SourceState {
     let f: BTreeMap<_, _> = fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-    SourceState { present: true, fields: f.clone(), last_change: Some(t.into()), history: vec![f], evidence: vec![], order_basis: "offset".into() }
+    SourceState { present: true, fields: f.clone(), last_change: Some(t.into()), history: vec![f], evidence: vec![], order_basis: "offset".into(), ..Default::default() }
 }
 
 fn view(lid: &str, sources: Vec<(&str, SourceState)>) -> EntityView {
@@ -409,6 +409,143 @@ fn decimal_overflow_is_unknown_for_the_entity_not_a_panic() {
     // The other entity of the same run is still evaluated.
     let ok = out.findings.iter().find(|f| f.logical_id == "order_line:ok" && f.rule_id == "add").unwrap();
     assert_eq!(ok.category, Category::Matched, "{}", ok.reason);
+}
+
+fn timed(mut e: sf_canonical::CanonicalEvent, field: &str, v: Value, unc_ms: u64) -> sf_canonical::CanonicalEvent {
+    e.fields = [(field.to_string(), v)].into();
+    e.clock_uncertainty_ms = unc_ms;
+    e
+}
+
+/// SF-FR-09 / SF-FR-18 / SF-NFR-06: two changes ordered only by time (different partitions,
+/// or a file without offsets) whose clock-uncertainty intervals overlap have no observable
+/// order: the fields they disagree on are unknown, never a picked "latest" value. Changes
+/// far apart, or ordered by offsets in one partition, keep their order.
+#[test]
+fn overlapping_changes_without_offset_order_leave_the_state_unknown() {
+    use sf_canonical::Op;
+    let proj = |evs: Vec<sf_canonical::CanonicalEvent>| sf_diff::project_events(&evs)["order:1"]["erp"].clone();
+    let a = |part: &str, off: Option<&str>, id: &str, t: &str, amount: &str| timed(cev(id, part, off, Op::Update, "X", t), "amount", dec(amount), 2000);
+    // Two partitions, 1.2 s apart, 2 s uncertainty: incomparable.
+    let st = proj(vec![a("p0", Some("0"), "a", "2026-12-20T11:00:01.200Z", "55.00"), a("p1", Some("0"), "b", "2026-12-20T11:00:00Z", "50.00")]);
+    assert_eq!(st.order_basis, "time");
+    assert!(st.unordered.contains("amount"), "{st:?}");
+    // Equal values: nothing is unknown.
+    let st = proj(vec![a("p0", Some("0"), "a", "2026-12-20T11:00:01.200Z", "55.00"), a("p1", Some("0"), "b", "2026-12-20T11:00:00Z", "55.00")]);
+    assert!(st.unordered.is_empty(), "{st:?}");
+    // Ten minutes apart: ordered by time.
+    let st = proj(vec![a("p0", Some("0"), "a", "2026-12-20T11:10:00Z", "64.00"), a("p1", Some("0"), "b", "2026-12-20T11:00:00Z", "60.00")]);
+    assert!(st.unordered.is_empty(), "{st:?}");
+    assert_eq!(st.fields["amount"], dec("64.00"));
+    // One partition with offsets: the offset is the order, even inside the uncertainty.
+    let st = proj(vec![a("p0", Some("3"), "a", "2026-12-20T11:00:00.200Z", "1"), a("p0", Some("2"), "b", "2026-12-20T11:00:00.800Z", "2")]);
+    assert_eq!(st.order_basis, "offset");
+    assert!(st.unordered.is_empty());
+    assert_eq!(st.fields["amount"], dec("1"));
+
+    // The reconciliation of a rule reading an unknown field is not definitive.
+    let rules: RuleSpec = serde_json::from_value(json!({
+        "invariants": [{"id": "eq", "version": 1, "entityType": "order_line", "status": "approved",
+            "statement": {"op": "eq", "args": [{"field": "amount", "source": "a"}, {"field": "amount", "source": "b"}]}, "requires": ["a", "b"]}]
+    }))
+    .unwrap();
+    let mut b = st_at(&[("amount", dec("50.00"))]);
+    b.unordered = BTreeSet::from(["amount".to_string()]);
+    let input = |b: SourceState| ReconcileInput {
+        rules: rules.clone(),
+        cutoff: "2026-12-21T00:00:00Z".into(),
+        entities: vec![view("order_line:1", vec![("a", st_at(&[("amount", dec("55.00"))])), ("b", b)])],
+        completeness: complete(&["a", "b"]),
+        previous: vec![],
+        include_matched: true,
+        unresolved: Default::default(),
+        orphaned: Default::default(),
+        unknown_at_cutoff: Default::default(),
+    };
+    let f = &reconcile(&input(b.clone())).unwrap().findings[0];
+    assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
+    assert!(f.reason.contains("order"), "{}", f.reason);
+    b.fields.insert("amount".into(), dec("55.00"));
+    let f = &reconcile(&input(b)).unwrap().findings[0];
+    assert_eq!(f.category, Category::SourceGap, "agreeing with one candidate is not MATCHED: {}", f.reason);
+}
+
+fn st_at(fields: &[(&str, Value)]) -> SourceState {
+    st(fields, "2026-12-20T00:00:00Z")
+}
+
+/// SF-FR-09: a file has no offsets; its row number is a position, not an order. Rows of one
+/// entity with event times are ordered by event time (a correction written before the original
+/// row is still the latest by time).
+#[test]
+fn file_rows_are_ordered_by_event_time_not_row_number() {
+    use sf_canonical::Op;
+    let evs = vec![cev("pos-31", "file:abc", Some("1"), Op::Snapshot, "SIX", "2026-12-20T17:30:00Z"), cev("pos-30", "file:abc", Some("2"), Op::Snapshot, "FIVE", "2026-12-20T17:00:00Z")];
+    let st = &sf_diff::project_events(&evs)["order:1"]["erp"];
+    assert_eq!(st.order_basis, "time");
+    assert_eq!(st.fields["status"], Value::str("SIX"));
+    // Without event times the row order is kept (nothing better is known).
+    let mut evs = evs;
+    for e in &mut evs {
+        e.event_time = None;
+    }
+    assert_eq!(sf_diff::project_events(&evs)["order:1"]["erp"].fields["status"], Value::str("FIVE"));
+}
+
+fn gapped(gaps: &[(&str, &str, &str)]) -> Completeness {
+    let mut c: Completeness = serde_json::from_value(json!({
+        "status": "gap",
+        "offset_gaps": gaps.iter().map(|(p, f, t)| json!({"partition": p, "from": f, "to": t})).collect::<Vec<_>>(),
+        "beyond_gaps": {"status": "watermark", "watermark": "2026-12-20T23:00:00Z"}
+    }))
+    .unwrap();
+    c.note = Some("1 unresolved gap(s)".into());
+    c
+}
+
+fn at_offset(fields: &[(&str, Value)], partition: &str, offset: &str) -> SourceState {
+    let mut s = st_at(fields);
+    s.evidence = vec![sf_diff::EvidenceRef { source: "warehouse".into(), event_id: format!("e{offset}"), partition: partition.into(), offset: Some(offset.into()), digest: "d".into() }];
+    s
+}
+
+/// SF-FR-09 / SF-FR-16 / SF-NFR-06: an offset gap (lost offsets, or a change missing inside a
+/// CDC transaction) can hide a later change of any entity whose last observed change in that
+/// partition precedes the gap: such an entity is SOURCE_GAP, never MATCHED. An entity with a
+/// change at or after the end of every gap of the partition has a known state.
+#[test]
+fn offset_gap_blocks_only_entities_whose_last_change_precedes_it() {
+    let base = |wh: SourceState| {
+        let mut i = s1_input("2026-12-21T00:00:00Z", "10");
+        i.entities[0].sources.insert("warehouse".into(), wh);
+        i.completeness.insert("warehouse".into(), gapped(&[("p0", "4", "5")]));
+        i
+    };
+    // Changed after the gap: decisive both ways.
+    let f = &reconcile(&base(at_offset(&[("reserved", dec("10"))], "p0", "5"))).unwrap().findings[0];
+    assert_eq!(f.category, Category::Matched, "{}", f.reason);
+    let f = &reconcile(&base(at_offset(&[("reserved", dec("8"))], "p0", "7"))).unwrap().findings[0];
+    assert_eq!(f.category, Category::ConfirmedMismatch, "{}", f.reason);
+    // Last change before the gap: the gap may hide a later change.
+    let f = &reconcile(&base(at_offset(&[("reserved", dec("10"))], "p0", "3"))).unwrap().findings[0];
+    assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
+    let f = &reconcile(&base(at_offset(&[("reserved", dec("8"))], "p0", "3"))).unwrap().findings[0];
+    assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
+    // A change in another partition says nothing about the gapped one.
+    let f = &reconcile(&base(at_offset(&[("reserved", dec("10"))], "p1", "9"))).unwrap().findings[0];
+    assert_eq!(f.category, Category::SourceGap, "{}", f.reason);
+    // Missing record: absence is never proven by a gapped source.
+    let mut i = base(at_offset(&[("reserved", dec("10"))], "p0", "9"));
+    i.entities[0].sources.remove("warehouse");
+    assert_eq!(reconcile(&i).unwrap().findings[0].category, Category::SourceGap);
+    // A gap without a known later bound (no beyond-gap completeness) keeps the whole source gapped.
+    let mut i = base(at_offset(&[("reserved", dec("10"))], "p0", "9"));
+    i.completeness.get_mut("warehouse").unwrap().beyond_gaps = None;
+    assert_eq!(reconcile(&i).unwrap().findings[0].category, Category::SourceGap);
+    // Two gaps in the partition: the entity must have a change after both.
+    let mut i = base(at_offset(&[("reserved", dec("10"))], "p0", "6"));
+    i.completeness.insert("warehouse".into(), gapped(&[("p0", "4", "5"), ("p0", "8", "9")]));
+    assert_eq!(reconcile(&i).unwrap().findings[0].category, Category::SourceGap);
 }
 
 /// T-16: same immutable input + rules → identical digest.
