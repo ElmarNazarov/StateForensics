@@ -57,6 +57,9 @@ func TestTokensAndSessionSecretsStoredOnlyAsHashes(t *testing.T) {
 		if err != nil || d.IsDir() {
 			return err
 		}
+		if d.Name() == "LOCK" {
+			return nil // holds only the process id; Windows refuses reads while the store holds it
+		}
 		b, err := os.ReadFile(p)
 		files = append(files, b)
 		return err

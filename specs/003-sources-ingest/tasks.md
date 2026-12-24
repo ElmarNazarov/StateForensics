@@ -34,4 +34,5 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] MySQL privilege check, consistent snapshot, source profile, live SQL tests (D-09)
 - [x] Snapshot comparability by min(cutoff, snapshot time) (D-10)
 - [x] Live SQL tests in CI (D-11)
+- [x] File source paths confined on Windows (D-16)
 - [ ] Campaign lifecycle (out of scope for this feature folder)

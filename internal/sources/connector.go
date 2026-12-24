@@ -371,7 +371,9 @@ var ErrUnsafePath = errors.New("unsafe path")
 // SafeJoin resolves rel under root, rejecting absolute paths, traversal and a symlink in
 // any path component below root (a symlinked directory would otherwise lead outside it).
 func SafeJoin(root, rel string) (string, error) {
-	if root == "" || rel == "" || filepath.IsAbs(rel) || strings.Contains(rel, "..") || strings.ContainsAny(rel, ":\\") && !strings.HasPrefix(rel, "./") {
+	// A leading slash is rejected on every OS: on Windows "/etc/passwd" is not IsAbs but
+	// means the root of the current drive, never a file under the import root.
+	if root == "" || rel == "" || filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") || strings.ContainsAny(rel, ":\\") && !strings.HasPrefix(rel, "./") {
 		return "", ErrUnsafePath
 	}
 	absRoot, err := filepath.Abs(root)
@@ -386,10 +388,15 @@ func SafeJoin(root, rel string) (string, error) {
 	for _, part := range strings.Split(strings.TrimPrefix(absP, absRoot+string(os.PathSeparator)), string(os.PathSeparator)) {
 		cur = filepath.Join(cur, part)
 		fi, err := os.Lstat(cur)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			break // the rest does not exist yet; nothing below can be a symlink
 		}
-		if fi.Mode()&os.ModeSymlink != 0 {
+		if err != nil {
+			return "", ErrUnsafePath // a component that cannot be inspected is not trusted
+		}
+		// ModeIrregular: Windows directory junctions and other reparse points, which need no
+		// privilege to create and redirect like a symlink.
+		if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return "", ErrUnsafePath
 		}
 	}
