@@ -292,6 +292,26 @@ bench-unseen-check: engine
 spec-layout-test:
     {{spec_run}} test_layout.py
 
+# Live read-only tests of the stream adapters against throwaway containers (removed on exit):
+# the RabbitMQ mirror queue (rabbitmq:4.0.9) and a real Debezium pipeline (PostgreSQL 17,
+# Debezium 3.3 on Kafka Connect, Redpanda). Same script as the CI job stream-live.
+go-test-rabbitmq:
+    sh scripts/dev/stream-live.sh rabbit
+
+go-test-debezium:
+    sh scripts/dev/stream-live.sh debezium
+
+go-test-stream-live:
+    sh scripts/dev/stream-live.sh all
+
+# Helm chart (team profile) on a throwaway kind cluster of 1 control plane + 3 workers with
+# Calico: spread across nodes, NetworkPolicy isolation of the lab and lab workers probed from
+# inside the pods, lab worker secret scope, and a killed worker node. Creates and deletes the
+# cluster itself (kind, kubectl, helm, jq on PATH).
+helm-multinode:
+    docker build -f deploy/docker/Dockerfile -t stateforensics:ci .
+    SF_IMAGE=stateforensics:ci SF_MN_REPORT=build/helm-multinode.json bash scripts/dev/helm-multinode.sh
+
 # The Go test suite as Windows binaries under Wine in Docker (the CI job cli-windows runs it
 # natively on Windows). Optional package patterns narrow it down.
 go-test-windows *pkgs:

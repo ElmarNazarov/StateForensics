@@ -37,6 +37,9 @@
   a failed start never keeps the data-directory lock (`TestFailedOpenReleasesTheStore`).
 - `scripts/dev/helm-kind.sh` with `deploy/helm/ci/` (throwaway PostgreSQL, hostPath RWX
   volume, synthetic Secret) and the chart's `helm test` pod (`templates/tests/`).
+- `scripts/dev/helm-multinode.sh` (CI `helm-multinode`): the team profile on kind with 1
+  control plane + 3 workers and Calico; placement, NetworkPolicy probes, lab worker secret
+  scope, and a killed worker node (lease recovery SF-NFR-17, API availability).
 - `scripts/dev/compose-clean-install.sh`: README team mode, first API steps, CLI, `down -v`.
 - `scripts/dev/secret-scan.sh` (gitleaks, pinned digest) and `.gitleaks.toml`.
 - Quota and lease metrics (`sf_quota_refused_total`, `sf_quota_deferred_total`,

@@ -16,18 +16,19 @@ The adapters are built into the connector process; their Go code lives in
 | [xlsx](xlsx/README.md) | `xlsx-v1` | supported |
 | [postgres](postgres/README.md) | `postgres-snapshot-v1` | supported |
 | [mysql](mysql/README.md) | `mysql-snapshot-v1` | supported |
-| [rest](rest/README.md) | `rest-v1` | partial |
+| [rest](rest/README.md) | `rest-v1` | supported |
 | [odata](odata/README.md) | `odata-v4`, `odata-v3` | supported |
 | [debezium](debezium/README.md) | `debezium-postgres-v1`, `debezium-mysql-v1` | partial |
 | [kafka](kafka/README.md) | `kafka-v1` | supported |
-| [rabbitmq](rabbitmq/README.md) | `rabbitmq-mirror-v1` | partial |
-| [otlp](otlp/README.md) | `otlp-json-v1` | partial |
+| [rabbitmq](rabbitmq/README.md) | `rabbitmq-mirror-v1` | supported |
+| [otlp](otlp/README.md) | `otlp-json-v1` | supported |
 | [webhook](webhook/README.md) | `webhook-v1` | supported |
 
 Statuses:
 
 - **supported**: implemented, and its read-only guarantees are covered by tests (against a
-  throwaway live service where the protocol needs one: PostgreSQL, MySQL, Kafka).
+  throwaway live service where the protocol needs one: PostgreSQL, MySQL, Kafka, RabbitMQ,
+  Debezium).
 - **partial**: implemented, but part of the specified scope is missing or tested only with
   fixtures. The adapter README says what is missing.
 - **not implemented**: named by the specification, with no code.
