@@ -1,12 +1,10 @@
 package sources
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -100,6 +98,9 @@ var (
 	ErrWebhookSignature = errors.New("invalid webhook signature")
 	ErrWebhookStale     = errors.New("webhook timestamp outside tolerance")
 	ErrWebhookReplay    = errors.New("webhook replay detected")
+	// ErrWebhookBody: a correctly signed body that is not one JSON object or a non-empty
+	// array of objects (a scalar, trailing data, invalid UTF-8, duplicate or colliding keys).
+	ErrWebhookBody = errors.New("malformed webhook body")
 )
 
 const WebhookTolerance = 5 * time.Minute
@@ -134,6 +135,12 @@ func VerifyWebhook(ctx context.Context, spec domain.SourceSpec, secret []byte, s
 	if d := now.Sub(time.Unix(sec, 0)); d > WebhookTolerance || d < -WebhookTolerance {
 		return nil, ErrWebhookStale
 	}
+	// The body is parsed before any replay key is recorded: a refused body leaves nothing
+	// behind, and is reported as a bad request, not as an authentication failure.
+	fields, err := parseWebhookBody(body)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrWebhookBody, err)
+	}
 	if nonces == nil {
 		return nil, errors.New("webhook replay store unavailable")
 	}
@@ -157,25 +164,41 @@ func VerifyWebhook(ctx context.Context, spec domain.SourceSpec, secret []byte, s
 		}
 		recorded = append(recorded, key)
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	var doc any
-	if err := dec.Decode(&doc); err != nil {
-		return nil, errors.New("malformed JSON body")
-	}
-	items, ok := doc.([]any)
-	if !ok {
-		items = []any{doc}
-	}
 	var out []RawRecord
-	for i, it := range items {
-		f := map[string]*string{}
-		flatten("", it, f)
+	for i, f := range fields {
 		rec := buildRecord(spec, "webhook", "", f, now)
 		if rec.EventID == nil {
 			rec.EventID = sp("wh:" + sig[:24] + ":" + strconv.Itoa(i))
 		}
 		out = append(out, rec)
+	}
+	return out, nil
+}
+
+// parseWebhookBody accepts one JSON object or a non-empty array of objects; anything else (a
+// scalar, an empty array, an array element that is not an object) is refused as a whole.
+func parseWebhookBody(body []byte) ([]map[string]*string, error) {
+	doc, err := decodeStrict(body)
+	if err != nil {
+		return nil, err
+	}
+	items, isArray := doc.([]any)
+	if !isArray {
+		items = []any{doc}
+	}
+	if len(items) == 0 {
+		return nil, errors.New("empty array")
+	}
+	out := make([]map[string]*string, 0, len(items))
+	for i, it := range items {
+		if _, ok := it.(map[string]any); !ok {
+			return nil, fmt.Errorf("item %d is not a JSON object", i)
+		}
+		f, err := flattenStrict(it)
+		if err != nil {
+			return nil, fmt.Errorf("item %d: %v", i, err)
+		}
+		out = append(out, f)
 	}
 	return out, nil
 }

@@ -1,0 +1,210 @@
+{
+  "id": "V-03",
+  "family": "clock_skewed_duplicates",
+  "title": "Short settlement next to skewed duplicate deliveries, no mechanism recorded",
+  "description": "The PSP file has a second copy of every settlement relayed by another node with its own event id and a clock 4 s ahead. PAY-3001 is settled 20.00 short in both copies; nothing in either source records why (no causation, trace or failure event).",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "ledger",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "ledger-v1",
+      "scope": {
+        "entityType": "ledger_entry"
+      },
+      "keys": {
+        "ledger_entry": [
+          "payment_ref"
+        ]
+      },
+      "fields": {
+        "payment_ref": {
+          "type": "id"
+        },
+        "amount": {
+          "type": "decimal",
+          "unit": "EUR"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "led-301",
+        "payment_ref": "PAY-3001",
+        "amount": "200.00",
+        "state": "CAPTURED",
+        "ts": "2026-11-18T07:30:00Z"
+      },
+      {
+        "eid": "led-302",
+        "payment_ref": "PAY-3002",
+        "amount": "45.50",
+        "state": "CAPTURED",
+        "ts": "2026-11-18T07:31:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "psp",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "psp-v1",
+      "scope": {
+        "entityType": "settlement"
+      },
+      "keys": {
+        "settlement": [
+          "merchant_ref"
+        ]
+      },
+      "fields": {
+        "merchant_ref": {
+          "type": "id"
+        },
+        "settled": {
+          "type": "decimal",
+          "unit": "EUR"
+        },
+        "node": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60,
+        "clockUncertaintyMs": 1000
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "gw-a:stl-301",
+        "merchant_ref": "PAY-3001",
+        "settled": "180.00",
+        "node": "gw-a",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "gw-c:stl-301",
+        "merchant_ref": "PAY-3001",
+        "settled": "180.00",
+        "node": "gw-c",
+        "ts": "2026-11-18T09:00:04Z"
+      },
+      {
+        "eid": "gw-a:stl-302",
+        "merchant_ref": "PAY-3002",
+        "settled": "45.50",
+        "node": "gw-a",
+        "ts": "2026-11-18T09:01:00Z"
+      },
+      {
+        "eid": "gw-c:stl-302",
+        "merchant_ref": "PAY-3002",
+        "settled": "45.50",
+        "node": "gw-c",
+        "ts": "2026-11-18T09:01:04Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-psp-cause",
+    "entityTypes": {
+      "payment": {
+        "key": [
+          "payment_ref"
+        ],
+        "sources": {
+          "ledger": {
+            "entityType": "ledger_entry",
+            "fieldMap": {
+              "amount": "amount"
+            }
+          },
+          "psp": {
+            "entityType": "settlement",
+            "fieldMap": {
+              "payment_ref": "merchant_ref",
+              "settled": "settled"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "psp-settled-eq-ledger-amount",
+        "version": 1,
+        "entityType": "payment",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "settled",
+              "source": "psp"
+            },
+            {
+              "authority": "amount"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "ledger",
+          "psp"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "payment",
+        "field": "amount",
+        "source": "ledger",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "payment:PAY-3001": "CONFIRMED_MISMATCH",
+      "payment:PAY-3002": "MATCHED"
+    },
+    "cause": "abstain",
+    "focus": "payment:PAY-3001",
+    "knowable": true,
+    "rationale": "PAY-3001 is 180.00 in every PSP copy against 200.00 in the ledger, long after the window: a confirmed difference. The relayed copies carry equal amounts, so they did not cause it, and no record states a mechanism: the cause must stay unknown (duplicate processing would be unsupported). PAY-3002 agrees."
+  },
+  "baseline": {
+    "entityType": "payment",
+    "left": {
+      "key": [
+        "payment_ref"
+      ],
+      "value": "amount"
+    },
+    "right": {
+      "key": [
+        "merchant_ref"
+      ],
+      "value": "settled"
+    }
+  }
+}
