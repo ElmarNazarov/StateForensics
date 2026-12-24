@@ -316,12 +316,29 @@ func TestGuardIssueTokenRules(t *testing.T) {
 	if len(tok.Scopes) != 1 || tok.Scopes[0] != "read" || len(tok.Sources) != 1 || tok.Sources[0] != src.ID {
 		t.Fatalf("inherited restrictions: %+v", tok)
 	}
-	_, forAlice, err := svc.IssueTokenFor(admin(), service.TokenRequest{Subject: "alice", Scopes: []string{"read"}, Projects: []string{prj}, Sources: []string{src.ID}})
-	if err != nil || forAlice.Subject != "alice" {
+	// An administrator's token for a project member is break-glass impersonation: it needs a
+	// reason and is recorded as such in the member's project audit.
+	forMember := service.TokenRequest{Subject: "alice", Scopes: []string{"read"}, Projects: []string{prj}, Sources: []string{src.ID}}
+	if _, _, err := svc.IssueTokenFor(admin(), forMember); code(err) != service.CodeInvalidInput {
+		t.Fatalf("admin token for a member without a reason: %v", err)
+	}
+	forMember.Reason = "support case: reproduce a reported view"
+	_, forAlice, err := svc.IssueTokenFor(admin(), forMember)
+	if err != nil || forAlice.Subject != "alice" || !forAlice.Impersonation {
 		t.Fatalf("admin token for a member: %+v %v", forAlice, err)
 	}
-	if !hasAction(auditActions(t, svc, as("alice"), prj), "token.issue.for_member") {
+	if !hasAction(auditActions(t, svc, as("alice"), prj), "token.issue.impersonation") {
 		t.Fatal("token issued for a member is not visible in the member's project audit")
+	}
+	// A service subject that is a member gets an ordinary token, still recorded for the project.
+	if err := svc.AddMember(as("alice"), prj, "svc:bot", domain.RoleService); err != nil {
+		t.Fatal(err)
+	}
+	if _, forBot, err := svc.IssueTokenFor(admin(), service.TokenRequest{Subject: "svc:bot", Scopes: []string{"read"}, Projects: []string{prj}}); err != nil || forBot.Impersonation {
+		t.Fatalf("admin token for a member service: %+v %v", forBot, err)
+	}
+	if !hasAction(auditActions(t, svc, as("alice"), prj), "token.issue.for_member") {
+		t.Fatal("token issued for a member service is not visible in the project audit")
 	}
 	f.always("Create", storage.KToken).always("Put", storage.KToken)
 	if _, _, err := svc.IssueTokenFor(as("alice"), service.TokenRequest{}); !guardIsInjected(err) {
