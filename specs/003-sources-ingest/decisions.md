@@ -170,3 +170,16 @@ Requirements: SF-FR-04, SF-T-04, SF-NFR-13.
   the SQLLive tests with `SF_REQUIRE_LIVE_TESTS=1`.
 - The CI job `sql-live` runs the same tests against service containers of the same images, so the
   READ ONLY transaction is checked on live PostgreSQL and MySQL for every pull request.
+
+## D-12 File source paths are confined on Windows too
+
+Requirements: SF-FR-02, SF-T-02.
+
+- A location with a leading `/` is refused on every OS. On Windows `/etc/passwd` is not an
+  absolute path for `filepath.IsAbs` but names the root of the current drive.
+- A path component that is a symlink or another reparse point (`os.ModeIrregular`, which covers
+  Windows directory junctions that need no privilege to create) is refused.
+- A component that exists but cannot be inspected is refused (fail closed); only a missing tail
+  is accepted, because nothing below a missing component can redirect the path.
+- Tests: `TestSafeJoinRejectsTraversal` (now also on Windows), `TestSafeJoinRejectsSymlinkedDirectory`
+  and the Windows-only `TestSafeJoinRejectsDirectoryJunction` (CI job `cli-windows`).
