@@ -292,6 +292,14 @@ bench-unseen-check: engine
 spec-layout-test:
     {{spec_run}} test_layout.py
 
+# Helm chart (team profile) on a throwaway kind cluster of 1 control plane + 3 workers with
+# Calico: spread across nodes, NetworkPolicy isolation of the lab and lab workers probed from
+# inside the pods, lab worker secret scope, and a killed worker node. Creates and deletes the
+# cluster itself (kind, kubectl, helm, jq on PATH).
+helm-multinode:
+    docker build -f deploy/docker/Dockerfile -t stateforensics:ci .
+    SF_IMAGE=stateforensics:ci SF_MN_REPORT=build/helm-multinode.json bash scripts/dev/helm-multinode.sh
+
 # SF-NFR-18 backup and restore drill on the team profile: PostgreSQL metadata, S3-compatible
 # (MinIO) CAS and an S3 backup bucket in throwaway containers named SF_DRILL_PREFIX-* (removed
 # with their volumes afterwards). scales are fractions of the declared reference dataset
