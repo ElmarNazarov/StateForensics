@@ -76,6 +76,18 @@
 - CLI additions used by the scenario: `finding FINDING_ID`, `cancel JOB_ID`,
   `reconcile run --no-wait`.
 
+## Section 9 resources (entity views, resume/review, rule components, plan cancel)
+
+- Service: `internal/service/surface.go`; REST: `internal/api/surface.go`; Go client:
+  `internal/client/surface.go`; CLI: `cmd/cli/surface.go`; OpenAPI route table:
+  `scripts/spec/gen_openapi.py`.
+- Entity views reuse the case rebuild of investigations (`caseInputs` plus a focused engine
+  `pipeline` call with `include_views`), so they show exactly what the run saw.
+- Rule components are projections of rule-set versions, not a second store: one review and
+  approval path, one hash chain of versions, no migration.
+- Tests: `internal/service/surface_test.go`, `internal/api/surface_test.go`,
+  `cmd/cli/surface_test.go`; cross-surface parity cases in `tests/parity/scenario.json`.
+
 ## Decisions
 
 - Toolchains and container builds: `docs/adr/0001-toolchain-and-build-environment.md`.
