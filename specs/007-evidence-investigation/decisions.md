@@ -71,3 +71,18 @@ labels, cause abstentions and a `knowable` flag. The corpus is locked
 (`benchmarks/unseen-holdout.lock`) before any engine run and is never edited to fit results; a
 corrected corpus gets a new version and lock. Method and results:
 `docs/bench/unseen-holdout.md`.
+
+## D-10 Hypotheses need real evidence; experiments never upgrade a counter-hypothesis
+
+- A failure link needs a failure node as destination and a non-failure source: an edge leaving
+  a failure is not an upstream cause.
+- `duplicate_processing` needs at least two effects with the same operation, status and
+  handler over edges without conflict flags or ambiguity.
+- A truncated graph (bound reached) gives no `MECHANISM_SUPPORTED` hypothesis: it is reported
+  as correlated with the bound named in its missing evidence.
+- An experiment upgrades only mechanism claims; for a hypothesis that argues against a
+  mechanism (redelivery, late or pending, rule gap, identity ambiguity, unknown cause) the
+  trial is recorded as conflicting evidence. The upgrade names the fixture version.
+- Investigation fails when the gap or sibling-finding lookup fails (no silent partial impact).
+- AI proposals rejected by the engine or by the AI helper are kept on the investigation with
+  their reason; free-text node ids are tokenised before the model sees them.

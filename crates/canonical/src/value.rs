@@ -19,7 +19,7 @@ pub enum Value {
     },
     /// Exact decimal with optional unit/currency (e.g. "EUR", "pcs").
     Dec {
-        #[serde(with = "rust_decimal::serde::str")]
+        #[serde(with = "exact_dec")]
         v: Decimal,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unit: Option<String>,
@@ -39,6 +39,31 @@ pub enum Value {
     Set {
         v: Vec<Value>,
     },
+}
+
+/// Decimals in JSON: written as a string, read exactly (SF-FR-08). A value past the 28-digit
+/// precision or out of range is an error, never rounded.
+mod exact_dec {
+    use rust_decimal::Decimal;
+    use serde::{Deserializer, Serializer, de};
+
+    pub fn serialize<S: Serializer>(d: &Decimal, s: S) -> Result<S::Ok, S::Error> {
+        rust_decimal::serde::str::serialize(d, s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Decimal, D::Error> {
+        struct Exact;
+        impl de::Visitor<'_> for Exact {
+            type Value = Decimal;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an exact decimal string")
+            }
+            fn visit_str<E: de::Error>(self, s: &str) -> Result<Decimal, E> {
+                crate::normalize::parse_decimal_exact(s).ok_or_else(|| E::custom(format!("decimal '{s}' does not fit the 28-digit precision exactly")))
+            }
+        }
+        d.deserialize_str(Exact)
+    }
 }
 
 impl Value {
@@ -127,6 +152,18 @@ mod tests {
         assert_eq!(s, r#"{"t":"dec","v":"0.10","unit":"EUR"}"#);
         let back: Value = serde_json::from_str(&s).unwrap();
         assert_eq!(back, v);
+    }
+
+    /// SF-FR-08: a decimal read from JSON (a rule literal, an engine input) is exact: digits past
+    /// the 28-digit precision are an error, never rounded.
+    #[test]
+    fn decimal_from_json_is_exact_or_refused() {
+        let r = serde_json::from_str::<Value>(r#"{"t":"dec","v":"0.12345678901234567890123456789"}"#);
+        assert!(r.is_err(), "{r:?}");
+        let r = serde_json::from_str::<Value>(r#"{"t":"dec","v":"79228162514264337593543950336"}"#);
+        assert!(r.is_err(), "{r:?}");
+        let v: Value = serde_json::from_str(r#"{"t":"dec","v":"1.2500000000000000000000000000000","unit":"EUR"}"#).unwrap();
+        assert_eq!(v, Value::dec(Decimal::from_str("1.25").unwrap(), Some("EUR")));
     }
 
     #[test]
