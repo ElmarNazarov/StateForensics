@@ -90,8 +90,11 @@ class Fixture(unittest.TestCase):
         p.write_text(text, encoding="utf-8", newline="\n")
 
     @staticmethod
-    def revision(digest: str, status: str = "**draft — not owner-approved**") -> str:
-        return f"# Revision\n\n| Field | Value |\n|---|---|\n| Document | `x` |\n| Edition | 1.0-draft |\n| SHA-256 | `{digest}` |\n| Status | {status} |\n"
+    def revision(digest: str, status: str = "**draft — not owner-approved**", approval: str = "not approved") -> str:
+        return (
+            f"# Revision\n\n| Field | Value |\n|---|---|\n| Document | `x` |\n| Edition | 1.0-draft |\n| SHA-256 | `{digest}` |\n| Status | {status} |\n"
+            f"\nSome text.\n\n## Approval record\n\n| Item | Status |\n|---|---|\n| This edition | {approval} |\n| Constitution | {approval} |\n"
+        )
 
     def write_registry(self, master: str, extra: list[dict] | None = None, status: str = "verified") -> None:
         reqs = [{"id": "SF-FR-01", "kind": "FR"}, {"id": "SD-01", "kind": "SD"}] + [
@@ -214,6 +217,11 @@ class InternalModeTest(Fixture):
         errors, _, _ = self.run_check(internal=True)
         self.assertError(errors, "drift: master revision record")
 
+    def test_drift_approval_record(self) -> None:
+        self.put(self.internal, REVISION, self.revision(sha(MASTER_TEXT), approval="approved by the owner on 2026-12-24"))
+        errors, _, _ = self.run_check(internal=True)
+        self.assertError(errors, "drift: master approval record")
+
     def test_drift_new_id_and_status(self) -> None:
         self.write_registry(MASTER_TEXT, extra=[{"id": "SF-T-01", "feature": "001-demo", "status": "planned", "note": "n"}], status="implemented")
         errors, _, _ = self.run_check(internal=True)
@@ -233,6 +241,8 @@ class InternalModeTest(Fixture):
         self.assertEqual(m["constitution"]["status"], "draft until owner approval (SD-01).")
         self.assertEqual(m["master"]["revision_record"]["Status"], "**draft — not owner-approved**")
         self.assertNotIn("Document", m["master"]["revision_record"])
+        self.assertNotIn("Item", m["master"]["revision_record"])
+        self.assertEqual(m["master"]["approval_record"], [{"item": "This edition", "status": "not approved"}, {"item": "Constitution", "status": "not approved"}])
         self.assertEqual(set(m["requirements"][0]), {"id", "kind", "feature", "status"})
         self.assertNotIn("Demo", (self.root / MANIFEST).read_text(encoding="utf-8"))  # no requirement text
 

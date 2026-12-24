@@ -47,14 +47,41 @@ def kind_of(rid: str) -> str:
     return "SD" if rid.startswith("SD-") else rid.split("-")[1]
 
 
-def revision_record(text: str) -> dict[str, str]:
-    """The Field | Value table of the revision record, values verbatim (the Document path is left out)."""
-    out: dict[str, str] = {}
+def _tables(text: str) -> list[list[list[str]]]:
+    """The two-column Markdown tables of a document: rows of cells, header row first."""
+    tables: list[list[list[str]]] = []
+    current: list[list[str]] | None = None
     for line in text.splitlines():
         m = re.match(r"^\|\s*([^|]+?)\s*\|\s*(.*?)\s*\|\s*$", line)
-        if not m or m.group(1) in ("Field", "Document") or set(m.group(1)) <= set("-: "):
+        if not m:
+            current = None
             continue
-        out[m.group(1)] = m.group(2)
+        if set(m.group(1)) <= set("-: "):
+            continue  # separator row
+        if current is None:
+            current = []
+            tables.append(current)
+        current.append([m.group(1), m.group(2)])
+    return tables
+
+
+def revision_record(text: str) -> dict[str, str]:
+    """The Field | Value table of the revision record, values verbatim (the Document path is left out)."""
+    for t in _tables(text):
+        if t[0][0] == "Field":
+            return {k: v for k, v in t[1:] if k != "Document"}
+    return {}
+
+
+def approval_record(text: str) -> list[dict[str, str]]:
+    """Every other two-column table of the revision record (the approval record), rows verbatim,
+    keyed by the lower-cased header names."""
+    out: list[dict[str, str]] = []
+    for t in _tables(text):
+        if t[0][0] == "Field":
+            continue
+        keys = [h.lower() for h in t[0]]
+        out += [dict(zip(keys, row)) for row in t[1:]]
     return out
 
 
@@ -86,6 +113,7 @@ def build(internal: pathlib.Path) -> dict:
         "master": {
             "sha256": sha256(internal / MASTER),
             "revision_record": revision_record((internal / REVISION).read_text(encoding="utf-8")),
+            "approval_record": approval_record((internal / REVISION).read_text(encoding="utf-8")),
         },
         "constitution": {
             "sha256": sha256(internal / CONSTITUTION),
@@ -161,6 +189,8 @@ def drift(m: dict, internal: pathlib.Path) -> list[str]:
         errors.append("drift: constitution SHA-256 differs from the manifest" + hint)
     if m.get("master", {}).get("revision_record") != fresh["master"]["revision_record"]:
         errors.append("drift: master revision record differs from the manifest" + hint)
+    if m.get("master", {}).get("approval_record") != fresh["master"]["approval_record"]:
+        errors.append("drift: master approval record differs from the manifest" + hint)
     if m.get("constitution", {}).get("status") != fresh["constitution"]["status"]:
         errors.append("drift: constitution status differs from the manifest" + hint)
     if m.get("layout") != fresh["layout"]:
