@@ -80,13 +80,12 @@ go-test-sql-live:
 # S3 CAS contract against a throwaway S3-compatible (MinIO) container. SF_MINIO_IMAGE
 # overrides the pinned image; the credentials are throwaway test values.
 minio_image := env_var_or_default("SF_MINIO_IMAGE", "bitnamilegacy/minio:2025.4.22")
-go-test-s3:
+go-test-s3: engine
     docker network create sf-test >/dev/null 2>&1 || true
     docker rm -f sf-test-minio >/dev/null 2>&1 || true
     docker run -d --name sf-test-minio --network sf-test -e MINIO_ROOT_USER=sftestaccess -e MINIO_ROOT_PASSWORD=sftestsecret-not-real {{minio_image}} >/dev/null
     sleep 8
-    docker run --rm --network sf-test -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -e GOFLAGS -e SF_TEST_S3_ENDPOINT=http://sf-test-minio:9000 -e SF_TEST_S3_ACCESS_KEY=sftestaccess -e SF_TEST_S3_SECRET_KEY=sftestsecret-not-real -w /src {{go_image}} go test -count=1 -run S3 ./internal/cas/ ./internal/service/
-    docker rm -f -v sf-test-minio >/dev/null
+    docker run --rm --network sf-test -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v {{target_vol}}:/target -e SF_ENGINE_BIN=/target/release/sf-engine -e GOFLAGS -e SF_TEST_S3_ENDPOINT=http://sf-test-minio:9000 -e SF_TEST_S3_ACCESS_KEY=sftestaccess -e SF_TEST_S3_SECRET_KEY=sftestsecret-not-real -w /src {{go_image}} go test -count=1 -run S3 ./internal/cas/ ./internal/backupstore/ ./internal/service/; rc=$?; docker rm -f -v sf-test-minio >/dev/null; exit $rc
 
 # Team profile: Kafka read-only consumer against a throwaway local Redpanda broker.
 go-test-kafka:
@@ -297,3 +296,40 @@ spec-layout-test:
 # natively on Windows). Optional package patterns narrow it down.
 go-test-windows *pkgs:
     bash scripts/dev/go-test-windows.sh {{pkgs}}
+
+# SF-NFR-18 backup and restore drill on the team profile: PostgreSQL metadata, S3-compatible
+# (MinIO) CAS and an S3 backup bucket in throwaway containers named SF_DRILL_PREFIX-* (removed
+# with their volumes afterwards). scales are fractions of the declared reference dataset
+# (benchmarks/sfops/drill.go); results above the largest scale are extrapolated and labelled
+# so. Writes benchmarks/results/nfr18-backup-*.json|md. Credentials are throwaway test values.
+drill_prefix := env_var_or_default("SF_DRILL_PREFIX", "sf-drill")
+
+bench-backup-drill scales="0.05,0.1,0.25": engine
+    #!/usr/bin/env bash
+    set -euo pipefail
+    p="{{drill_prefix}}"
+    cleanup() { docker rm -f -v "$p-pg" "$p-minio" >/dev/null 2>&1 || true; docker network rm "$p-net" >/dev/null 2>&1 || true; }
+    trap cleanup EXIT
+    cleanup
+    docker network create "$p-net" >/dev/null
+    docker run -d --name "$p-pg" --network "$p-net" -e POSTGRES_PASSWORD=drill-only -e POSTGRES_DB=sf postgres:17-alpine >/dev/null
+    docker run -d --name "$p-minio" --network "$p-net" -e MINIO_ROOT_USER=sfdrillaccess -e MINIO_ROOT_PASSWORD=sfdrillsecret-not-real {{minio_image}} >/dev/null
+    for i in $(seq 1 60); do docker exec "$p-pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 2; done
+    sleep 8
+    docker run --rm --network "$p-net" -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v {{target_vol}}:/target \
+      -e SF_ENGINE_BIN=/target/release/sf-engine -e GOFLAGS=-buildvcs=false \
+      -e SF_BENCH_PG_DSN="postgres://postgres:drill-only@$p-pg:5432/sf?sslmode=disable" -e SF_BENCH_S3_ENDPOINT="http://$p-minio:9000" \
+      -e SF_BENCH_S3_ACCESS_KEY=sfdrillaccess -e SF_BENCH_S3_SECRET_KEY=sfdrillsecret-not-real \
+      -e SF_BENCH_PG_IMAGE=postgres:17-alpine -e SF_BENCH_MINIO_IMAGE={{minio_image}} \
+      -w /src {{go_image}} go run ./benchmarks/sfops -scales {{scales}} -store pg -cas s3 -backup-target s3 -out benchmarks/results
+
+# Second version of the unseen-failure holdout (benchmarks/unseen-v2/cases, pinned by
+# benchmarks/unseen-v2-holdout.lock); every fixture is valid against its declared source spec.
+# Writes benchmarks/results/sfbench-unseen-v2-*.json|md.
+bench-unseen-v2 *args: engine
+    {{go_run}} go run ./benchmarks/sfbench -suite unseen-v2 -out benchmarks/results {{args}}
+
+# Validate the v2 fixtures without reconciling; ingest quarantine or gaps fail the check unless
+# the case declares them as its intended mechanic.
+bench-unseen-v2-check: engine
+    {{go_run}} go run ./benchmarks/sfbench -suite unseen-v2 -check
