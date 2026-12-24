@@ -132,7 +132,9 @@ Replay runs fully offline: no server, no network, no model. It reports:
   - each local header repeats its central directory entry;
   - members follow each other without gaps;
   - there are no comments or extra fields, the attributes are those of regular files, and
-    deflate padding bits are zero.
+    deflate padding bits are zero;
+  - the host system recorded for each member is Unix on every platform the exporter runs
+    on. Bundles exported on Windows before this was pinned record DOS and still verify.
 
   So a changed byte anywhere in the file is refused, including container metadata that the
   digests do not cover;
