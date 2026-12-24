@@ -15,6 +15,10 @@ func TestSafeJoinRejectsSymlinkedDirectory(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(root, "link", "shadow")); err != nil {
+		// Some Windows emulation layers create an entry that cannot be followed.
+		t.Skipf("symlink was created but cannot be followed: %v", err)
+	}
 	if _, err := SafeJoin(root, "link/shadow"); !errors.Is(err, ErrUnsafePath) {
 		t.Fatalf("path through a symlinked directory must be rejected: %v", err)
 	}

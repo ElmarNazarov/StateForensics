@@ -158,6 +158,7 @@ func TestCanarySecretNeverLeaves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir, ImportRoot: dir, AllowHosts: []string{erpURL.Host}})
 	svc.Jobs.Inline = true
 	runner, stop, err := lab.StartInProcess()
@@ -324,6 +325,9 @@ func TestCanarySecretNeverLeaves(t *testing.T) {
 	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
+		}
+		if d.Name() == "LOCK" {
+			return nil // holds only the process id; Windows refuses reads while the store holds it
 		}
 		b, err := os.ReadFile(p)
 		if err != nil {

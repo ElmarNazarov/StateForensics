@@ -36,3 +36,9 @@ Positive, negative, missing-information and denial cases are covered where liste
 | Deployment configuration, period alignment, effective values | `internal/service/ingest_quota_internal_test.go::TestParseIngestQuotas`, `internal/service/ingest_quota_internal_test.go::TestIngestPeriodStartIsUTCAligned`, `internal/service/ingest_quota_internal_test.go::TestEffectiveQuota` |
 | Usage-ratio and open-confirmed-mismatch gauges | `internal/service/ingest_quota_internal_test.go::TestIngestQuotaAndInvariantDriftGauges` |
 | Quota and invariant-drift alerts | `deploy/observability/prometheus/alerts.test.yaml` (`just alerts-test`) |
+
+## Stream ordering regression tests
+
+| Requirement | Tests |
+|---|---|
+| SF-FR-06, SF-FR-09, SF-T-06 | `internal/sources/sources_test.go::TestStreamOutOfOrderOffsetsWithinAReadAreNoGap`<br>`internal/sources/sources_test.go::TestDebeziumMissingChangeInsideTransactionIsGap` |
