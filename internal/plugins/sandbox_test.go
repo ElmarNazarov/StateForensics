@@ -74,6 +74,11 @@ func TestManifestPreflight(t *testing.T) {
 	if got := code(plugins.ValidateManifest(lab)); got != plugins.CodeNotGrantable {
 		t.Errorf("direct-mutation lab action: got %q", got)
 	}
+	// A manual correction is a reviewer proposal, never an executable lab action (SF-FR-28).
+	lab.Actions = []string{"erp.manual-correction@1"}
+	if got := code(plugins.ValidateManifest(lab)); got != plugins.CodeNotGrantable {
+		t.Errorf("manual-correction lab action: got %q", got)
+	}
 }
 
 // A compliant transform plugin runs in the sandbox and its typed output is validated.

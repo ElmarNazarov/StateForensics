@@ -7,9 +7,6 @@
 package lab
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"regexp"
@@ -27,22 +24,18 @@ type (
 	Outbound    = sdk.Outbound
 )
 
-// Authentication of runner → lab calls: every call except the profile handshake carries
-// X-SF-Lab-Project, X-SF-Lab-Trial and Authorization: Bearer hex(HMAC-SHA256(secret,
-// "sf-lab/v1\n"+project+"\n"+trial)). A run id must start with "<trial>-", and a run is
-// visible only to the project that created it.
+// Authentication of runner → lab calls (defined in the SDK, shared with plugin-lab@1):
+// every call except the profile handshake carries X-SF-Lab-Project, X-SF-Lab-Trial and a
+// per-trial HMAC bearer token. A run id must start with "<trial>-", and a run is visible
+// only to the project that created it.
 const (
-	HeaderProject = "X-SF-Lab-Project"
-	HeaderTrial   = "X-SF-Lab-Trial"
-	AuthScheme    = "hmac-sha256/sf-lab/v1"
+	HeaderProject = sdk.HeaderProject
+	HeaderTrial   = sdk.HeaderTrial
+	AuthScheme    = sdk.AuthScheme
 )
 
 // Sign returns the per-trial bearer token.
-func Sign(secret []byte, project, trial string) string {
-	m := hmac.New(sha256.New, secret)
-	m.Write([]byte("sf-lab/v1\n" + project + "\n" + trial))
-	return hex.EncodeToString(m.Sum(nil))
-}
+func Sign(secret []byte, project, trial string) string { return sdk.Sign(secret, project, trial) }
 
 // labID is the shape of a synthetic lab logical id (<entity type>:lab-<hex>): the lab refuses
 // any other id, so a real business key cannot be provisioned by mistake.
@@ -141,13 +134,7 @@ func (f *Fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // authenticate checks the per-trial signature and that the run belongs to the trial.
 func (f *Fixture) authenticate(r *http.Request, run string) (string, bool) {
-	project, trial := r.Header.Get(HeaderProject), r.Header.Get(HeaderTrial)
-	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if len(f.secret) == 0 || project == "" || trial == "" || tok == "" || !strings.HasPrefix(run, trial+"-") {
-		return "", false
-	}
-	want := Sign(f.secret, project, trial)
-	return project, hmac.Equal([]byte(tok), []byte(want))
+	return sdk.Authenticate(f.secret, r, run)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
