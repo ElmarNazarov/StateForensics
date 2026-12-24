@@ -3,7 +3,8 @@
 // writes a measured result artifact. It never contacts a network or a real system.
 //
 //	go run ./benchmarks/sfbench [-split public|holdout|all] [-out benchmarks/results] [-write-scenarios dir]
-//	go run ./benchmarks/sfbench -lock      # (re)write benchmarks/holdout.lock
+//	go run ./benchmarks/sfbench [-suite labelled|labelled-v1|labelled-v2] ...   # labelled = labelled-v2 (default)
+//	go run ./benchmarks/sfbench -suite labelled-vN -lock   # write the holdout lock of a NEW version (never re-locks)
 //	go run ./benchmarks/sfbench -suite fuzzy [-split ...] [-lock]   # fuzzy candidate suite (SF-NFR-07)
 //	go run ./benchmarks/sfbench -suite unseen [-check|-lock]        # hand-authored unseen-failure holdout (SF-NFR-08)
 package main
@@ -57,7 +58,7 @@ func main() {
 	writeDir := flag.String("write-scenarios", "", "also write scenario files here for inspection")
 	lock := flag.Bool("lock", false, "write the suite's holdout lock and exit")
 	replay := flag.Bool("replay", false, "also export every exportable finding and replay it fresh (SF-NFR-11); writes a replay-<split>-<time> artifact")
-	suiteName := flag.String("suite", "labelled", "labelled | fuzzy | unseen | unseen-v2")
+	suiteName := flag.String("suite", "labelled", "labelled (= labelled-v2) | labelled-v1 | labelled-v2 | fuzzy | unseen | unseen-v2")
 	check := flag.Bool("check", false, "unseen suite: validate the fixtures (sources, ingest, rules) without reconciling")
 	label := flag.String("label", "", "unseen suite: label of a run that is not the first, blind one (goes into the artifact name)")
 	note := flag.String("note", "", "unseen suite: note stored with a labelled run")
@@ -77,17 +78,24 @@ func main() {
 		return
 	}
 
-	all := Suite()
-	if *lock {
-		must(os.WriteFile("benchmarks/holdout.lock", []byte(holdoutDigest(all)+"\n"), 0o644))
-		fmt.Println("holdout locked:", holdoutDigest(all))
-		return
+	ls, ok := labelledSuiteByName(*suiteName)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "unknown suite:", *suiteName)
+		os.Exit(2)
 	}
-	if b, err := os.ReadFile("benchmarks/holdout.lock"); err == nil {
-		if strings.TrimSpace(string(b)) != holdoutDigest(all) {
-			fmt.Fprintln(os.Stderr, "holdout digest mismatch: generator changed; holdout is locked (re-lock only with owner approval)")
+	all := ls.Scenarios()
+	if *lock {
+		if _, err := os.Stat(ls.Lock); err == nil {
+			fmt.Fprintln(os.Stderr, ls.Lock+" exists: a locked suite is never re-locked; add a new version instead")
 			os.Exit(2)
 		}
+		must(os.WriteFile(ls.Lock, []byte(holdoutDigest(all)+"\n"), 0o644))
+		fmt.Println(ls.Version, "holdout locked:", holdoutDigest(all))
+		return
+	}
+	if b, err := os.ReadFile(ls.Lock); err != nil || strings.TrimSpace(string(b)) != holdoutDigest(all) {
+		fmt.Fprintln(os.Stderr, ls.Version+": holdout digest mismatch or missing "+ls.Lock+": the holdout is locked (a changed label set is a new suite version)")
+		os.Exit(2)
 	}
 	runner, stop, err := lab.StartInProcess()
 	must(err)
@@ -118,19 +126,19 @@ func main() {
 	}
 	report := summarize(results, time.Since(start))
 	must(os.MkdirAll(*outDir, 0o755))
-	name := fmt.Sprintf("sfbench-%s-%s", *split, time.Now().UTC().Format("20060102T150405Z"))
+	name := fmt.Sprintf("%s-%s-%s", ls.Artifact, *split, time.Now().UTC().Format("20060102T150405Z"))
 	b, _ := json.MarshalIndent(map[string]any{"status": "MEASURED", "generated_at": time.Now().UTC().Format(time.RFC3339), "split": *split,
-		"environment":    benchEnvironment(),
+		"suite": ls.Version, "lock": ls.Lock, "environment": benchEnvironment(),
 		"holdout_digest": holdoutDigest(all), "summary": report, "cases": results}, "", "  ")
 	must(os.WriteFile(filepath.Join(*outDir, name+".json"), b, 0o644))
-	must(os.WriteFile(filepath.Join(*outDir, name+".md"), []byte(markdown(report, *split)), 0o644))
-	fmt.Println("\n" + markdown(report, *split))
+	must(os.WriteFile(filepath.Join(*outDir, name+".md"), []byte(markdown(report, *split, ls.Version)), 0o644))
+	fmt.Println("\n" + markdown(report, *split, ls.Version))
 	fmt.Println("artifact:", filepath.Join(*outDir, name+".json"))
 	if *replay {
 		rs := summarizeReplay(replays)
 		rname := fmt.Sprintf("replay-%s-%s", *split, time.Now().UTC().Format("20060102T150405Z"))
 		b, _ := json.MarshalIndent(map[string]any{"status": "MEASURED", "requirement": "SF-NFR-11", "generated_at": time.Now().UTC().Format(time.RFC3339), "split": *split,
-			"environment":    benchEnvironment(),
+			"suite": ls.Version, "environment": benchEnvironment(),
 			"holdout_digest": holdoutDigest(all), "scenarios": len(results), "summary": rs, "replays": replays}, "", "  ")
 		must(os.WriteFile(filepath.Join(*outDir, rname+".json"), b, 0o644))
 		md := replayMarkdown(rs, *split, len(results))
@@ -586,7 +594,7 @@ func summarize(rs []caseResult, total time.Duration) Summary {
 	return s
 }
 
-func markdown(s Summary, split string) string {
+func markdown(s Summary, split, version string) string {
 	gate := func(ok bool) string {
 		if ok {
 			return "pass"
@@ -594,7 +602,7 @@ func markdown(s Summary, split string) string {
 		return "FAIL"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "## sfbench (%s) — MEASURED\n\n", split)
+	fmt.Fprintf(&b, "## sfbench %s (%s) — MEASURED\n\n", version, split)
 	fmt.Fprintf(&b, "| Metric | StateForensics | Naive key-join baseline | Target |\n|---|---|---|---|\n")
 	fmt.Fprintf(&b, "| Cases / errors | %d / %d | | |\n", s.Cases, s.Errors)
 	fmt.Fprintf(&b, "| Truth entities not evaluated / findings outside truth (verdicts there count as FP) | %d / %d | | 0 / n/a |\n", s.NotEvaluated, s.UnexpectedFindings)
