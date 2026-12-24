@@ -19,6 +19,7 @@ type retainedEvent struct {
 	partition string
 	offset    *uint64
 	eventID   string
+	size      int // bytes of the ledger record (counted against the storage quota)
 }
 
 // engineBefore orders two events of one entity the way the engine's projection does when it
@@ -78,7 +79,7 @@ func (s *Service) purgeSupersededEvents(ctx context.Context, project string, src
 		if h.SourceKey == nil && h.SourceKeyRef == "" {
 			return nil // no entity key: never purged
 		}
-		re := retainedEvent{seq: e.Seq, eff: h.ObservedTime, partition: h.Partition, eventID: h.EventID}
+		re := retainedEvent{seq: e.Seq, eff: h.ObservedTime, partition: h.Partition, eventID: h.EventID, size: len(e.Event)}
 		if h.EventTime != nil && *h.EventTime != "" {
 			re.eff = *h.EventTime
 		}
@@ -101,6 +102,7 @@ func (s *Service) purgeSupersededEvents(ctx context.Context, project string, src
 		return 0, err
 	}
 	var purge []int64
+	purgeSize := map[int64]int{}
 	horizon := ""
 	byType := map[string]string{}
 	for k, evs := range groups {
@@ -109,6 +111,9 @@ func (s *Service) purgeSupersededEvents(ctx context.Context, project string, src
 			continue
 		}
 		purge = append(purge, p...)
+		for _, e := range evs {
+			purgeSize[e.seq] = e.size
+		}
 		h := keptFrom(evs, p)
 		if laterTime(h, horizon) {
 			horizon = h
@@ -150,6 +155,21 @@ func (s *Service) purgeSupersededEvents(ctx context.Context, project string, src
 		purge = purge[len(chunk):]
 		k, err := s.Store.PurgeEvents(ctx, project, src.Spec.SourceID, chunk)
 		n += k
+		if k > 0 {
+			// Purged record bytes no longer count towards the project's storage quota (a chunk
+			// purged in full counts exactly; a partial chunk is prorated).
+			var b int64
+			for _, seq := range chunk {
+				b += int64(purgeSize[seq])
+			}
+			if k < len(chunk) {
+				b = b * int64(k) / int64(len(chunk))
+			}
+			var cur domain.Source
+			if uerr := s.Store.Update(ctx, storage.KSource, project, src.ID, &cur, func() error { cur.LedgerBytesPurged += b; return nil }); uerr != nil && err == nil {
+				err = uerr
+			}
+		}
 		if err != nil {
 			return n, err
 		}
