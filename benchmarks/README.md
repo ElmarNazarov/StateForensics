@@ -18,15 +18,41 @@ synthetic data only.
 Ground truth per case: expected category per entity, supported cause (or `abstain`),
 expected recovery class. The baseline is a naive exact key join with value equality.
 
-## Locked holdout
+## Suite versions and locked holdouts
 
-`benchmarks/holdout.lock` pins the digest of the 24 holdout cases. The runner refuses to
-run if the generator changes them. Re-locking needs owner approval (D2).
+The labelled suite is versioned. A version shares the generator and its data and differs only
+in ground-truth labels; a corrected label set is a new version with its own lock and artifact
+prefix, and a locked version is never edited or re-locked (`-lock` refuses an existing lock).
+
+| Version | `-suite` / recipe | Lock (24 holdout cases) | Artifacts | Labels |
+|---|---|---|---|---|
+| `labelled/v2` (default) | `labelled` or `labelled-v2` / `just bench` | `benchmarks/labelled-v2-holdout.lock` (`sha256:a1e97222…094d1`) | `results/sfbench-labelled-v2-<split>-<time>` | `partial_feed`: every entity `SOURCE_GAP` (§8.3) |
+| `labelled/v1` (historical) | `labelled-v1` / `just bench-v1` | `benchmarks/holdout.lock` (`sha256:1dde8045…36b1`, locked 2026-12-19) | `results/sfbench-<split>-<time>` | `partial_feed`: missing record `SOURCE_GAP`, agreeing records `MATCHED` |
+
+v2 follows an owner decision of 2026-12-24 (`specs/006-reconciliation/decisions.md`,
+D-006-17): with a known source incomplete, §8.3 yields `SOURCE_GAP` before any comparison, so
+records of a partly read feed whose values agree are not `MATCHED`. Only the 7 `partial_feed`
+cases (5 public, 2 holdout; 21 records) are relabelled; the other variants were reviewed against
+§8.3 and keep their labels. The runner refuses to run a version whose generated holdout does not
+match its lock.
 
 ## Results
 
 `benchmarks/results/*.json|md` are **measured** artifacts (environment profile embedded).
-Results committed on 2026-12-19 in the pinned `golang:1.27` container (linux/amd64; see the
+
+Measured 2026-12-24, one engine build, pinned `golang:1.27` container (linux/amd64, 20 CPUs
+visible):
+
+| Suite | Exact category agreement | Holdout exact | `MATCHED` recall | Confirmed precision / recall | False `CONFIRMED` (baseline) | Artifact |
+|---|---|---|---|---|---|---|
+| `labelled/v2` | 100.0% (104/104) | 24/24 | 1.000 | 1.000 / 1.000 | 0 (20) | `results/sfbench-labelled-v2-all-20261224T181453Z` |
+| `labelled/v1` | 93.3% (97/104; `pending_late_gap` 65.0%) | 22/24 | 0.930 | 1.000 / 1.000 | 0 (20) | `results/sfbench-all-20261224T181505Z` |
+
+Both runs: cause 20/20, abstained 6/6, feasible recovery 8/8 `LAB_VERIFIED`, 0 false
+`LAB_VERIFIED`, 0 live side effects. The v1 misses are exactly the 21 agreeing `partial_feed`
+records, which the engine reports `SOURCE_GAP` since D-006-11.
+
+Earlier labelled/v1 results committed on 2026-12-19 in the pinned `golang:1.27` container (linux/amd64; see the
 `environment` block of the JSON artifact):
 
 * holdout (24): 100% category agreement, 0 false CONFIRMED on incomplete/ambiguous/pending/

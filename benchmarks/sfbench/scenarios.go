@@ -176,7 +176,7 @@ func newScenario(id, split, cat, variant string, seed uint64) (*Scenario, *gen) 
 	return s, &gen{r: rand.New(rand.NewPCG(seed, seed^0x5f3759df))}
 }
 
-func build(id, split, cat, variant string, seed uint64) *Scenario {
+func build(v labelledSuite, id, split, cat, variant string, seed uint64) *Scenario {
 	s, g := newScenario(id, split, cat, variant, seed)
 	ro := ruleOpts{lagSeconds: 120}
 	q := 5 + g.r.IntN(30)
@@ -234,7 +234,9 @@ func build(id, split, cat, variant string, seed uint64) *Scenario {
 			e := g.erp(x, 1, 3, "APPROVED", 8, 0)
 			s.ERP = append(s.ERP, e)
 			s.WMS = append(s.WMS, g.wms(x, 1, 3, "RESERVED", e["event_id"].(string), 9, 0))
-			s.Truth.Categories[lid(x, 1)] = "MATCHED" // present values still compare
+			// v1 labelled agreeing records of the partly read feed MATCHED. §8.3 decides
+			// completeness before any comparison, so from v2 on they are SOURCE_GAP (D-006-17).
+			s.Truth.Categories[lid(x, 1)] = v.partialFeedAgreeing
 		}
 	case "unknown_feed":
 		s.WMSSpec = wmsSpec("", "")
@@ -290,6 +292,41 @@ func build(id, split, cat, variant string, seed uint64) *Scenario {
 	return s
 }
 
+// labelledSuite is one locked version of the generated labelled suite. The generator and its
+// data are shared; a version differs only in ground-truth labels. A corrected label set is a new
+// version with its own lock and artifact name; a locked version is never edited or re-locked.
+type labelledSuite struct {
+	Name     string // -suite value
+	Version  string // recorded in every artifact
+	Lock     string // holdout digest lock, relative to the repository root
+	Artifact string // artifact name prefix in benchmarks/results
+	// Label of the agreeing records in a partial_feed case (warehouse feed declared partial).
+	partialFeedAgreeing string
+}
+
+var (
+	// labelledV1 is the original suite (holdout locked 2026-12-19). Kept runnable as evidence.
+	labelledV1 = labelledSuite{Name: "labelled-v1", Version: "labelled/v1", Lock: "benchmarks/holdout.lock", Artifact: "sfbench", partialFeedAgreeing: "MATCHED"}
+	// labelledV2 labels every entity of a partial_feed case SOURCE_GAP, as spec §8.3 dictates
+	// (owner decision 2026-12-24, D-006-17). Default suite.
+	labelledV2 = labelledSuite{Name: "labelled-v2", Version: "labelled/v2", Lock: "benchmarks/labelled-v2-holdout.lock", Artifact: "sfbench-labelled-v2", partialFeedAgreeing: "SOURCE_GAP"}
+	// labelledDefault is what -suite labelled (the default) runs.
+	labelledDefault = labelledV2
+)
+
+// labelledSuiteByName resolves a -suite value to a labelled suite version.
+func labelledSuiteByName(name string) (labelledSuite, bool) {
+	switch name {
+	case "labelled":
+		return labelledDefault, true
+	case labelledV1.Name:
+		return labelledV1, true
+	case labelledV2.Name:
+		return labelledV2, true
+	}
+	return labelledSuite{}, false
+}
+
 // plan of the suite: category → variants with counts (public, holdout).
 var suite = []struct {
 	cat       string
@@ -303,7 +340,8 @@ var suite = []struct {
 	{CatRecovery, "recover_low", 4, 1}, {CatRecovery, "recover_high", 2, 1}, {CatRecovery, "recover_naive_only", 2, 1}, {CatRecovery, "recover_direct_only", 2, 0},
 }
 
-func Suite() []*Scenario {
+// Scenarios generates every case of this suite version.
+func (ls labelledSuite) Scenarios() []*Scenario {
 	var out []*Scenario
 	n := map[string]int{}
 	for _, v := range suite {
@@ -315,7 +353,7 @@ func Suite() []*Scenario {
 			}
 			n[split]++
 			id := fmt.Sprintf("%s-%03d", map[string]string{"public": "P", "holdout": "H"}[split], n[split])
-			out = append(out, build(id, split, v.cat, v.variant, seed+uint64(len(v.variant))*7919))
+			out = append(out, build(ls, id, split, v.cat, v.variant, seed+uint64(len(v.variant))*7919))
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })

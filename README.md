@@ -149,19 +149,18 @@ reference machines or clusters of the specification. Every number links to its a
 
 | What was measured | Result | Target | Artifact |
 |---|---|---|---|
-| Category agreement on 104 labelled cases (80 public, 24 locked holdout) | **93.3 %** (the `partial_feed` labels still say `MATCHED` where the engine now abstains with `SOURCE_GAP`; see below) | — | [sfbench](benchmarks/results/sfbench-all-20261224T153115Z.md) |
-| False `CONFIRMED` where data was incomplete, ambiguous, pending or unknown | **0** (a naive key join: 20) | 0 | [sfbench](benchmarks/results/sfbench-all-20261224T153115Z.md) |
-| Confirmed-mismatch precision / recall | **1.000** / **1.000** | — | [sfbench](benchmarks/results/sfbench-all-20261224T153115Z.md) |
-| Correct cause where the evidence supports one | **20 of 20** | ≥ 70 % | [sfbench](benchmarks/results/sfbench-all-20261224T153115Z.md) |
-| Feasible fixes reaching `LAB_VERIFIED` / false `LAB_VERIFIED` | **8 of 8** / **0** | ≥ 70 % / 0 | [sfbench](benchmarks/results/sfbench-all-20261224T153115Z.md) |
-| Effects outside the lab | **0** | 0 | [sfbench](benchmarks/results/sfbench-all-20261224T153115Z.md) |
+| Category agreement on 104 labelled cases (80 public, 24 locked holdout; suite v2, where a partly read feed is a source gap as the specification requires; [versions](benchmarks/README.md#suite-versions-and-locked-holdouts)) | **100 %** (104 of 104; suite v1 with the same engine: 97 of 104) | — | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| False `CONFIRMED` where data was incomplete, ambiguous, pending or unknown | **0** (a naive key join: 20) | 0 | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Confirmed-mismatch precision / recall | **1.000** / **1.000** | — | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Correct cause where the evidence supports one | **20 of 20** | ≥ 70 % | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Feasible fixes reaching `LAB_VERIFIED` / false `LAB_VERIFIED` | **8 of 8** / **0** | ≥ 70 % / 0 | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
+| Effects outside the lab | **0** | 0 | [sfbench](benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md) |
 | Signed bundles that replay offline to the same result | **127 of 127** | ≥ 95 % | [replay](benchmarks/results/replay-all-20261224T153115Z.md) |
 | Fuzzy matching precision on the locked holdout | **1.0000** (95 % CI 0.9854–1.0000; recall 0.949) | ≥ 0.95 | [fuzzy](benchmarks/results/sfbench-fuzzy-holdout-20261221T235704Z.md) |
 
 These cases come from the project's own generator, so they test new data, not new kinds of failure.
-Since the engine started abstaining whenever a source it reads is only partly read, agreeing records
-of the `partial_feed` variant are `SOURCE_GAP` instead of their label `MATCHED`; that lowers the
-agreement to 93.3 % without any wrong verdict.
+Suite v2 labels every record of a partly read feed `SOURCE_GAP`, as the specification requires;
+the original suite v1 labelled agreeing records there `MATCHED` and stays runnable as history.
 
 To test new kinds of failure, two corpora were written by hand and locked before their first run.
 **v1** has 30 cases in 10 failure families the generator does not produce ([method](docs/bench/unseen-holdout.md)):

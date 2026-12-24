@@ -113,7 +113,7 @@ requirements:
   - internal/sources/stream_debezium_test.go::TestDebeziumEventIDIgnoresEnvelopeAndOffset
   - internal/sources/stream_debezium_test.go::TestDebeziumTransactionMetadataIsBoundary
   - internal/sources/debezium_live_test.go::TestDebeziumLiveChangeEvents
-  note: 'Debezium PostgreSQL change events are read live (PostgreSQL 17, Debezium 3.3 on Kafka Connect, Redpanda) by TestDebeziumLiveChangeEvents in the CI job stream-live, which passed on main on 2026-12-24 (ci run 51641225837); stream-live is not a required check. The Debezium MySQL envelope is tested with fixtures only.'
+  note: 'Debezium PostgreSQL change events are read live (PostgreSQL 17, Debezium 3.3 on Kafka Connect, Redpanda) by TestDebeziumLiveChangeEvents in the CI job stream-live, which passed on main in the last four ci runs (2026-12-24) and is a required check of main since then. The Debezium MySQL envelope is tested with fixtures only.'
 - id: SF-FR-07
   feature: 003-sources-ingest
   status: verified
@@ -132,7 +132,7 @@ requirements:
   - internal/service/webhook_test.go::TestWebhookBatchesUseMonotonicRevision
   - internal/sources/kafka_live_test.go::TestKafkaLiveReadOnlyResume
   - internal/sources/rabbit_live_test.go::TestRabbitLiveMirrorReadOnly
-  note: 'Kafka reads run against a single-node Redpanda broker in the CI job team-profile (TestKafkaLiveReadOnlyResume). RabbitMQ mirror-queue reads run against RabbitMQ 4.0 in the CI job stream-live (TestRabbitLiveMirrorReadOnly), which passed on main on 2026-12-24; stream-live is not a required check.'
+  note: 'Kafka reads run against a single-node Redpanda broker in the CI job team-profile (TestKafkaLiveReadOnlyResume). RabbitMQ mirror-queue reads run against RabbitMQ 4.0 in the CI job stream-live (TestRabbitLiveMirrorReadOnly), which passed on main in the last four ci runs (2026-12-24) and is a required check of main since then.'
 - id: SF-FR-08
   feature: 004-canonical-semantics
   status: verified
@@ -750,8 +750,11 @@ requirements:
   feature: 006-reconciliation
   status: implemented
   evidence:
-  - benchmarks/results/sfbench-all-20261224T153115Z.json
-  - benchmarks/results/sfbench-all-20261224T153115Z.md
+  - benchmarks/labelled-v2-holdout.lock
+  - benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.json
+  - benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md
+  - benchmarks/results/sfbench-all-20261224T181505Z.json
+  - benchmarks/results/sfbench-all-20261224T181505Z.md
   - benchmarks/results/sfbench-unseen-20261222T094354Z.json
   - benchmarks/results/sfbench-unseen-post-fix-20261224T125227Z.json
   - benchmarks/results/sfbench-unseen-post-fix-20261224T125227Z.md
@@ -762,10 +765,14 @@ requirements:
   - benchmarks/unseen-v2-holdout.lock
   - docs/bench/unseen-holdout.md
   - docs/bench/unseen-holdout-v2.md
-  note: 'Zero false definitive verdicts is met on the generated suite only: 104 cases, 0 false CONFIRMED, 0 false LAB_VERIFIED (sfbench-all-20261224T153115Z). It is not met on the curated hand-authored unseen holdouts: v1 blind 8/49 false definitive, latest post-fix run 3/32, all on case U-11, labelled not knowable from its inputs (0/29 on the knowable subset; sfbench-unseen-post-fix-20261224T125227Z); v2 blind 8/68, post-fix 1/61 on case V-06, labelled not knowable (0/59 knowable; sfbench-unseen-v2-post-fix-20261224T125256Z). Post-fix runs are not blind. The specification does not exclude not-knowable cases, so verified needs U-11 and V-06 resolved or an owner decision that puts them out of scope.'
+  note: 'Zero false definitive verdicts is met on the generated suite only: labelled suite v2 (partial_feed labelled SOURCE_GAP per section 8.3, D-006-17), 104 cases, 104/104 exact, 0 false CONFIRMED, 0 false LAB_VERIFIED (sfbench-labelled-v2-all-20261224T181453Z; suite v1 with the same engine 97/104 exact, 0 false CONFIRMED, sfbench-all-20261224T181505Z). It is not met on the curated hand-authored unseen holdouts: v1 blind 8/49 false definitive, latest post-fix run 3/32, all on case U-11, labelled not knowable from its inputs (0/29 on the knowable subset; sfbench-unseen-post-fix-20261224T125227Z); v2 blind 8/68, post-fix 1/61 on case V-06, labelled not knowable (0/59 knowable; sfbench-unseen-v2-post-fix-20261224T125256Z). Post-fix runs are not blind. The specification does not exclude not-knowable cases, so verified needs U-11 and V-06 resolved or an owner decision that puts them out of scope.'
   tests:
   - benchmarks/sfbench/score_test.go::TestScoreCaseNeverAssumesMatchedAndCountsUnexpectedFindings
   - benchmarks/sfbench/score_test.go::TestSummarizeCountsUnexpectedVerdictsAsFalsePositives
+  - benchmarks/sfbench/labelled_versions_test.go::TestLabelledV1IsPinnedByItsOriginalLock
+  - benchmarks/sfbench/labelled_versions_test.go::TestLabelledV2IsPinnedByItsOwnLock
+  - benchmarks/sfbench/labelled_versions_test.go::TestLabelledV2ChangesOnlyPartialFeedLabels
+  - benchmarks/sfbench/labelled_versions_test.go::TestDefaultLabelledSuiteIsV2AndV1StaysRunnable
   - crates/diff/tests/reconcile.rs::source_gap_never_confirms_missing
   - crates/plan/tests/plan.rs::lab_verdict_requires_every_guard
   - internal/service/retention_test.go::TestRetentionPurgeNeverCreatesConfirmedMismatch
@@ -796,6 +803,7 @@ requirements:
   evidence:
   - benchmarks/results/
   - benchmarks/holdout.lock
+  - benchmarks/labelled-v2-holdout.lock
   - benchmarks/unseen-holdout.lock
   - benchmarks/results/sfbench-unseen-20261222T094354Z.json
   - benchmarks/results/sfbench-unseen-20261222T094354Z.md
@@ -807,9 +815,10 @@ requirements:
   - benchmarks/results/sfbench-unseen-v2-20261224T122509Z.md
   - benchmarks/results/sfbench-unseen-v2-post-fix-20261224T125256Z.json
   - benchmarks/results/sfbench-unseen-v2-post-fix-20261224T125256Z.md
-  - benchmarks/results/sfbench-all-20261224T153115Z.json
   - docs/bench/unseen-holdout-v2.md
-  note: 'The cause target is met on generator-family faults only: cause 20/20 where the evidence supports one, on the generated cases including the locked generated holdout (same templates, other seeds; sfbench-all-20261224T153115Z). The hand-authored unseen holdouts (written in-project, locked before their first run) check abstention, not supported causes: v1 (30 cases) abstained on 3/5 abstain-labelled focus entities (2 had no stored finding), v2 (39 cases) on 3/3, with no unsupported cause in either. Their verdict results are under SF-NFR-06 (v1 blind 8/49 false definitive, v2 blind 8/68).'
+  - benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.json
+  - benchmarks/results/sfbench-labelled-v2-all-20261224T181453Z.md
+  note: 'The cause target is met on generator-family faults only: cause 20/20 where the evidence supports one, on the generated cases including the locked generated holdout (same templates, other seeds; labelled suite v2, sfbench-labelled-v2-all-20261224T181453Z). The hand-authored unseen holdouts (written in-project, locked before their first run) check abstention, not supported causes: v1 (30 cases) abstained on 3/5 abstain-labelled focus entities (2 had no stored finding), v2 (39 cases) on 3/3, with no unsupported cause in either. Their verdict results are under SF-NFR-06 (v1 blind 8/49 false definitive, v2 blind 8/68).'
   tests:
   - benchmarks/sfbench/score_test.go::TestScoreCaseNeverAssumesMatchedAndCountsUnexpectedFindings
   - benchmarks/sfbench/score_test.go::TestSummarizeCountsUnexpectedVerdictsAsFalsePositives
@@ -831,6 +840,7 @@ requirements:
   - crates/engine/tests/dispatch.rs::quarantined_newer_record_makes_an_agreeing_entity_a_source_gap
   - crates/engine/tests/dispatch.rs::quarantined_record_after_the_cutoff_leaves_the_state_at_the_cutoff
   - internal/service/quarantine_identity_test.go::TestQuarantinedNewerRecordIsNeverMatched
+  - benchmarks/sfbench/labelled_versions_test.go::TestLabelledV2LabelsWholePartialFeedSourceGap
 - id: SF-NFR-10
   feature: 003-sources-ingest
   status: verified
@@ -947,7 +957,7 @@ requirements:
   - benchmarks/results/helm-multinode-20261224T123232Z.json
   - benchmarks/results/helm-multinode-20261224T123232Z.log
   - scripts/dev/helm-multinode.sh
-  note: 'Measured max 31.1 s over 3 trials (target 300 s) with production lease and reaper timings, one handler run per job, on the file store (sfops-20261221T192838Z). Multi-node: on a kind cluster (1 control plane, 3 workers, PostgreSQL store) the core node running an in-flight ingest job was killed; the reaper re-queued the job, it finished on a surviving node, and all 6 jobs succeeded 99 s after the kill (helm-multinode-20261224T123232Z). The CI job helm-multinode repeats this on every run but is not a required check; kind nodes share one Docker host.'
+  note: 'Measured max 31.1 s over 3 trials (target 300 s) with production lease and reaper timings, one handler run per job, on the file store (sfops-20261221T192838Z). Multi-node: on a kind cluster (1 control plane, 3 workers, PostgreSQL store) the core node running an in-flight ingest job was killed; the reaper re-queued the job, it finished on a surviving node, and all 6 jobs succeeded 99 s after the kill (helm-multinode-20261224T123232Z). The CI job helm-multinode repeats this on every run and is a required check of main; kind nodes share one Docker host.'
 - id: SF-NFR-18
   feature: 012-operations-release
   status: implemented
@@ -1055,7 +1065,7 @@ requirements:
   evidence:
   - .github/pull_request_template.md
   - docs/guides/spec-process.md
-  note: 'The PR template asks for IDs, tests, security impact and evidence. main is protected (checked via the GitHub API on 2026-12-24): 24 required checks (spec, rust, go, sql-live, postgres, python, web, web-e2e, parity, lint, supply-chain, coverage, audit, lab-isolation, team-profile, image, suites, layout, compose-clean-install, secret-scan, alerts, helm-kind, cli-windows, sdd); no force-push or deletion; conversation resolution required. No approving review is required while there is a single maintainer, and the rules are not enforced for administrators; independent review is SD-08.'
+  note: 'The PR template asks for IDs, tests, security impact and evidence. main is protected (checked via the GitHub API on 2026-12-24): 26 required checks (spec, rust, go, sql-live, postgres, python, web, web-e2e, parity, lint, supply-chain, coverage, audit, lab-isolation, team-profile, image, suites, layout, compose-clean-install, secret-scan, alerts, helm-kind, cli-windows, sdd, stream-live, helm-multinode); no force-push or deletion; conversation resolution required. No approving review is required while there is a single maintainer, and the rules are not enforced for administrators; independent review is SD-08.'
 - id: SD-07
   feature: 001-governance
   status: verified
@@ -1096,7 +1106,7 @@ requirements:
   - .gitleaks.toml
   - scripts/dev/secret-scan.sh
   - .github/workflows/ci.yml
-  note: 'Policy: AGENTS.md and CONTRIBUTING.md limit AI agents and contributors to the permitted scope (no secrets in fixtures, prompts, logs or commits; no remote PRs, pushes or releases without explicit authority). Hosting controls (GitHub API, 2026-12-24): main requires 24 status checks, among them secret-scan (full-history secret scan) and sdd; force-push and deletion are refused; conversations must be resolved; the release workflow runs only from a pushed tag. Limit: protection is not enforced for administrators and needs no approving review, so a session using the owner''s credentials is held back by policy and the operator''s tool permissions, not by a hosting control.'
+  note: 'Policy: AGENTS.md and CONTRIBUTING.md limit AI agents and contributors to the permitted scope (no secrets in fixtures, prompts, logs or commits; no remote PRs, pushes or releases without explicit authority). Hosting controls (GitHub API, 2026-12-24): main requires 26 status checks, among them secret-scan (full-history secret scan) and sdd; force-push and deletion are refused; conversations must be resolved; the release workflow runs only from a pushed tag. Limit: protection is not enforced for administrators and needs no approving review, so a session using the owner''s credentials is held back by policy and the operator''s tool permissions, not by a hosting control.'
 - id: SD-12
   feature: 001-governance
   status: verified

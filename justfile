@@ -160,9 +160,14 @@ parity-test: engine
     ENGINE_VOL={{target_vol}} sh tests/parity/run.sh "{{root}}"
 
 # --- Benchmark -------------------------------------------------------------------
-# Labelled suite: 80 public + 24 locked holdout cases (writes measured artifacts).
+# Labelled suite v2 (default): 80 public + 24 locked holdout cases (writes measured artifacts).
+# partial_feed is labelled SOURCE_GAP throughout (spec §8.3, D-006-17); lock labelled-v2-holdout.lock.
 bench split="all": engine
     {{go_run}} go run ./benchmarks/sfbench -split {{split}} -out benchmarks/results
+
+# The original labelled suite v1 (lock benchmarks/holdout.lock), kept runnable as evidence.
+bench-v1 split="all": engine
+    {{go_run}} go run ./benchmarks/sfbench -suite labelled-v1 -split {{split}} -out benchmarks/results
 
 # Persistence and recovery measurements (SF-NFR-17 lease recovery, SF-NFR-18 backup/restore)
 # with production lease/reaper timings; writes benchmarks/results/sfops-*.json|md.
