@@ -101,7 +101,8 @@
   file store keeps event bodies on disk, findings are streamed to the CAS, and the engine
   reconciles entity by entity with streamed digests (results pinned by
   `crates/engine/tests/pipeline_golden.rs` and `internal/service/reconcile_golden_test.go`).
-  Not measured on the reference machine itself.
+  Re-measured after the engine correctness fixes were merged: 173.6 s with a peak of 7.2 GiB
+  (`nfr01-scale-1000000-20261224T153549Z`). Not measured on the reference machine itself.
 - SF-NFR-04: local profile only (100k lines per side, lag window 0): p95 8.5 s under normal
   host load, 12.7 s under heavy contention. The team reference load is not measured.
 - File store: object, lease and idempotency writes are appended to `objects.log` and compacted
