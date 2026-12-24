@@ -42,3 +42,22 @@ Checked = implemented and verified by the tests listed in the test plan.
       `internal/mcpserver/mcpserver_test.go::TestEvidenceToolsIncludeExperimentsAndManifest`).
 - [x] Runtime lab network isolation check for Compose (`just lab-isolation-check`).
 - [ ] Helm deployment of the second lab profile (Compose only today).
+
+## Stale guard, acknowledgement ledger and lab transport (2026-12-24)
+
+- [x] SF-FR-25 / SF-FR-26 / SF-FR-28, SF-T-24: the stale-precondition guard compares the
+      current evidence (current-time case views, source spec revisions, unresolved gaps,
+      finding state) with a pin taken at plan time; newer snapshots, source revisions and
+      newer reconciliations make the plan `STALE`; an unchanged re-read does not
+      (`recovery_stale_test.go`).
+- [x] SF-FR-29 / SF-FR-30 / SF-T-28: main-run refusals and the acknowledgement count reach
+      the oracle; `all_actions_acknowledged` is required for `LAB_VERIFIED`
+      (`lab_oracle.rs::refused_or_unacknowledged_actions_block_lab_verified`,
+      `runner_net_test.go::TestRunnerRecordsRefusalsAndAcknowledgements`,
+      `recovery_stale_test.go::TestRehearsalWithRefusedActionIsNotLabVerified`).
+- [x] SF-FR-28 / SF-T-27: lab calls ignore `HTTP(S)_PROXY`; resolved addresses are checked
+      against the allowlist at dial time (no DNS rebinding); IP/CIDR allowlist entries
+      (`runner_net_test.go`).
+- [x] SF-FR-28: `plugin-lab@1` handshake, HMAC authentication, per-project runs, ordering and
+      stale-pin refusals, restart and newer-version runs work end to end through the runner
+      (`labprofile_test.go::TestPluginLabThroughRunner`).

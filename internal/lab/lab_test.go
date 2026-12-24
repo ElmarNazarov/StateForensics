@@ -32,8 +32,25 @@ func signed(t *testing.T, h http.Handler, method, path string, body any, project
 	return rec
 }
 
-// The naive-redelivery negative control must not panic for an entity that has no
-// warehouse state yet (missing-reservation findings).
+// labRunState reads a run's state back from the fixture.
+func labRunState(t *testing.T, f http.Handler, run string) (reserved string, ledger map[string]int) {
+	t.Helper()
+	rec := signed(t, f, http.MethodGet, "/v1/lab/"+run+"/state", nil, "p1", "t1")
+	var st struct {
+		Entities []EntityView   `json:"entities"`
+		Ledger   map[string]int `json:"ledger"`
+	}
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &st) != nil || len(st.Entities) != 1 {
+		t.Fatalf("state %s: %d %s", run, rec.Code, rec.Body)
+	}
+	return st.Entities[0].Text("warehouse", "reserved"), st.Ledger
+}
+
+// SF-FR-29 / SF-FR-30: the naive-redelivery negative control works on an entity that has no
+// warehouse state yet (missing-reservation findings): it creates the reservation from
+// nothing, and because it does not deduplicate, a re-delivery under the same key adds the
+// quantity again and the ledger records the duplicate effect, which is what makes the
+// oracle's negative control fail. An entity with no sources at all behaves the same way.
 func TestNaiveRedeliveryWithoutWarehouseState(t *testing.T) {
 	f := NewFixture(ComposeDemo(), testSecret)
 	qty := Value{T: "dec", V: "10"}
@@ -42,17 +59,29 @@ func TestNaiveRedeliveryWithoutWarehouseState(t *testing.T) {
 	if rec := post(t, f, "/v1/lab/t1-run1/reset", map[string]any{"entities": []EntityView{ent}}); rec.Code != 200 {
 		t.Fatalf("reset: %d %s", rec.Code, rec.Body)
 	}
-	rec := post(t, f, "/v1/lab/t1-run1/actions/warehouse.naive-redelivery@1", map[string]any{"logical_id": ent.LogicalID, "params": map[string]string{"qty": "10"}, "idempotency_key": "k"})
-	if rec.Code != 200 {
+	act := map[string]any{"logical_id": ent.LogicalID, "params": map[string]string{"qty": "10"}, "idempotency_key": "k"}
+	if rec := post(t, f, "/v1/lab/t1-run1/actions/warehouse.naive-redelivery@1", act); rec.Code != 200 {
 		t.Fatalf("naive redelivery: %d %s", rec.Code, rec.Body)
 	}
-	// An entity with no sources at all must not panic either.
+	if reserved, ledger := labRunState(t, f, "t1-run1"); reserved != "10" || ledger["k"] != 1 {
+		t.Fatalf("after one delivery: reserved %q ledger %v, want 10 and k=1", reserved, ledger)
+	}
+	if rec := post(t, f, "/v1/lab/t1-run1/actions/warehouse.naive-redelivery@1", act); rec.Code != 200 {
+		t.Fatalf("re-delivery: %d %s", rec.Code, rec.Body)
+	}
+	if reserved, ledger := labRunState(t, f, "t1-run1"); reserved != "20" || ledger["k"] != 2 {
+		t.Fatalf("after re-delivery: reserved %q ledger %v, want 20 and a duplicate effect k=2", reserved, ledger)
+	}
+	// An entity with no sources at all: the reservation is created from nothing.
 	bare := EntityView{LogicalID: "order_line:lab-00000000000000a2", EntityType: "order_line", Identity: "resolved"}
 	if rec := post(t, f, "/v1/lab/t1-run2/reset", map[string]any{"entities": []EntityView{bare}}); rec.Code != 200 {
 		t.Fatalf("reset: %d", rec.Code)
 	}
 	if rec := post(t, f, "/v1/lab/t1-run2/actions/warehouse.naive-redelivery@1", map[string]any{"logical_id": bare.LogicalID, "params": map[string]string{"qty": "1"}, "idempotency_key": "k"}); rec.Code != 200 {
 		t.Fatalf("naive redelivery on a bare entity: %d %s", rec.Code, rec.Body)
+	}
+	if reserved, ledger := labRunState(t, f, "t1-run2"); reserved != "1" || ledger["k"] != 1 {
+		t.Fatalf("bare entity: reserved %q ledger %v, want 1 and k=1", reserved, ledger)
 	}
 }
 
