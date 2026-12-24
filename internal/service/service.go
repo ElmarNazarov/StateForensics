@@ -133,6 +133,13 @@ type AIProvider interface {
 	Propose(ctx context.Context, req AIRequest) ([]json.RawMessage, error)
 }
 
+// AIRejectionReporter is implemented by AI clients whose own layer rejects proposals before
+// the engine grounds them (schema, limits, unknown references). Investigate keeps those
+// rejections with the investigation for audit.
+type AIRejectionReporter interface {
+	ProposeWithRejections(ctx context.Context, req AIRequest) (hyps, rejected []json.RawMessage, err error)
+}
+
 type AIRequest struct {
 	Finding  json.RawMessage `json:"finding"`
 	Graph    json.RawMessage `json:"graph"`
