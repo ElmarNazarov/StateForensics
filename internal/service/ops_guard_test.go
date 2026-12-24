@@ -207,10 +207,10 @@ func TestGuardScheduledBackupFailures(t *testing.T) {
 	}
 	for _, c := range []struct{ line, frag string }{
 		{"no-separator", "manifest line"},
-		{"secrets " + digest, "manifest line"},
+		{"secrets " + digest, "unexpected CAS namespace"},
 		{"sanitized sha256:XYZ", "unexpected CAS digest"},
 		{"sanitized sha256:" + strings.Repeat("c", 64), "backup object"},
-		{"sanitized " + other, "holds bytes of"},
+		{"sanitized " + other, "does not match its digest"},
 	} {
 		if err := os.WriteFile(manifest, []byte(c.line+"\n"), 0o600); err != nil {
 			t.Fatal(err)

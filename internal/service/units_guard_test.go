@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stateforensics/stateforensics/internal/auth"
+	"github.com/stateforensics/stateforensics/internal/backupstore"
 	"github.com/stateforensics/stateforensics/internal/cas"
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/engine"
@@ -341,38 +342,44 @@ func TestGuardAuditKeyChecks(t *testing.T) {
 	}
 }
 
-// Scheduled backups: object paths only accept CAS digests; listing and manifests of missing
-// files fail; atomic writes into a missing directory fail without leaving files.
+// Scheduled backups: object names only accept CAS digests of known namespaces; a missing
+// backup directory lists no backups and rotates nothing; a missing manifest is not found;
+// copying a malformed or missing CAS object fails.
 func TestGuardBackupFileHelpers(t *testing.T) {
+	ctx := context.Background()
 	dir := t.TempDir()
 	for _, d := range []string{"md5:abc", "sha256:XYZ", "sha256:" + strings.Repeat("g", 64)} {
-		if _, err := objectPath(dir, "sanitized", d); err == nil {
+		if _, err := objectName("sanitized", d); err == nil {
 			t.Errorf("digest %q accepted", d)
 		}
 	}
-	if _, err := ListScheduledBackups(filepath.Join(dir, "missing")); err == nil {
-		t.Fatal("listing a missing directory must fail")
+	good := "sha256:" + strings.Repeat("a", 64)
+	if _, err := objectName("no-such-namespace", good); err == nil {
+		t.Error("unknown CAS namespace accepted")
 	}
-	if _, err := readManifest(filepath.Join(dir, "missing.cas")); err == nil {
-		t.Fatal("reading a missing manifest must fail")
+	if n, err := objectName("sanitized", good); err != nil || n != "cas/sanitized/"+strings.Repeat("a", 64) {
+		t.Errorf("object name %q, %v", n, err)
 	}
-	if err := writeFileAtomic(filepath.Join(dir, "no", "such", "x.json"), []byte("{}")); err == nil {
-		t.Fatal("atomic write into a missing directory must fail")
+	missingDir := backupstore.Dir{Root: filepath.Join(dir, "missing")}
+	if got, err := ListScheduledBackups(missingDir.Root); err != nil || len(got) != 0 {
+		t.Fatalf("listing a missing directory: %v %v", got, err)
+	}
+	if _, err := readManifest(ctx, backupstore.Dir{Root: dir}, "missing.cas"); !errors.Is(err, backupstore.ErrNotFound) {
+		t.Fatalf("reading a missing manifest: %v", err)
 	}
 	s := newBareSvc(t)
 	s.Cfg.BackupDir = ""
-	if _, err := s.ScheduledBackup(context.Background()); err == nil || !strings.Contains(err.Error(), "disabled") {
+	if _, err := s.ScheduledBackup(ctx); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("disabled backups: %v", err)
 	}
-	if _, err := s.copyObject(context.Background(), dir, "sanitized", "sha256:bad"); err == nil {
+	if _, err := s.copyObject(ctx, backupstore.Dir{Root: dir}, "sanitized", "sha256:bad"); err == nil {
 		t.Fatal("copy of a malformed digest must fail")
 	}
-	missing := "sha256:" + strings.Repeat("a", 64)
-	if _, err := s.copyObject(context.Background(), dir, "sanitized", missing); err == nil {
+	if _, err := s.copyObject(ctx, backupstore.Dir{Root: dir}, "sanitized", good); err == nil {
 		t.Fatal("copy of a missing CAS object must fail")
 	}
-	if _, err := s.rotateBackups(filepath.Join(dir, "missing")); err == nil {
-		t.Fatal("rotation of a missing directory must fail")
+	if n, err := s.rotateBackups(ctx, missingDir); err != nil || n != 0 {
+		t.Fatalf("rotation of a missing directory: %d %v", n, err)
 	}
 }
 
