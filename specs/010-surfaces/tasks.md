@@ -10,3 +10,11 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SF-NFR-20 — verified (Keyboard-only walkthrough and axe-core WCAG 2.1 A/AA checks on every screen (CI job web-e2e); EN/RU dictionary and status glyphs unit-tested.)
 - [x] SF-T-31 — verified (Source, Mapping, Case and Recovery are reviewed keyboard-only against the real API, engine and lab fixture on an internal Docker network (CI job web-e2e).)
 - [x] SF-T-32 — verified (Parity across REST, CLI, SDKs and MCP runs in the CI job parity (just parity-test), not in just test.)
+
+## Review and approval parity, Content-Security-Policy
+
+- [x] Compare the review/approval flows of REST (`internal/api/api.go`), CLI (`cmd/cli`) and the console; list the gaps (SF-FR-33, SF-FR-34).
+- [x] Failing tests first: `apps/web/lib/web.test.ts` review logic, `internal/api/webcsp_test.go`, `apps/web-e2e/tests/keyboard-approvals.spec.ts`.
+- [x] Console: match-candidate accept/reject, gap attestation request/approve and close, source spec revision approval, schedule create/approve/revoke, finding disposition, experiment approve/reject/run; four-eyes refusals explained; EN/RU strings (SF-FR-33, SF-NFR-20).
+- [x] Keyboard-only e2e with axe-core for each new flow, including a four-eyes refusal (SF-T-31).
+- [x] Per-page hashed `script-src` without `'unsafe-inline'`; strict policy for API and non-HTML responses; e2e fails on any CSP violation (SF-NFR-20).
