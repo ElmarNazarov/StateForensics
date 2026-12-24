@@ -2,11 +2,11 @@
 # then maintained by hand; `just spec-check` validates every reference.
 # Statuses: planned, specified, ready, implemented, verified, accepted, blocked.
 # `verified` = the listed tests/evidence pass locally or in the CI of the merged pull requests
-# (reviewed 2026-12-22). SD-06 and SD-12 also rest on the hosting settings of main, read from
-# the GitHub API on 2026-12-22. Nothing is `accepted`: that requires independent acceptance (SD-08).
-# Counts (2026-12-22): 108 requirements; verified 95, implemented 11, planned 2, accepted 0.
+# (reviewed 2026-12-24). SD-06, SD-11 and SD-12 also rest on the hosting settings of main, read from
+# the GitHub API on 2026-12-24. Nothing is `accepted`: that requires independent acceptance (SD-08).
+# Counts (2026-12-24): 108 requirements; verified 94, implemented 12, planned 2, accepted 0.
 master_sha256: d14602be51e7dee21cac84c0f9db3482136fa34e376ae2742cc57c882a8d48cb
-verified_on: '2026-12-22'
+verified_on: '2026-12-24'
 requirements:
 - id: SF-FR-01
   feature: 002-auth-tenancy
@@ -94,6 +94,11 @@ requirements:
   - internal/sources/egress_test.go::TestHTTPNextLinkSchemeDowngradeRefused
   - internal/sources/sources_test.go::TestODataFollowsDeltaLink
   - internal/sources/sources_test.go::TestRESTFollowsDeltaLink
+  - internal/sources/rest_delta_test.go::TestRESTSendsOpaqueDeltaTokenAsQueryParam
+  - internal/sources/rest_delta_test.go::TestRESTSendsOpaqueDeltaTokenAsHeader
+  - internal/sources/rest_delta_test.go::TestRESTDeltaTokenNeedsDeclaration
+  - internal/service/validate_test.go::TestValidateSpecChecksRESTDeltaDeclaration
+  - internal/sources/http_page_test.go::TestHTTPPageWithoutCollectionIsGap
 - id: SF-FR-06
   feature: 003-sources-ingest
   status: verified
@@ -105,6 +110,10 @@ requirements:
   - internal/service/ingest_state_test.go::TestStreamingSourceStaysPolledAfterQuarantineAndReadError
   - internal/daemon/daemon_test.go::TestConnectorKeepsPollingFailedStreamingSources
   - internal/daemon/daemon_test.go::TestConnectorPollsEveryStreamingSource
+  - internal/sources/stream_debezium_test.go::TestDebeziumEventIDIgnoresEnvelopeAndOffset
+  - internal/sources/stream_debezium_test.go::TestDebeziumTransactionMetadataIsBoundary
+  - internal/sources/debezium_live_test.go::TestDebeziumLiveChangeEvents
+  note: 'Debezium PostgreSQL change events are read live (PostgreSQL 17, Debezium 3.3 on Kafka Connect, Redpanda) by TestDebeziumLiveChangeEvents in the CI job stream-live, which passed on main on 2026-12-24 (ci run 51641225837); stream-live is not a required check. The Debezium MySQL envelope is tested with fixtures only.'
 - id: SF-FR-07
   feature: 003-sources-ingest
   status: verified
@@ -122,7 +131,8 @@ requirements:
   - internal/sources/egress_test.go::TestSQLAndRabbitHostsMustBeAllowlisted
   - internal/service/webhook_test.go::TestWebhookBatchesUseMonotonicRevision
   - internal/sources/kafka_live_test.go::TestKafkaLiveReadOnlyResume
-  note: Kafka reads run against a single-node Redpanda broker in the CI job team-profile (TestKafkaLiveReadOnlyResume); RabbitMQ and Debezium are tested with fixtures only.
+  - internal/sources/rabbit_live_test.go::TestRabbitLiveMirrorReadOnly
+  note: 'Kafka reads run against a single-node Redpanda broker in the CI job team-profile (TestKafkaLiveReadOnlyResume). RabbitMQ mirror-queue reads run against RabbitMQ 4.0 in the CI job stream-live (TestRabbitLiveMirrorReadOnly), which passed on main on 2026-12-24; stream-live is not a required check.'
 - id: SF-FR-08
   feature: 004-canonical-semantics
   status: verified
@@ -302,7 +312,7 @@ requirements:
   - crates/diff/tests/reconcile.rs::child_change_keeps_window_open_and_adds_evidence
 - id: SF-FR-18
   feature: 006-reconciliation
-  status: verified
+  status: implemented
   acceptance_tests:
   - SF-T-17
   tests:
@@ -324,6 +334,7 @@ requirements:
   - internal/service/knowledge_time_test.go::TestKnownAtReproducesWhatWasKnown
   - internal/service/knowledge_time_test.go::TestGapHistoryAsOfKnowledgeTime
   - crates/engine/tests/dispatch.rs::declared_offset_order_wins_over_event_time
+  note: 'Late events revise versioned findings, checkpoints and retries are bounded, and declared offsets order changes before time. Not incremental per entity: each reconciliation is a job that re-evaluates the source ledgers up to its cutoff, and ingest does not recompute only the affected entities (specification section 8.3, streaming incremental keyed projection). The deviation is recorded in docs/guides/known-limits.md.'
 - id: SF-FR-19
   feature: 007-evidence-investigation
   status: verified
@@ -679,7 +690,9 @@ requirements:
   - specs/016-team-profile/spec.md
   - scripts/dev/helm-kind.sh
   - deploy/helm/ci/
-  note: 'Worker pools, quotas (with refusal, deferral and usage metrics), separate lab workers, Kafka and an optional ClickHouse index are tested (CI job team-profile against single-node Redpanda and ClickHouse containers). The Helm chart with team quotas is installed on a single-node kind cluster in the CI job helm-kind; it has not been installed on a multi-node or production cluster.'
+  - scripts/dev/helm-multinode.sh
+  - benchmarks/results/helm-multinode-20261224T123232Z.json
+  note: 'Worker pools, quotas (with refusal, deferral and usage metrics), separate lab workers, Kafka and an optional ClickHouse index are tested (CI job team-profile against single-node Redpanda and ClickHouse containers). The Helm chart is installed on a single-node kind cluster (CI job helm-kind) and on a multi-node kind cluster with Calico, core and lab node pools and a node-loss drill (CI job helm-multinode, benchmarks/results/helm-multinode-20261224T123232Z.json). kind runs on one Docker host; no production cluster.'
 - id: SF-FR-40
   feature: 012-operations-release
   status: implemented
@@ -693,12 +706,19 @@ requirements:
   note: 'Tag-triggered pipeline (archives, SBOMs, checksums, cosign keyless signatures, draft release) is prepared but has never run: no tag has been pushed. The workflow file passes actionlint. Tagging and publishing need owner authority (SD-11).'
 - id: SF-NFR-01
   feature: 012-operations-release
-  status: implemented
+  status: verified
   evidence:
-  - benchmarks/results/nfr01-scale-100000-20261221T195747Z.json
-  - benchmarks/results/nfr01-scale-500000-20261221T200034Z.json
-  - benchmarks/results/nfr01-scale-500000-20261221T200034Z.md
-  note: 'Measured 100k rows (and 500k rows: 150.9 s parse+match+compare, exact coverage 1.0) on 8 CPUs / 15.6 GiB. The 1M-row run ran out of memory on that host, so the target is MEASURED_MISSED on this machine and not measured on the 8 vCPU / 32 GiB reference machine.'
+  - benchmarks/results/nfr01-scale-1000000-20261224T153549Z.json
+  - benchmarks/results/nfr01-scale-1000000-20261224T153549Z.md
+  - benchmarks/results/nfr01-scale-1000000-20261224T125330Z.json
+  - benchmarks/results/nfr01-scale-1000000-20261224T125330Z.md
+  - benchmarks/results/nfr01-scale-500000-20261224T124948Z.json
+  - benchmarks/results/nfr01-scale-250000-20261224T124803Z.json
+  - benchmarks/results/nfr01-scale-100000-20261224T124711Z.json
+  tests:
+  - crates/engine/tests/pipeline_golden.rs
+  - internal/service/reconcile_golden_test.go
+  note: 'Met on a host smaller than the reference (8 CPUs, container memory limit 12 GiB on a 15.6 GiB host; the reference is 8 vCPU / 32 GiB): 1M rows per side, parse + exact match + compare 173.6 s (nfr01-scale-1000000-20261224T153549Z; an earlier run under higher host load 197.2 s, nfr01-scale-1000000-20261224T125330Z), target 600 s; exact-match coverage 999000/999000, 1000/1000 planted mismatches found, peak RSS of service and engine together 7.3 GiB. Synthetic data, one local node, file metadata store; not run on the reference machine itself.'
 - id: SF-NFR-02
   feature: 005-identity-matching
   status: verified
@@ -728,10 +748,21 @@ requirements:
   - crates/match/src/lib.rs::deterministic_digest
 - id: SF-NFR-06
   feature: 006-reconciliation
-  status: verified
+  status: implemented
   evidence:
-  - benchmarks/results/
-  note: Measured on the synthetic suite only (0 false CONFIRMED, 0 false LAB_VERIFIED); committed artifact benchmarks/results/sfbench-all-20261219T112024Z.json.
+  - benchmarks/results/sfbench-all-20261224T153115Z.json
+  - benchmarks/results/sfbench-all-20261224T153115Z.md
+  - benchmarks/results/sfbench-unseen-20261222T094354Z.json
+  - benchmarks/results/sfbench-unseen-post-fix-20261224T125227Z.json
+  - benchmarks/results/sfbench-unseen-post-fix-20261224T125227Z.md
+  - benchmarks/results/sfbench-unseen-v2-20261224T122509Z.json
+  - benchmarks/results/sfbench-unseen-v2-post-fix-20261224T125256Z.json
+  - benchmarks/results/sfbench-unseen-v2-post-fix-20261224T125256Z.md
+  - benchmarks/unseen-holdout.lock
+  - benchmarks/unseen-v2-holdout.lock
+  - docs/bench/unseen-holdout.md
+  - docs/bench/unseen-holdout-v2.md
+  note: 'Zero false definitive verdicts is met on the generated suite only: 104 cases, 0 false CONFIRMED, 0 false LAB_VERIFIED (sfbench-all-20261224T153115Z). It is not met on the curated hand-authored unseen holdouts: v1 blind 8/49 false definitive, latest post-fix run 3/32, all on case U-11, labelled not knowable from its inputs (0/29 on the knowable subset; sfbench-unseen-post-fix-20261224T125227Z); v2 blind 8/68, post-fix 1/61 on case V-06, labelled not knowable (0/59 knowable; sfbench-unseen-v2-post-fix-20261224T125256Z). Post-fix runs are not blind. The specification does not exclude not-knowable cases, so verified needs U-11 and V-06 resolved or an owner decision that puts them out of scope.'
   tests:
   - benchmarks/sfbench/score_test.go::TestScoreCaseNeverAssumesMatchedAndCountsUnexpectedFindings
   - benchmarks/sfbench/score_test.go::TestSummarizeCountsUnexpectedVerdictsAsFalsePositives
@@ -771,7 +802,14 @@ requirements:
   - benchmarks/results/sfbench-unseen-post-fix-20261222T101425Z.json
   - benchmarks/results/sfbench-unseen-post-fix-20261222T101425Z.md
   - docs/bench/unseen-holdout.md
-  note: 'Cause target measured on the generated holdout (same generator templates, other seeds). Unseen-failure holdout (30 hand-authored cases in 10 families the generator does not produce, locked before the first run, written in-project, not externally): blind run false definitive 8/49 (16.3 %; 5/44 on the knowable subset), CONFIRMED precision 0.615, recall 0.533; cause 3/5 abstained, 0 unsupported. After fixing the defects it found: 0/38 false definitive on the knowable subset (3/43 overall, all on the not-knowable U-11); that re-run is not blind.'
+  - benchmarks/unseen-v2-holdout.lock
+  - benchmarks/results/sfbench-unseen-v2-20261224T122509Z.json
+  - benchmarks/results/sfbench-unseen-v2-20261224T122509Z.md
+  - benchmarks/results/sfbench-unseen-v2-post-fix-20261224T125256Z.json
+  - benchmarks/results/sfbench-unseen-v2-post-fix-20261224T125256Z.md
+  - benchmarks/results/sfbench-all-20261224T153115Z.json
+  - docs/bench/unseen-holdout-v2.md
+  note: 'The cause target is met on generator-family faults only: cause 20/20 where the evidence supports one, on the generated cases including the locked generated holdout (same templates, other seeds; sfbench-all-20261224T153115Z). The hand-authored unseen holdouts (written in-project, locked before their first run) check abstention, not supported causes: v1 (30 cases) abstained on 3/5 abstain-labelled focus entities (2 had no stored finding), v2 (39 cases) on 3/3, with no unsupported cause in either. Their verdict results are under SF-NFR-06 (v1 blind 8/49 false definitive, v2 blind 8/68).'
   tests:
   - benchmarks/sfbench/score_test.go::TestScoreCaseNeverAssumesMatchedAndCountsUnexpectedFindings
   - benchmarks/sfbench/score_test.go::TestSummarizeCountsUnexpectedVerdictsAsFalsePositives
@@ -808,7 +846,9 @@ requirements:
   evidence:
   - benchmarks/results/replay-all-20261221T201706Z.json
   - benchmarks/results/replay-all-20261221T201706Z.md
-  note: 'Measured on the synthetic benchmark corpus: 105/105 exportable findings exported and certified by a fresh offline replay (target >= 95%); the demo case replays in examples/erp-demo/run.sh.'
+  - benchmarks/results/replay-all-20261224T153115Z.json
+  - benchmarks/results/replay-all-20261224T153115Z.md
+  note: 'Measured on the synthetic benchmark corpus with the current engine: 127/127 exportable findings exported and certified by a fresh offline replay (replay-all-20261224T153115Z; earlier 105/105, replay-all-20261221T201706Z), target >= 95%; the demo case replays in examples/erp-demo/run.sh.'
 - id: SF-NFR-12
   feature: 009-bundles-replay
   status: verified
@@ -836,7 +876,9 @@ requirements:
   evidence:
   - benchmarks/results/
   - scripts/dev/deploy-check.sh
-  note: SQL READ ONLY runs against live PostgreSQL and MySQL (CI job sql-live) and the Compose lab network is probed at runtime (CI job lab-isolation). The Helm NetworkPolicy is checked as rendered only, not enforced on a live cluster.
+  - scripts/dev/helm-multinode.sh
+  - benchmarks/results/helm-multinode-20261224T123232Z.json
+  note: 'SQL READ ONLY runs against live PostgreSQL and MySQL (CI job sql-live) and the Compose lab network is probed at runtime (CI job lab-isolation). The Helm NetworkPolicy is enforced on a multi-node kind cluster with Calico (CI job helm-multinode): 26/26 probes as expected; the lab and the lab workers reach neither the connector, the API, a source endpoint nor the internet, and lab workers get no source credentials (helm-multinode-20261224T123232Z.json). kind on one Docker host, not a production cluster.'
 - id: SF-NFR-14
   feature: 002-auth-tenancy
   status: verified
@@ -902,24 +944,32 @@ requirements:
   evidence:
   - benchmarks/results/sfops-20261221T192838Z.json
   - benchmarks/results/sfops-20261221T192838Z.md
-  note: Measured max 31.1 s over 3 trials (target 300 s) with production lease and reaper timings, one handler run per job, on the file store.
+  - benchmarks/results/helm-multinode-20261224T123232Z.json
+  - benchmarks/results/helm-multinode-20261224T123232Z.log
+  - scripts/dev/helm-multinode.sh
+  note: 'Measured max 31.1 s over 3 trials (target 300 s) with production lease and reaper timings, one handler run per job, on the file store (sfops-20261221T192838Z). Multi-node: on a kind cluster (1 control plane, 3 workers, PostgreSQL store) the core node running an in-flight ingest job was killed; the reaper re-queued the job, it finished on a surviving node, and all 6 jobs succeeded 99 s after the kill (helm-multinode-20261224T123232Z). The CI job helm-multinode repeats this on every run but is not a required check; kind nodes share one Docker host.'
 - id: SF-NFR-18
   feature: 012-operations-release
   status: implemented
   tests:
   - internal/service/lifecycle_test.go::TestScheduledBackupRotatesAndRestores
   - internal/service/lifecycle_test.go::TestPGScheduledBackupRestore
+  - internal/backupstore/backupstore_test.go
+  - internal/service/backuptarget_test.go
   evidence:
+  - benchmarks/results/nfr18-backup-pg-s3-20261224T122734Z.json
+  - benchmarks/results/nfr18-backup-pg-s3-20261224T122734Z.md
   - benchmarks/results/sfops-20261221T192838Z.json
   - benchmarks/results/sfops-20261221T192838Z.md
-  note: 'Measured only on a small file-store dataset (3000 documents, 1000 CAS objects): backup 3.9 s, restore 1.9 s, RPO bound 604 s, restored state compares equal. PostgreSQL, S3 and reference-size datasets are not measured.'
+  note: 'Measured on PostgreSQL with an S3 CAS and an S3 backup bucket at 5, 10 and 25 % of a declared reference dataset (the specification states no backup size; declared from the SF-NFR-01 workload): at 25 % (500k ledger events) backup 11.3 s, restore into a fresh deployment 81.2 s, RPO bound 611 s, digests equal and audit chain verified; PASS at every measured point (nfr18-backup-pg-s3-20261224T122734Z). At the full reference size RPO 652 s and RTO 425 s are extrapolated from those points, not measured. Limits: the restore holds the metadata snapshot in memory (peak heap 1.7 GiB at 25 %, extrapolated about 8 GiB at full size); one Docker host; the RPO bound assumes the backup target survives the deployment.'
 - id: SF-NFR-19
   feature: 012-operations-release
-  status: implemented
+  status: verified
   evidence:
-  - benchmarks/results/coverage-20261221.json
+  - benchmarks/results/coverage-20261224.json
   - scripts/coverage/summarize.py
-  note: 'Measured: critical engine set 90.5% (target 85%), Rust 91.3%, web 99.3%, Python 87.0%, but Go overall 71.0%. Verified only if the critical-set mapping in scripts/coverage/summarize.py is accepted as the scope of the target.'
+  - scripts/coverage/floors.json
+  note: 'Measured (coverage-20261224.json, just coverage-record): critical engine set 92.84 % (target 85 %), Go 93.29 %, Rust 91.85 %, web 99.44 %, Python 87.30 %. Every component is above the target, so the result no longer depends on the critical-set mapping. The CI job coverage enforces the regression floors in scripts/coverage/floors.json (critical 89, Go 90, Rust 90, Python 86, web 95).'
 - id: SF-NFR-20
   feature: 010-surfaces
   status: verified
@@ -956,13 +1006,16 @@ requirements:
   - scripts/dev/compose-clean-install.sh
   - scripts/dev/helm-kind.sh
   - deploy/helm/ci/
-  note: 'Fresh-clone install recorded by the maintainers (benchmarks/results/clean-install-20261221.json); the README Compose team install from a fresh checkout runs in the CI job compose-clean-install, and the Helm chart is installed on a single-node kind cluster in the CI job helm-kind. No independent clean install by another person yet; no multi-node or production cluster.'
+  - scripts/dev/helm-multinode.sh
+  note: 'Fresh-clone install recorded by the maintainers (benchmarks/results/clean-install-20261221.json); the README Compose team install from a fresh checkout runs in the CI job compose-clean-install; the Helm chart is installed on a single-node kind cluster (CI job helm-kind) and on a multi-node kind cluster with Calico (CI job helm-multinode). No independent clean install by another person yet; no production cluster.'
 - id: SD-01
   feature: 001-governance
-  status: verified
+  status: implemented
   evidence:
   - docs/specifications/MASTER_REVISION.md
   - .specify/memory/constitution.md
+  - specs/001-governance/decisions.md
+  note: 'The master specification (edition 1.0-draft.1, checksum in MASTER_REVISION.md, including the section 2 support matrix) and the constitution are approved by the owner; recorded on the owner''s written instruction of 2026-12-24 (specs/001-governance/decisions.md). Not verified: SD-01 asks for approval before production implementation, and this approval was recorded afterwards; it rests on a written instruction, with no signature, and the record does not show that the owner reviewed the text itself.'
 - id: SD-02
   feature: 001-governance
   status: verified
@@ -1002,7 +1055,7 @@ requirements:
   evidence:
   - .github/pull_request_template.md
   - docs/guides/spec-process.md
-  note: 'The PR template asks for IDs, tests, security impact and evidence. main is protected (checked via the GitHub API on 2026-12-22): required checks spec, rust, go, sql-live, postgres, python, web, web-e2e, parity, lint, supply-chain, coverage, audit, lab-isolation, team-profile and image; no force-push or deletion; conversation resolution required. No approving review is required while there is a single maintainer, and the rules are not enforced for administrators; independent review is SD-08.'
+  note: 'The PR template asks for IDs, tests, security impact and evidence. main is protected (checked via the GitHub API on 2026-12-24): 24 required checks (spec, rust, go, sql-live, postgres, python, web, web-e2e, parity, lint, supply-chain, coverage, audit, lab-isolation, team-profile, image, suites, layout, compose-clean-install, secret-scan, alerts, helm-kind, cli-windows, sdd); no force-push or deletion; conversation resolution required. No approving review is required while there is a single maintainer, and the rules are not enforced for administrators; independent review is SD-08.'
 - id: SD-07
   feature: 001-governance
   status: verified
@@ -1013,7 +1066,9 @@ requirements:
 - id: SD-08
   feature: 001-governance
   status: planned
-  note: Independent acceptance and review have not happened.
+  evidence:
+  - docs/reviews/2026-12-24-independent-ai-audits.md
+  note: 'Independent human acceptance has not happened, and self-review cannot satisfy SD-08. Two independent AI-assisted audits of the specification against main (2026-12-24, base 298e8f9) are recorded as review evidence with the disposition of their findings (docs/reviews/2026-12-24-independent-ai-audits.md); they are not acceptance. Remaining for a human reviewer: check each mandatory ID against its evidence, mark it accepted or record a gap, and confirm that no failing test is skipped in the mandatory scope.'
 - id: SD-09
   feature: 001-governance
   status: planned
@@ -1029,13 +1084,19 @@ requirements:
   - docs/rfcs/README.md
   - docs/rfcs/0000-template.md
   - docs/rfcs/0001-lease-queue-instead-of-temporal.md
-  note: 'Fixes are traced to requirement IDs (traceability.yaml, ADR-0003, the PR template and the requirement-ID rule of the sdd workflow). The RFC process is documented in docs/rfcs (when an RFC is needed, lifecycle, numbering, requirement links) and the PR template asks for the RFC link. RFC 0001 is proposed and awaits the owner''s decision; no RFC has been accepted yet.'
+  - specs/001-governance/decisions.md
+  note: 'Fixes are traced to requirement IDs (traceability.yaml, ADR-0003, the PR template and the requirement-ID rule of the sdd workflow). The RFC process is documented in docs/rfcs and the PR template asks for the RFC link. RFC 0001 (lease queue instead of Temporal) is accepted by the owner on 2026-12-24, recorded on the owner''s written instruction; it documents a decision already in the code, so for this change the RFC followed the implementation instead of preceding it.'
 - id: SD-11
   feature: 001-governance
   status: verified
   evidence:
   - AGENTS.md
-  note: AGENTS.md limits AI agents to the permitted scope; they send no secrets and create no remote PRs, pushes or releases without explicit authority.
+  - CONTRIBUTING.md
+  - .github/workflows/release.yml
+  - .gitleaks.toml
+  - scripts/dev/secret-scan.sh
+  - .github/workflows/ci.yml
+  note: 'Policy: AGENTS.md and CONTRIBUTING.md limit AI agents and contributors to the permitted scope (no secrets in fixtures, prompts, logs or commits; no remote PRs, pushes or releases without explicit authority). Hosting controls (GitHub API, 2026-12-24): main requires 24 status checks, among them secret-scan (full-history secret scan) and sdd; force-push and deletion are refused; conversations must be resolved; the release workflow runs only from a pushed tag. Limit: protection is not enforced for administrators and needs no approving review, so a session using the owner''s credentials is held back by policy and the operator''s tool permissions, not by a hosting control.'
 - id: SD-12
   feature: 001-governance
   status: verified
@@ -1470,4 +1531,5 @@ requirements:
   - scripts/dev/compose-clean-install.sh
   - scripts/dev/helm-kind.sh
   - deploy/helm/stateforensics/templates/tests/api-health.yaml
-  note: 'Compose clean install from a fresh checkout (CI job compose-clean-install) and Helm install with helm test on a single-node kind cluster (CI job helm-kind); fresh-clone record by the maintainers in benchmarks/results/clean-install-20261221.json. Missing: an independent install by another person and a signed release (no tag pushed; SD-11).'
+  - scripts/dev/helm-multinode.sh
+  note: 'Compose clean install from a fresh checkout (CI job compose-clean-install); Helm install with helm test on a single-node kind cluster (CI job helm-kind) and on a multi-node kind cluster (CI job helm-multinode); fresh-clone record by the maintainers in benchmarks/results/clean-install-20261221.json. Missing: an independent install by another person and a signed release (no tag pushed; SD-11).'
