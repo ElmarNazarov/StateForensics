@@ -1,0 +1,232 @@
+{
+  "kind": "measured",
+  "requirement": "SF-NFR-19",
+  "target_percent": 85.0,
+  "metric": {
+    "rust": "line coverage, cargo-llvm-cov (workspace tests)",
+    "go": "statement coverage, go test -coverpkg=./cmd/...,./internal/... with the PostgreSQL contract tests (union over test binaries)",
+    "web": "line coverage of modules loaded by apps/web lib tests (node --experimental-test-coverage)",
+    "python": "statement coverage, coverage.py over ai/src and sdk/python/src"
+  },
+  "critical": {
+    "definition": {
+      "rust:canonical": "canonical values and digests every rule and match depends on",
+      "rust:diff": "authority registry, invariant DSL and reconciliation rules",
+      "rust:match": "identity resolution (match)",
+      "rust:graph": "evidence graph, timeline and hypotheses",
+      "rust:plan": "recovery action registry, policy and verification oracle",
+      "go:internal/auth": "access policy (RBAC, scopes, project isolation)",
+      "go:internal/storage": "ingest ledger, audit chain and persistence"
+    },
+    "covered": 6142,
+    "total": 6616,
+    "percent": 92.84,
+    "meets_target": true
+  },
+  "components": {
+    "go": {
+      "covered": 14617,
+      "total": 15669,
+      "percent": 93.29
+    },
+    "python": {
+      "covered": 447,
+      "total": 512,
+      "percent": 87.3
+    },
+    "rust": {
+      "covered": 5508,
+      "total": 5997,
+      "percent": 91.85
+    },
+    "web": {
+      "covered": 1061,
+      "total": 1067,
+      "percent": 99.44
+    }
+  },
+  "units": {
+    "go:cmd/api": {
+      "covered": 58,
+      "total": 75,
+      "percent": 77.33
+    },
+    "go:cmd/cli": {
+      "covered": 1091,
+      "total": 1134,
+      "percent": 96.21
+    },
+    "go:cmd/connector": {
+      "covered": 14,
+      "total": 20,
+      "percent": 70.0
+    },
+    "go:cmd/labsvc": {
+      "covered": 15,
+      "total": 22,
+      "percent": 68.18
+    },
+    "go:cmd/mcp": {
+      "covered": 92,
+      "total": 114,
+      "percent": 80.7
+    },
+    "go:cmd/worker": {
+      "covered": 21,
+      "total": 33,
+      "percent": 63.64
+    },
+    "go:internal/analytics": {
+      "covered": 156,
+      "total": 162,
+      "percent": 96.3
+    },
+    "go:internal/api": {
+      "covered": 804,
+      "total": 857,
+      "percent": 93.82
+    },
+    "go:internal/auth": {
+      "covered": 208,
+      "total": 222,
+      "percent": 93.69
+    },
+    "go:internal/cas": {
+      "covered": 133,
+      "total": 143,
+      "percent": 93.01
+    },
+    "go:internal/client": {
+      "covered": 92,
+      "total": 93,
+      "percent": 98.92
+    },
+    "go:internal/daemon": {
+      "covered": 201,
+      "total": 219,
+      "percent": 91.78
+    },
+    "go:internal/domain": {
+      "covered": 13,
+      "total": 13,
+      "percent": 100.0
+    },
+    "go:internal/engine": {
+      "covered": 48,
+      "total": 48,
+      "percent": 100.0
+    },
+    "go:internal/lab": {
+      "covered": 625,
+      "total": 661,
+      "percent": 94.55
+    },
+    "go:internal/lab/sdk": {
+      "covered": 165,
+      "total": 166,
+      "percent": 99.4
+    },
+    "go:internal/mcpserver": {
+      "covered": 224,
+      "total": 231,
+      "percent": 96.97
+    },
+    "go:internal/plugins": {
+      "covered": 687,
+      "total": 706,
+      "percent": 97.31
+    },
+    "go:internal/plugins/plugintest": {
+      "covered": 27,
+      "total": 32,
+      "percent": 84.38
+    },
+    "go:internal/runtime": {
+      "covered": 238,
+      "total": 251,
+      "percent": 94.82
+    },
+    "go:internal/service": {
+      "covered": 6418,
+      "total": 6855,
+      "percent": 93.63
+    },
+    "go:internal/sources": {
+      "covered": 1508,
+      "total": 1724,
+      "percent": 87.47
+    },
+    "go:internal/storage": {
+      "covered": 1512,
+      "total": 1601,
+      "percent": 94.44
+    },
+    "go:internal/telemetry": {
+      "covered": 236,
+      "total": 253,
+      "percent": 93.28
+    },
+    "go:internal/telemetry/telemetrytest": {
+      "covered": 31,
+      "total": 34,
+      "percent": 91.18
+    },
+    "python:ai": {
+      "covered": 303,
+      "total": 335,
+      "percent": 90.45
+    },
+    "python:sdk": {
+      "covered": 144,
+      "total": 177,
+      "percent": 81.36
+    },
+    "rust:artifact": {
+      "covered": 414,
+      "total": 451,
+      "percent": 91.8
+    },
+    "rust:canonical": {
+      "covered": 515,
+      "total": 576,
+      "percent": 89.41
+    },
+    "rust:diff": {
+      "covered": 775,
+      "total": 878,
+      "percent": 88.27
+    },
+    "rust:engine": {
+      "covered": 672,
+      "total": 753,
+      "percent": 89.24
+    },
+    "rust:graph": {
+      "covered": 1346,
+      "total": 1421,
+      "percent": 94.72
+    },
+    "rust:match": {
+      "covered": 722,
+      "total": 755,
+      "percent": 95.63
+    },
+    "rust:plan": {
+      "covered": 1064,
+      "total": 1163,
+      "percent": 91.49
+    },
+    "web:lib": {
+      "covered": 1061,
+      "total": 1067,
+      "percent": 99.44
+    }
+  },
+  "measured_at": "2026-12-24T12:45:34Z",
+  "environment": {
+    "summarizer": "python 3.12.16 (x86_64)",
+    "toolchains": "rust:1.100-trixie + cargo-llvm-cov 0.9.4, golang:1.27, node:22-bookworm, python:3.12-slim + coverage 7.18.0",
+    "command": "just coverage-record",
+    "source_revision": "c7d5fa1"
+  }
+}

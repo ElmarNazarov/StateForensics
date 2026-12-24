@@ -106,18 +106,6 @@ func bundleTokens(t *testing.T, owner harness.Client, project, bundle string) []
 	return out
 }
 
-// SF-T-33 (cross-project lab attack), SF-T-01, SF-NFR-14: a user of project B walks every
-// route of the API that names a project, a job, a token or a bundle, with project A's real
-// (leaked) ids in every path parameter and every id swapped for every other (guessed ids of
-// the wrong kind), on A's paths and on B's own, with and without a body that carries A's ids.
-// Every request on A's paths is refused as not found (or exactly as for a project that does
-// not exist), no response anywhere carries an A id
-// or A's data, and A's objects, jobs and ledger are byte-for-byte unchanged afterwards. The
-// route list comes from the router itself, so a new route is attacked without editing this
-// test.
-// randomRefRe matches the per-request random references of a problem+json answer.
-var randomRefRe = regexp.MustCompile(`"(request_id|correlation_ref)":"[A-Za-z0-9_]*"`)
-
 func TestCrossProjectAttackOnEveryRoute(t *testing.T) {
 	w := harness.New(t)
 	alice, bob, carol := w.Client(t, "alice"), w.Client(t, "bob"), w.Client(t, "carol")
@@ -248,11 +236,9 @@ func TestCrossProjectAttackOnEveryRoute(t *testing.T) {
 					if !strings.Contains(route, "{project}") && code >= 200 && code < 300 {
 						t.Errorf("%s with the victim's id succeeded: %d %.200s", label, code, raw)
 					}
-					// request_id and correlation_ref are random per request and carry no data;
-					// a business key such as 10482 can occur in their hex by chance.
-					scan := randomRefRe.ReplaceAll(raw, []byte(`"$1":""`))
+					scanned := withoutRandomIDs(raw)
 					for _, n := range needles {
-						if n != "" && bytes.Contains(scan, []byte(n)) {
+						if n != "" && bytes.Contains(scanned, []byte(n)) {
 							t.Errorf("%s leaks %q: %.300s", label, n, raw)
 							break
 						}
@@ -295,4 +281,26 @@ func mustRaw(t *testing.T, c harness.Client, method, path string) []byte {
 		t.Fatalf("%s %s: %d %s", method, path, code, raw)
 	}
 	return raw
+}
+
+// randomIDs matches the per-request random identifiers of a response (request id and
+// correlation reference, hex). They carry no project data, but a short numeric needle such as
+// a business key can occur in them by chance: the leak scan ignores their values.
+var randomIDs = regexp.MustCompile(`"(request_id|correlation_ref)"\s*:\s*"[^"]*"`)
+
+func withoutRandomIDs(raw []byte) []byte {
+	return randomIDs.ReplaceAll(raw, []byte(`"$1":""`))
+}
+
+// A numeric needle inside a random request id is no leak; the same value in any other field
+// still is.
+func TestLeakScanIgnoresRandomRequestIDs(t *testing.T) {
+	noise := []byte(`{"code":"NOT_FOUND","request_id":"req_ab41b710482e0eb5","correlation_ref":"10482aa"}`)
+	if bytes.Contains(withoutRandomIDs(noise), []byte("10482")) {
+		t.Fatalf("random ids still scanned: %s", withoutRandomIDs(noise))
+	}
+	leak := []byte(`{"detail":"order 10482","request_id":"req_0"}`)
+	if !bytes.Contains(withoutRandomIDs(leak), []byte("10482")) {
+		t.Fatalf("a value outside the random ids must still be found: %s", withoutRandomIDs(leak))
+	}
 }

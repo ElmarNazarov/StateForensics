@@ -1,8 +1,8 @@
 {
-  "_comment": "Regression floors (percent) from the recorded baseline (benchmarks/results/coverage-*.json) minus about one point. Raise them when coverage improves. The SF-NFR-19 target (85% on the critical set) is reported separately in the summary.",
+  "_comment": "Regression floors (percent) from the recorded baseline (benchmarks/results/coverage-*.json) minus about one point (Go: about three, so new code can land with its own tests before the floor is raised again). Raise them when coverage improves. The SF-NFR-19 target (85% on the critical set) is reported separately in the summary.",
   "critical": 89,
   "components": {
-    "go": 70,
+    "go": 90,
     "python": 86,
     "rust": 90,
     "web": 95

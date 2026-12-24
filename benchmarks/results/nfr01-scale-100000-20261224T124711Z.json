@@ -1,0 +1,135 @@
+{
+  "benchmark": "sfperf scale",
+  "environment": {
+    "goos": "linux",
+    "goarch": "amd64",
+    "cpus_visible": 20,
+    "cgroup_cpu_limit": "8.00 CPUs",
+    "cpu_model": "Intel(R) Core(TM) Ultra 7 265KF",
+    "host_memory_bytes": 16767426560,
+    "cgroup_memory_limit": "12.0 GiB",
+    "kernel": "6.18.33.2-microsoft-standard-WSL2",
+    "go": "go1.27.5",
+    "engine_version": "0.9.0",
+    "commit": "98686be",
+    "go_image": "golang:1.27",
+    "rust_image": "rust:1.100-trixie",
+    "metadata_store": "file (local personal mode)",
+    "loadavg_at_start": "3.37 8.70 12.52"
+  },
+  "gates": {
+    "SF-NFR-01": {
+      "measured_s": 17.362600426,
+      "target": "parse+exact match+compare of 100000 rows per side \u003c= 10m0s on 8 vCPU / 32 GiB",
+      "verdict": "NOT_JUDGED (scaling point below 1,000,000 rows per side)"
+    },
+    "SF-NFR-07": {
+      "measured": 1,
+      "target": "exact-match ground-truth positive coverage \u003e= 95% on declared deterministic keys",
+      "verdict": "MEASURED_MET"
+    }
+  },
+  "generated_at": "2026-12-24T12:47:11Z",
+  "method": "File import (jsonl-v1, pages of 5000 through sf-engine normalize) into the local file ledger, then one reconciliation (ledger stream → sf-engine pipeline: identity, exact composite-key match, projection, invariant compare → findings stored). Wall-clock per stage; data generation excluded. Resident memory of the benchmark process (service + harness) and of its sf-engine child processes sampled every 50 ms, peak per phase; benchmark_process is the getrusage maximum.",
+  "requirement": "SF-NFR-01",
+  "result": {
+    "categories": {
+      "CONFIRMED_MISMATCH": 100,
+      "MATCHED": 99900
+    },
+    "confirmed": 100,
+    "events_ingested": [
+      100000,
+      100000
+    ],
+    "exact_match_coverage": 1,
+    "expected_confirmed": 100,
+    "expected_matched": 99900,
+    "generate_s_excluded": 0.350233451,
+    "input_bytes": {
+      "erp": 11779612,
+      "warehouse": 16568506
+    },
+    "matched": 99900,
+    "mismatch_every": 1000,
+    "parse_match_compare_s": 17.362600426,
+    "peak_rss_by_phase": [
+      {
+        "phase": "setup",
+        "seconds": 0.027074867,
+        "service_bytes": 32387072,
+        "engine_bytes": 0,
+        "combined_bytes": 32387072
+      },
+      {
+        "phase": "ingest_erp",
+        "seconds": 5.881370042,
+        "service_bytes": 334397440,
+        "engine_bytes": 105414656,
+        "combined_bytes": 413257728
+      },
+      {
+        "phase": "ingest_warehouse",
+        "seconds": 6.671745606,
+        "service_bytes": 481845248,
+        "engine_bytes": 106307584,
+        "combined_bytes": 586899456
+      },
+      {
+        "phase": "reconcile_setup",
+        "seconds": 0.004982527,
+        "service_bytes": 0,
+        "engine_bytes": 0,
+        "combined_bytes": 0
+      },
+      {
+        "phase": "reconcile_align",
+        "seconds": 2.037478401,
+        "service_bytes": 482299904,
+        "engine_bytes": 0,
+        "combined_bytes": 482299904
+      },
+      {
+        "phase": "reconcile_engine",
+        "seconds": 2.097056591,
+        "service_bytes": 193728512,
+        "engine_bytes": 605331456,
+        "combined_bytes": 778817536
+      },
+      {
+        "phase": "reconcile_store",
+        "seconds": 0.670053002,
+        "service_bytes": 243703808,
+        "engine_bytes": 0,
+        "combined_bytes": 243703808
+      },
+      {
+        "phase": "verify",
+        "seconds": 1.238886608,
+        "service_bytes": 259657728,
+        "engine_bytes": 0,
+        "combined_bytes": 259657728
+      }
+    ],
+    "peak_rss_bytes": {
+      "benchmark_process": 480706560,
+      "combined_sampled": 778817536,
+      "largest_engine_call": 605331456
+    },
+    "reconcile_phases_s": {
+      "align": 2.037478401,
+      "engine": 2.097056591,
+      "setup": 0.004982527,
+      "store": 0.669998749
+    },
+    "rows_per_second_per_side": 5759.505923447553,
+    "rows_per_side": 100000,
+    "stages": {
+      "ingest_erp_s": 5.881339127,
+      "ingest_warehouse_s": 6.671721508,
+      "reconcile_s": 4.809539791
+    },
+    "wrong_category": 0
+  },
+  "status": "MEASURED"
+}

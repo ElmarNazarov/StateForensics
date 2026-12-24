@@ -39,6 +39,10 @@ func runScale(args []string) error {
 		return err
 	}
 	genTime := time.Since(t0)
+	// Resident memory sampled through the run: peak per phase (service vs engine).
+	mem := startMemSampler(50 * time.Millisecond)
+	defer mem.Stop()
+	marks := []phaseMark{{"setup", time.Now()}}
 	fmt.Printf("generated %d rows per side in %s (%d + %d bytes)\n", *rows, genTime.Round(time.Millisecond), fileSize(erpPath), fileSize(wmsPath))
 
 	project, srcs, rs, err := b.setup(ctx, "scale", []map[string]any{erpSpec("jsonl-v1", "erp.jsonl", "declared-complete"), wmsSpec("jsonl-v1", "wms.jsonl", "declared-complete")}, ruleDoc(0))
@@ -50,7 +54,8 @@ func runScale(args []string) error {
 	// A run that does not finish (for example the engine killed for lack of memory) still
 	// leaves an artifact: what completed, the error and the peak memory reached.
 	failed := func(where string, err error) error {
-		selfRSS, childRSS := peakRSS()
+		selfRSS, _ := peakRSS()
+		_, childRSS, _ := mem.peakBetween(t0, time.Now().Add(time.Second))
 		doc := map[string]any{"benchmark": "sfperf scale", "requirement": "SF-NFR-01", "environment": env, "outcome": "FAILED", "failed_at": where, "error": err.Error(),
 			"result": map[string]any{"rows_per_side": *rows, "stages_completed": stage, "events_ingested": ingested,
 				"peak_rss_bytes": map[string]int64{"benchmark_process": selfRSS, "largest_engine_call": childRSS}},
@@ -65,6 +70,7 @@ func runScale(args []string) error {
 	}
 	for i, id := range srcs {
 		ts := time.Now()
+		marks = append(marks, phaseMark{[]string{"ingest_erp", "ingest_warehouse"}[i], ts})
 		res, err := b.svc.Ingest(ctx, project, id, 0)
 		if err != nil {
 			return failed("ingest", err)
@@ -74,18 +80,30 @@ func runScale(args []string) error {
 		fmt.Printf("ingested %d (%d pages) in %s\n", res.Batch.Accepted, res.Pages, time.Since(ts).Round(time.Millisecond))
 	}
 	tr := time.Now()
-	recID, phases, err := b.reconcilePhases(ctx, project, rs, baseDay+"T12:00:00Z")
+	marks = append(marks, phaseMark{"reconcile", tr})
+	recID, bounds, err := b.reconcileBounds(ctx, project, rs, baseDay+"T12:00:00Z")
 	if err != nil {
 		return failed("reconcile", err)
+	}
+	phases := map[string]float64{}
+	if len(bounds) == 5 {
+		marks = marks[:len(marks)-1]
+		for i, name := range []string{"setup", "align", "engine", "store"} {
+			phases[name] = bounds[i+1].Sub(bounds[i]).Seconds()
+			marks = append(marks, phaseMark{"reconcile_" + name, bounds[i]})
+		}
 	}
 	stage["reconcile_s"] = time.Since(tr).Seconds()
 	total := stage["ingest_erp_s"] + stage["ingest_warehouse_s"] + stage["reconcile_s"]
 	fmt.Printf("reconciled in %s\n", time.Since(tr).Round(time.Millisecond))
 
+	marks = append(marks, phaseMark{"verify", time.Now()})
 	cats, err := b.categories(ctx, project, recID)
 	if err != nil {
 		return err
 	}
+	mem.Stop()
+	byPhase := peaksByPhase(mem, marks, time.Now().Add(time.Second))
 	counts := map[string]int{}
 	wantMatched, gotMatched, wantMis, gotMis, wrong := 0, 0, 0, 0, 0
 	for i := 0; i < *rows; i++ {
@@ -108,7 +126,10 @@ func runScale(args []string) error {
 		}
 	}
 	coverage := float64(gotMatched) / float64(max(wantMatched, 1))
-	selfRSS, childRSS := peakRSS()
+	// The engine peak is sampled: a forked child that has not exec'd the engine yet reports
+	// this process' memory, so the children maximum of getrusage is not the engine's.
+	selfRSS, _ := peakRSS()
+	_, childRSS, combinedPeak := mem.peakBetween(t0, time.Now().Add(time.Second))
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
 	met := total <= target.Seconds()
@@ -123,7 +144,8 @@ func runScale(args []string) error {
 		"rows_per_second_per_side": float64(*rows) / total, "reconcile_phases_s": phases,
 		"categories": counts, "expected_matched": wantMatched, "matched": gotMatched, "expected_confirmed": wantMis, "confirmed": gotMis, "wrong_category": wrong,
 		"exact_match_coverage": coverage,
-		"peak_rss_bytes":       map[string]int64{"benchmark_process": selfRSS, "largest_engine_call": childRSS},
+		"peak_rss_bytes":       map[string]int64{"benchmark_process": selfRSS, "largest_engine_call": childRSS, "combined_sampled": combinedPeak},
+		"peak_rss_by_phase":    byPhase,
 		"input_bytes":          map[string]int64{"erp": fileSize(erpPath), "warehouse": fileSize(wmsPath)},
 	}
 	gates := map[string]any{
@@ -131,7 +153,7 @@ func runScale(args []string) error {
 		"SF-NFR-07": map[string]any{"target": "exact-match ground-truth positive coverage >= 95% on declared deterministic keys", "measured": coverage, "verdict": verdict(coverage >= 0.95)},
 	}
 	doc := map[string]any{"benchmark": "sfperf scale", "requirement": "SF-NFR-01", "environment": env, "result": result, "gates": gates,
-		"method": "File import (jsonl-v1, pages of 5000 through sf-engine normalize) into the local file ledger, then one reconciliation (ledger stream → sf-engine pipeline: identity, exact composite-key match, projection, invariant compare → findings stored). Wall-clock per stage; data generation excluded."}
+		"method": "File import (jsonl-v1, pages of 5000 through sf-engine normalize) into the local file ledger, then one reconciliation (ledger stream → sf-engine pipeline: identity, exact composite-key match, projection, invariant compare → findings stored). Wall-clock per stage; data generation excluded. Resident memory of the benchmark process (service + harness) and of its sf-engine child processes sampled every 50 ms, peak per phase; benchmark_process is the getrusage maximum."}
 	var md strings.Builder
 	fmt.Fprintf(&md, "## sfperf scale (SF-NFR-01) — MEASURED\n\n")
 	fmt.Fprintf(&md, "| Metric | Value | Target |\n|---|---|---|\n")
@@ -143,7 +165,9 @@ func runScale(args []string) error {
 	fmt.Fprintf(&md, "| Exact-match coverage (MATCHED / expected matched) | %d / %d (%.4f) | ≥ 0.95 (%s) |\n", gotMatched, wantMatched, coverage, verdict(coverage >= 0.95))
 	fmt.Fprintf(&md, "| Confirmed mismatches found / planted | %d / %d | all |\n", gotMis, wantMis)
 	fmt.Fprintf(&md, "| Lines in another category | %d | 0 |\n", wrong)
-	fmt.Fprintf(&md, "| Peak RSS benchmark process (service + harness) / largest engine call | %.0f MiB / %.0f MiB | |\n\n", float64(selfRSS)/(1<<20), float64(childRSS)/(1<<20))
+	fmt.Fprintf(&md, "| Peak RSS benchmark process (service + harness) / largest engine call (sampled) | %.0f MiB / %.0f MiB | |\n", float64(selfRSS)/(1<<20), float64(childRSS)/(1<<20))
+	fmt.Fprintf(&md, "| Peak RSS service + engine together (sampled every 50 ms) | %.0f MiB | |\n\n", float64(combinedPeak)/(1<<20))
+	md.WriteString(phaseTable(byPhase))
 	md.WriteString(envMarkdown(env))
 	md.WriteString("\nSynthetic data, single local node, file metadata store. Generation time is excluded.\n")
 	_, err = writeArtifact(*out, fmt.Sprintf("nfr01-scale-%d", *rows), doc, md.String())

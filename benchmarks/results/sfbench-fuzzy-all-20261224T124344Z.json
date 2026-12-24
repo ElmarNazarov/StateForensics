@@ -1,0 +1,461 @@
+{
+  "environment": {
+    "cpus": 20,
+    "engine_bin": "/target/release/sf-engine",
+    "go": "go1.27.5",
+    "goarch": "amd64",
+    "goos": "linux"
+  },
+  "generated_at": "2026-12-24T12:43:44Z",
+  "holdout_digest": "sha256:cdda437e7c392a29aab07feed28e2beb4090eaab130d70a9a21fb285d5c03b3d",
+  "misses": [
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00002",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00002",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00031",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00032",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00042",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00046",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00043",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00047",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00045",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00049",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00058",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00060",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-01",
+      "doc_id": "LG-100-00101",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-100-00105",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-02",
+      "doc_id": "LG-101-00003",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-101-00003",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-02",
+      "doc_id": "LG-101-00020",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-101-00024",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-02",
+      "doc_id": "LG-101-00089",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-101-00093",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-02",
+      "doc_id": "LG-101-00093",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-101-00097",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-03",
+      "doc_id": "LG-102-00035",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-102-00034",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-03",
+      "doc_id": "LG-102-00073",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-102-00076",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-03",
+      "doc_id": "LG-102-00106",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-102-00109",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00018",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-103-00023",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00041",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-103-00050",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00064",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-103-00073",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00075",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-103-00085",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-04",
+      "doc_id": "LG-103-00096",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-103-00103",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-05",
+      "doc_id": "LG-104-00017",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-104-00020",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-05",
+      "doc_id": "LG-104-00037",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-104-00037",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-05",
+      "doc_id": "LG-104-00090",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-104-00092",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-06",
+      "doc_id": "LG-105-00072",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-105-00077",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-06",
+      "doc_id": "LG-105-00086",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-105-00088",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FP-06",
+      "doc_id": "LG-105-00104",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-105-00114",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00002",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-6-00003",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00065",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-6-00075",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00092",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-6-00103",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-01",
+      "doc_id": "LG-6-00099",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-6-00111",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-02",
+      "doc_id": "LG-7-00029",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-7-00036",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-02",
+      "doc_id": "LG-7-00041",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-7-00054",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00010",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00012",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00019",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00024",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00022",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00027",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00032",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00031",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-03",
+      "doc_id": "LG-8-00100",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-8-00113",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-04",
+      "doc_id": "LG-9-00010",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-9-00012",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-04",
+      "doc_id": "LG-9-00017",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-9-00021",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    },
+    {
+      "case": "FH-04",
+      "doc_id": "LG-9-00102",
+      "kind": "fee_deducted",
+      "truth": "payment:PO-9-00110",
+      "reason": "no_approved_crosswalk",
+      "outcome": "fn"
+    }
+  ],
+  "policy": {
+    "fuzzy": {
+      "blockingKeys": [
+        "day"
+      ],
+      "enabled": true,
+      "features": [
+        {
+          "field": "customer",
+          "kind": "jaro_winkler",
+          "weight": 2
+        },
+        {
+          "field": "amount",
+          "kind": "decimal_close",
+          "param": "0.01",
+          "weight": 1
+        }
+      ],
+      "margin": 0.05,
+      "maxBlockSize": 1000,
+      "maxCandidates": 5,
+      "threshold": 0.9
+    }
+  },
+  "requirement": "SF-NFR-07 (fuzzy precision on locked labelled candidates)",
+  "split": "all",
+  "status": "MEASURED",
+  "suite": "fuzzy",
+  "summary": {
+    "cases": 10,
+    "legacy_records": 1122,
+    "positives": 705,
+    "negatives": 360,
+    "ambiguous": 57,
+    "outcomes": {
+      "ambiguous_held": 57,
+      "fn": 39,
+      "tn": 360,
+      "tp": 666
+    },
+    "top1_precision": 1,
+    "top1_precision_ci95": [
+      0.9943,
+      1
+    ],
+    "clear_winner_precision": 1,
+    "clear_winner_precision_ci95": [
+      0.9942,
+      1
+    ],
+    "top1_recall": 0.9446808510638298,
+    "recall_at_k": 0.9446808510638298,
+    "ambiguous_held_rate": 1,
+    "outcomes_by_kind": {
+      "case": {
+        "tp": 88
+      },
+      "deletion": {
+        "tp": 67
+      },
+      "distractor_other_business_case": {
+        "tp": 12
+      },
+      "distractor_other_business_deletion": {
+        "tp": 9
+      },
+      "distractor_other_business_exact": {
+        "tp": 10
+      },
+      "distractor_other_business_no_legal_form": {
+        "tp": 11
+      },
+      "distractor_other_business_punctuation": {
+        "tp": 11
+      },
+      "distractor_other_business_transposition": {
+        "tp": 8
+      },
+      "distractor_other_business_typo": {
+        "tp": 8
+      },
+      "distractor_sister_company_case": {
+        "tp": 6
+      },
+      "distractor_sister_company_deletion": {
+        "tp": 5
+      },
+      "distractor_sister_company_exact": {
+        "tp": 5
+      },
+      "distractor_sister_company_no_legal_form": {
+        "tp": 8
+      },
+      "distractor_sister_company_punctuation": {
+        "tp": 8
+      },
+      "distractor_sister_company_transposition": {
+        "tp": 9
+      },
+      "distractor_sister_company_typo": {
+        "tp": 4
+      },
+      "duplicate_order": {
+        "ambiguous_held": 57
+      },
+      "exact": {
+        "tp": 89
+      },
+      "fee_deducted": {
+        "fn": 39
+      },
+      "hard_negative_amount": {
+        "tn": 85
+      },
+      "hard_negative_sister_company": {
+        "tn": 35
+      },
+      "negative_unrelated": {
+        "tn": 240
+      },
+      "no_legal_form": {
+        "tp": 75
+      },
+      "punctuation": {
+        "tp": 83
+      },
+      "transposition": {
+        "tp": 74
+      },
+      "typo": {
+        "tp": 76
+      }
+    },
+    "total_seconds": 11.473091958
+  }
+}
