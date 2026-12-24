@@ -168,8 +168,15 @@ configuration, and confirm that live execution is disabled. Each check is `ok`, 
   it. A global administrator can list (`token list --subject '*'`) and revoke any token.
   Tokens default to 7 days; `--projects` and `--sources` restrict a token (a source-restricted
   connector token can only read the project and ingest those sources).
+- **Administrator tokens for others.** A global administrator issues tokens for service
+  subjects (`svc:...`) and the first personal token of a subject that is not yet a member of any
+  project. A token for a subject that already is a project member is break-glass
+  impersonation: `token create --subject <member> --reason "..."` (10..500 characters), at most
+  24 hours, scopes read/write/ingest/reconcile/lab only, never evidence, exports, approvals or
+  policy, no further tokens or sessions; the member's project owners see
+  `token.issue.impersonation` in their audit trail.
 - **Web console.** Sign in with a *personal* token (`stateforensics token create --subject
-  <you>` run by an administrator, then `project add-member`): the console exchanges it once
+  <you>` run by an administrator before `project add-member`): the console exchanges it once
   for an 8-hour `HttpOnly; SameSite=Strict` session cookie and does not keep it. Global
   administrator and service tokens are refused. With OIDC, an ID token can be exchanged the
   same way (`POST /v1/sessions`).

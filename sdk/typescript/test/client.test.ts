@@ -181,6 +181,9 @@ test("tokens: list, issue narrowed and revoke", async () => {
   assert.equal(issued.token, "sf_new");
   assert.deepEqual(issued.sources, ["src_erp"]);
   assert.deepEqual(JSON.parse(String(calls[2].init.body)), { scopes: ["read", "ingest"], projects: ["prj_1"], sources: ["src_erp"], ttl_hours: 24 });
+  // SF-FR-01: an administrator's token for a project member carries a break-glass reason.
+  await c.issueToken({ subject: "alice", reason: "support case SC-12: reproduce a view", ttl_hours: 2 });
+  assert.equal(JSON.parse(String(calls[3].init.body)).reason, "support case SC-12: reproduce a view");
   const r = await c.revokeToken("tok_1");
   assert.equal(r.revoked_by, "alice");
   await assert.rejects(c.revokeToken("tok_other"), (e: unknown) => e instanceof APIError && e.code === "NOT_FOUND");

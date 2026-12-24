@@ -12,3 +12,18 @@ Positive, negative, missing-information and denial cases are covered where liste
 | SF-NFR-20 | verified: Keyboard-only walkthrough and axe-core WCAG 2.1 A/AA checks on every screen (CI job web-e2e); EN/RU dictionary and status glyphs unit-tested. | `apps/web/lib/web.test.ts`<br>`apps/web-e2e/tests/keyboard-review.spec.ts` |
 | SF-T-31 | verified: Source, Mapping, Case and Recovery are reviewed keyboard-only against the real API, engine and lab fixture on an internal Docker network (CI job web-e2e). | `apps/web/lib/web.test.ts`<br>`apps/web/lib/web.test.ts::finding-level export is offered only where an export approval can exist`<br>`apps/web-e2e/tests/keyboard-review.spec.ts` |
 | SF-T-32 | verified: Parity across REST, CLI, SDKs and MCP runs in the CI job parity (just parity-test), not in just test. | `internal/mcpserver/mcpserver_test.go::TestToolSurfaceIsExactAndHasNoDangerousTools`<br>`internal/mcpserver/mcpserver_test.go::TestToolErrorsUseStableCodesAndScopesAreEnforced`<br>`internal/api/routes_test.go::TestOpenAPICoversEveryRoute`<br>`sdk/python/tests/test_client.py`<br>`sdk/typescript/test/client.test.ts`<br>`internal/auth/auth_test.go::TestAuthorizationMatrix`<br>`internal/mcpserver/transport_test.go::TestStreamableHTTPRequiresAValidTokenAndActsAsThatPrincipal`<br>`internal/service/authz_test.go::TestSchedulesRunOnlyApprovedRulesUnderCurrentAuthority`<br>`internal/service/validate_test.go::TestValidateBeforeApprovalReadsNoData`<br>`tests/parity/parity_test.go::TestSurfaceParity`<br>`tests/parity/run.sh`<br>`internal/api/pagination_test.go::TestListPaginationCursorsAreOpaqueStableAndBound`<br>`internal/api/pagination_test.go::TestTokenRevocationIsSelfOrAdminAndEffective`<br>`internal/service/schedule_policy_test.go::TestSelfApprovedScheduleSkippedAfterPolicyForbidsSelfApproval`<br>`internal/service/plugins_test.go::TestPluginRegistryAndApprovalWorkflow`<br>`internal/plugins/sandbox_test.go::TestDigestPinFailsClosed` |
+
+## Surface hardening (added tests)
+
+- MCP identifier arguments must be opaque ids and are refused before any API call; the Go client
+  escapes every path part as one segment (dot segments too), so no value reaches another route.
+- MCP tool results are capped at 256 KiB and end with a truncation marker when cut.
+- Unknown `/v1` routes and methods answer with problem+json (404 `NOT_FOUND`, 405 `UNSUPPORTED`).
+- `POST /v1/bundles/replay` needs bundle authority in a project (or a global administrator), is
+  capped in size and concurrency and audited (`bundle.replay`).
+- An idempotency claim is released when the job record cannot be created.
+
+| Requirement | Tests |
+|---|---|
+| SF-FR-34 | `internal/api/hardening_test.go::TestUnknownV1RoutesAreProblemJSON`<br>`internal/api/hardening_test.go::TestBundleReplayNeedsBundleAuthorityAndIsAudited`<br>`internal/service/authz_hardening_test.go::TestIdempotencyClaimReleasedWhenJobCreationFails` |
+| SF-FR-35 | `internal/mcpserver/ids_test.go::TestToolIDsMustBeOpaqueAndNeverReachOtherRoutes`<br>`internal/mcpserver/ids_test.go::TestToolResultsAreSizeCappedWithMarker`<br>`internal/client/path_test.go::TestPathPartsAreEscapedSegments` |

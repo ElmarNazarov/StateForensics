@@ -52,3 +52,49 @@ aggregating across projects for a principal.
 `vault://kv/erp#dsn` reads `<mount>/data/<prefix>/<project-id>/kv/erp` field `dsn`. The
 server adds the project id, so a source cannot name another project's secret; segments are
 restricted to `[A-Za-z0-9._-]` without `..`. The token file is re-read on every resolution.
+
+## D8 Administrator tokens for other subjects
+
+Requirements: SF-FR-01, SF-T-01, SF-NFR-15.
+
+- A global administrator may issue tokens for service subjects (`svc:*`) and provision the first
+  personal token of a human subject that is not a member of any project (it reaches nothing until
+  an owner adds it; this is the documented provisioning flow for deployments without OIDC).
+- A token for a human subject that already holds memberships acts as that subject, so it is
+  break-glass impersonation, bounded like a break-glass membership: a reason of 10..500
+  characters, at most 24 hours (default 4), scopes read/write/ingest/reconcile/lab only, and the
+  token is marked `impersonation`. The authorizer refuses it evidence and raw reads, exports and
+  detokenization, approvals and reviews, and policy changes; it cannot mint tokens or open
+  sessions. Each issue is audited globally (`token.issue` with the reason) and in every project of
+  the subject (`token.issue.impersonation`).
+- OIDC subjects stay non-impersonable.
+
+## D9 Long-lived streams re-check their credential
+
+Requirements: SF-FR-01, SF-NFR-15.
+
+Job-event and alert streams end when the credential that opened them expires (the stream deadline
+is the credential's expiry) and re-check every 2 seconds that the token or session is still
+unrevoked, unexpired and has no revoked ancestor (`auth.Live`). Revocation therefore stops a
+running stream within seconds, as it refuses the next request.
+
+## D10 Source-restricted metadata, summaries and minting answers
+
+Requirements: SF-FR-01, SF-NFR-14.
+
+- A source-restricted token reads the profile, schema versions and revisions of its own sources
+  only; another source's look like a missing one (404).
+- Reconciliation summaries and matching counts are evidence: `GET` and list of reconciliations and
+  the coverage view withhold them from callers without `evidence.read` (as `GET /v1/jobs/{id}`
+  withholds job results).
+- When a non-administrator names sources for a token, sources of projects it cannot read give the
+  same answer as sources that do not exist.
+
+## D11 Source error text for evidence readers only
+
+Requirements: SF-FR-01, SF-NFR-14.
+
+Driver and HTTP errors can carry host names, user names or value fragments. A source's last error
+keeps its text for evidence readers and global administrators; operators and connector tokens get
+the stable `last_error_code` and a correlation reference (`last_error_ref`) of the server log
+entry that holds the text.
