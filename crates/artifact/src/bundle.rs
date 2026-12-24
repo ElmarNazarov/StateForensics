@@ -194,11 +194,135 @@ pub struct TableReadback {
     pub digest_match: bool,
 }
 
-/// Validate a bundle: bounded extraction, safe paths, no symlinks, hashes and signature.
+fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+    b.get(at..at + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+/// "Version made by" of every central directory entry `create_bundle` writes (Unix, 2.0).
+const MADE_BY: u16 = 0x0314;
+/// External attributes of every member: a regular file, mode 0644.
+const EXTERNAL_ATTRS: u32 = 0o100644 << 16;
+
+/// One member of a canonical container: name, compression method and the byte range of its
+/// compressed data.
+struct RawMember {
+    name: String,
+    method: u16,
+    data: std::ops::Range<usize>,
+}
+
+/// Checks that the ZIP container is exactly in the form `create_bundle` writes, so that no
+/// byte of the archive escapes verification. Member contents are covered by the signed
+/// manifest, but a ZIP reader ignores much of the container (local header copies of the
+/// central directory fields, timestamps, attributes, gaps between members, comments). A
+/// bundle is accepted only when:
+/// - the end record is the last 22 bytes (no comment, one disk) and its counts, size and
+///   offset describe the central directory exactly;
+/// - the central directory entries follow each other without gaps, with no extra field or
+///   comment, the writer's "version made by", regular-file attributes and no data
+///   descriptor or ZIP64 field;
+/// - each local header repeats its central directory entry field for field, and the members
+///   are contiguous from offset 0 up to the central directory.
+fn canonical_container(b: &[u8]) -> Result<Vec<RawMember>, BundleError> {
+    let bad = |what: &str| BundleError::Format(format!("non-canonical bundle container: {what}"));
+    let eocd = b.len().checked_sub(22).ok_or_else(|| bad("too short"))?;
+    if u32_at(b, eocd) != Some(0x0605_4b50) {
+        return Err(bad("end record is not the last 22 bytes"));
+    }
+    let (disk, cd_disk, here, total) = (u16_at(b, eocd + 4), u16_at(b, eocd + 6), u16_at(b, eocd + 8), u16_at(b, eocd + 10));
+    let (cd_size, cd_off, comment) = (u32_at(b, eocd + 12), u32_at(b, eocd + 16), u16_at(b, eocd + 20));
+    if disk != Some(0) || cd_disk != Some(0) || here != total || comment != Some(0) {
+        return Err(bad("end record"));
+    }
+    let entries = total.unwrap_or(0) as usize;
+    let cd_off = cd_off.unwrap_or(u32::MAX) as usize;
+    if cd_off.checked_add(cd_size.unwrap_or(u32::MAX) as usize) != Some(eocd) {
+        return Err(bad("central directory size or offset"));
+    }
+    let (mut p, mut next_local) = (cd_off, 0usize);
+    let mut members = Vec::with_capacity(entries.min(4096));
+    for _ in 0..entries {
+        let f16 = |o: usize| u16_at(b, p + o).ok_or_else(|| bad("truncated central directory"));
+        let f32 = |o: usize| u32_at(b, p + o).ok_or_else(|| bad("truncated central directory"));
+        if f32(0)? != 0x0201_4b50 {
+            return Err(bad("central directory entry signature"));
+        }
+        let (n, x, c) = (f16(28)? as usize, f16(30)?, f16(32)?);
+        if f16(4)? != MADE_BY || x != 0 || c != 0 || f16(34)? != 0 || f16(36)? != 0 || f32(38)? != EXTERNAL_ATTRS {
+            return Err(bad("central directory entry attributes"));
+        }
+        let flags = f16(8)?;
+        let (csize, usize_) = (f32(20)?, f32(24)?);
+        if flags & 0x0008 != 0 || csize == u32::MAX || usize_ == u32::MAX {
+            return Err(bad("data descriptor or ZIP64 member"));
+        }
+        let local = f32(42)? as usize;
+        if local != next_local {
+            return Err(bad("members are not contiguous"));
+        }
+        let name = b.get(p + 46..p + 46 + n).ok_or_else(|| bad("truncated central directory"))?;
+        // Local header: signature, then the same version needed, flags, method, time, date,
+        // CRC-32, sizes and name, and no extra field.
+        if u32_at(b, local) != Some(0x0403_4b50) {
+            return Err(bad("local header signature"));
+        }
+        let same =
+            b.get(local + 4..local + 26) == b.get(p + 6..p + 28) && u16_at(b, local + 26) == Some(n as u16) && u16_at(b, local + 28) == Some(0) && b.get(local + 30..local + 30 + n) == Some(name);
+        if !same {
+            return Err(bad("local header differs from the central directory"));
+        }
+        let start = local + 30 + n;
+        next_local = start + csize as usize;
+        members.push(RawMember { name: String::from_utf8_lossy(name).into_owned(), method: f16(10)?, data: start..next_local });
+        p += 46 + n;
+    }
+    if next_local != cd_off || p != eocd {
+        return Err(bad("bytes outside the members and the central directory"));
+    }
+    Ok(members)
+}
+
+/// A deflate stream ends inside its last byte; the bits after the end-of-block code are
+/// ignored by every inflater, so the writer leaves them zero. A set bit there is a change no
+/// content digest or CRC sees: for each set bit of the last byte, the stream with that bit
+/// cleared must not inflate to the same content.
+fn deflate_padding_is_zero(b: &[u8], m: &RawMember, content: &[u8]) -> Result<(), BundleError> {
+    use std::io::Read as _;
+    if m.method != 8 || m.data.is_empty() {
+        return Ok(());
+    }
+    let raw = &b[m.data.clone()];
+    let last = raw.len() - 1;
+    for bit in 0..8 {
+        if raw[last] & (1 << bit) == 0 {
+            continue;
+        }
+        let mut t = raw.to_vec();
+        t[last] &= !(1 << bit);
+        let mut out = Vec::with_capacity(content.len());
+        let ok = flate2::read::DeflateDecoder::new(&t[..]).take(content.len() as u64 + 1).read_to_end(&mut out).is_ok();
+        if ok && out == content {
+            return Err(BundleError::Format(format!("non-canonical bundle container: {} has set padding bits", m.name)));
+        }
+    }
+    Ok(())
+}
+
+/// Validate a bundle: canonical container, bounded extraction, safe paths, no symlinks,
+/// hashes and signature.
 pub fn verify_bundle(bytes: &[u8], trusted_keys: &[String], limits: BundleLimits) -> Result<VerifiedBundle, BundleError> {
+    let raw_members = canonical_container(bytes)?;
+    let entries = raw_members.len();
     let mut za = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| BundleError::Format(e.to_string()))?;
     if za.len() > limits.max_entries {
         return Err(BundleError::Limit(format!("{} entries", za.len())));
+    }
+    if za.len() != entries {
+        return Err(BundleError::Format("non-canonical bundle container: entry count".into()));
     }
     let mut total = 0u64;
     let mut contents: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -226,6 +350,11 @@ pub fn verify_bundle(bytes: &[u8], trusted_keys: &[String], limits: BundleLimits
         }
         if contents.insert(name.clone(), s).is_some() {
             return Err(BundleError::Format(format!("duplicate entry {name}")));
+        }
+    }
+    for m in &raw_members {
+        if let Some(c) = contents.get(&m.name) {
+            deflate_padding_is_zero(bytes, m, c)?;
         }
     }
     let manifest: Manifest = serde_json::from_slice(contents.get("manifest.json").ok_or(BundleError::Format("manifest.json missing".into()))?).map_err(|e| BundleError::Format(e.to_string()))?;
@@ -291,6 +420,27 @@ mod tests {
 
     fn file(p: &str, c: &str) -> BundleFile {
         BundleFile { path: p.into(), content: c.into(), classification: "synthetic".into() }
+    }
+
+    /// SF-FR-17 / SF-T-16: every single-byte change anywhere in a bundle is refused, also in
+    /// the ZIP container metadata the member contents and signature do not cover (local
+    /// headers, central directory, end record).
+    #[test]
+    fn every_byte_of_the_container_is_verified() {
+        let (sk, pk) = generate_keypair();
+        let z = create_bundle(manifest(), &[file("findings.json", "[{\"category\":\"CONFIRMED_MISMATCH\"}]"), file("events/erp.jsonl", "{}")], &sk).unwrap();
+        verify_bundle(&z, std::slice::from_ref(&pk), BundleLimits::default()).unwrap();
+        let mut accepted = Vec::new();
+        for i in 0..z.len() {
+            for mask in [0x01u8, 0x80, 0xff] {
+                let mut t = z.clone();
+                t[i] ^= mask;
+                if verify_bundle(&t, std::slice::from_ref(&pk), BundleLimits::default()).is_ok() {
+                    accepted.push((i, mask));
+                }
+            }
+        }
+        assert!(accepted.is_empty(), "{} tampered variants accepted, first at {:?} of {} bytes", accepted.len(), accepted.first(), z.len());
     }
 
     #[test]
