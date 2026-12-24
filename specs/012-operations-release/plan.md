@@ -24,8 +24,16 @@
 ## Distribution checks
 
 - `scripts/dev/cli-windows-smoke.sh` (CI `cli-windows` on windows-latest): native Go CLI and
-  Rust engine, S1 with Windows paths; also `go test` for `cmd/cli`, `internal/runtime` and
-  `internal/storage` on Windows. `runtime.Open` releases the store when start-up fails, so
+  Rust engine, S1 with Windows paths; also the whole Go test suite (`./cmd/... ./internal/...
+  ./benchmarks/... ./examples/... ./tests/...`) on Windows with the native engine. Tests that need
+  live PostgreSQL, S3, Kafka, ClickHouse, MySQL or Docker skip there (their own Linux jobs run
+  them). Every test helper closes the file store it opens with `t.Cleanup` (registered right
+  after the store, so it runs after the server and the lab stop): an open store keeps its `LOCK`
+  file and Windows cannot remove the temporary directory. The file CAS treats a failed rename
+  onto an object that is already in place with identical bytes as success (Windows refuses to
+  rename onto a file another writer is moving or reading; `TestFSContract` concurrent puts).
+  `just go-test-windows` runs the same Windows test binaries under Wine in Docker for
+  contributors without Windows. `runtime.Open` releases the store when start-up fails, so
   a failed start never keeps the data-directory lock (`TestFailedOpenReleasesTheStore`).
 - `scripts/dev/helm-kind.sh` with `deploy/helm/ci/` (throwaway PostgreSQL, hostPath RWX
   volume, synthetic Secret) and the chart's `helm test` pod (`templates/tests/`).

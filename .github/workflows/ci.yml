@@ -277,8 +277,15 @@ jobs:
           mkdir -p bin/windows
           go build -o bin/windows/stateforensics.exe ./cmd/cli
           cp target/release/sf-engine.exe bin/windows/
-      - name: Go tests that touch paths, locks and the local runtime
-        run: go test -count=1 ./cmd/cli/ ./internal/runtime/ ./internal/storage/
+      - name: Go tests on Windows (every package)
+        # The whole Go suite, as in the Linux go job. Tests that need a live PostgreSQL,
+        # S3, Kafka, ClickHouse, MySQL or a Docker lab are gated on their SF_TEST_* /
+        # SF_REQUIRE_LIVE_TESTS variables and skip here; those run in the Linux jobs. The
+        # engine-backed tests use the sf-engine.exe built above; the plugin and end-to-end
+        # tests call the Go toolchain installed by setup-go. No package is left out.
+        env:
+          SF_ENGINE_BIN: ${{ github.workspace }}\target\release\sf-engine.exe
+        run: go test -count=1 -timeout 30m ./cmd/... ./internal/... ./benchmarks/... ./examples/... ./tests/...
       - name: S1 smoke
         run: bash scripts/dev/cli-windows-smoke.sh bin/windows
 
