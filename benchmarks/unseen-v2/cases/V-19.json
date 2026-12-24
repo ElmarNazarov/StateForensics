@@ -1,0 +1,206 @@
+{
+  "id": "V-19",
+  "family": "approved_fx_scale",
+  "title": "Approved rate expired; the current rate is still a draft",
+  "description": "EUR->USD version 1 (1.0850) was approved for 2026-11-01..2026-11-15. Version 2 (1.0600, from 2026-11-15) is a draft. The cutoff is 2026-11-18. The ERP booked WO-21 at the draft rate and WO-22 at the expired one.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "shop",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "shop-v1",
+      "scope": {
+        "entityType": "web_order"
+      },
+      "keys": {
+        "web_order": [
+          "order_ref"
+        ]
+      },
+      "fields": {
+        "order_ref": {
+          "type": "id"
+        },
+        "gross": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "shp-21",
+        "order_ref": "WO-21",
+        "gross": "100.00",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "shp-22",
+        "order_ref": "WO-22",
+        "gross": "50.00",
+        "ts": "2026-11-18T08:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "erp_us",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "erp_us-v1",
+      "scope": {
+        "entityType": "sales_doc"
+      },
+      "keys": {
+        "sales_doc": [
+          "ext_ref"
+        ]
+      },
+      "fields": {
+        "ext_ref": {
+          "type": "id"
+        },
+        "booked": {
+          "type": "decimal",
+          "unit": "USD"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "erp-21",
+        "ext_ref": "WO-21",
+        "booked": "106.00",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "erp-22",
+        "ext_ref": "WO-22",
+        "booked": "54.25",
+        "ts": "2026-11-18T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-fx-draft",
+    "entityTypes": {
+      "web_sale": {
+        "key": [
+          "order_ref"
+        ],
+        "sources": {
+          "shop": {
+            "entityType": "web_order",
+            "fieldMap": {
+              "gross": "gross"
+            }
+          },
+          "erp_us": {
+            "entityType": "sales_doc",
+            "fieldMap": {
+              "order_ref": "ext_ref",
+              "booked": "booked"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "erp-booked-eq-shop-gross",
+        "version": 1,
+        "entityType": "web_sale",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "booked",
+              "source": "erp_us"
+            },
+            {
+              "authority": "gross"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "shop",
+          "erp_us"
+        ],
+        "severity": "high",
+        "tolerance": {
+          "scale": 2
+        }
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "web_sale",
+        "field": "gross",
+        "source": "shop",
+        "version": 1
+      }
+    ],
+    "conversions": [
+      {
+        "from": "EUR",
+        "to": "USD",
+        "rate": "1.0850",
+        "version": 1,
+        "status": "approved",
+        "validFrom": "2026-11-01T00:00:00Z",
+        "validTo": "2026-11-15T00:00:00Z"
+      },
+      {
+        "from": "EUR",
+        "to": "USD",
+        "rate": "1.0600",
+        "version": 2,
+        "status": "draft",
+        "validFrom": "2026-11-15T00:00:00Z",
+        "validTo": "2026-12-01T00:00:00Z"
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "web_sale:WO-21": "NON_DEFINITIVE",
+      "web_sale:WO-22": "NON_DEFINITIVE"
+    },
+    "knowable": true,
+    "rationale": "No approved rate is valid at the cutoff (version 1 ended 2026-11-15, version 2 is a draft), so the EUR and USD amounts cannot be compared: UNKNOWN_RULE, never an implicit or expired conversion (spec 7, RuleSpec; SF-T-13)."
+  },
+  "baseline": {
+    "entityType": "web_sale",
+    "left": {
+      "key": [
+        "order_ref"
+      ],
+      "value": "gross"
+    },
+    "right": {
+      "key": [
+        "ext_ref"
+      ],
+      "value": "booked"
+    }
+  }
+}

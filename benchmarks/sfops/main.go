@@ -7,6 +7,14 @@
 //	go run ./benchmarks/sfops [-out benchmarks/results] [-trials 3] [-lease-ttl 30s] [-reap-interval 15s]
 //	                          [-backup-interval 10m] [-docs 3000] [-audit 3000] [-objects 1000] [-object-bytes 4096]
 //
+// With -scales it runs only the SF-NFR-18 drill (drill.go) at fractions of a declared
+// reference dataset, on the file store or PostgreSQL (-store pg -pg-dsn), with an FS or S3
+// CAS (-cas s3) and a backup directory or S3 bucket (-backup-target s3 -s3-endpoint):
+// seed, scheduled backup, restore into a fresh deployment, compare, and a fit that
+// extrapolates to the reference size (labelled as such):
+//
+//	go run ./benchmarks/sfops -scales 0.1,0.25,0.5 -store pg -cas s3 -backup-target s3
+//
 // The lease and reaper defaults are the production values (Jobs.LeaseTTL, the worker's reaper
 // period), so a trial waits for a real lease expiry. The backup interval is the scheduled
 // backup period (SF_BACKUP_INTERVAL); the RPO bound is that interval plus the measured backup
@@ -89,7 +97,16 @@ func main() {
 	audit := flag.Int("audit", 3000, "audit events in the reference dataset")
 	objects := flag.Int("objects", 1000, "CAS objects in the reference dataset")
 	objBytes := flag.Int("object-bytes", 4096, "bytes per CAS object")
+	sf := registerScaleFlags()
 	flag.Parse()
+
+	if *sf.scales != "" {
+		if !runDrill(sf, *interval, *out) {
+			fmt.Println("a target was not met or the restored state differs; see the artifact")
+			os.Exit(1)
+		}
+		return
+	}
 
 	var r result
 	r.Kind, r.Measured, r.Time = "sfops", true, time.Now().UTC().Format(time.RFC3339)
