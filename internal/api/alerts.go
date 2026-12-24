@@ -52,11 +52,15 @@ func (s *Server) alertStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(200)
 	fl.Flush()
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+	ctx, cancel := s.streamContext(r)
 	defer cancel()
+	live := s.liveCheck(r)
 	poll := 500 * time.Millisecond
 	idle := 0
 	for {
+		if !live(ctx) {
+			return // the credential was revoked or expired: end the stream
+		}
 		items, _, err := s.Svc.ListAlerts(ctx, project, f)
 		if err != nil {
 			return // membership revoked or store unavailable: end the stream

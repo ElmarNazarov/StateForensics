@@ -46,6 +46,11 @@ The team/cluster deployment profile of SF-FR-39 and the stream throughput target
    (topologySpreadConstraints). On a multi-node cluster with an enforcing CNI, the loss of a
    worker node leaves the API answering and its in-flight jobs are re-run elsewhere after
    their lease expires.
+10. A lost node cannot stall the jobs that survive it through the database: every PostgreSQL
+   session ends a transaction left idle for 60 s (and probes idle connections with TCP
+   keepalives), so the row locks and the per-project ledger lock held by a transaction of a
+   vanished process are released within a minute instead of after the server's two-hour
+   keepalive. A value set in the DSN wins.
 
 ## Out of scope
 
