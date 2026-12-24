@@ -9,14 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stateforensics/stateforensics/internal/auth"
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/service"
 	"github.com/stateforensics/stateforensics/internal/sources"
 	"github.com/stateforensics/stateforensics/internal/storage"
 )
 
-// svc2ErrInjected is the failure the fault store returns for a matching call.
-var svc2ErrInjected = errors.New("svc2: injected metadata store failure")
+// errSvc2Injected is the failure the fault store returns for a matching call.
+var errSvc2Injected = errors.New("svc2: injected metadata store failure")
 
 // svc2Rule fails the call number skip (0-based) of op on kind ("" matches any kind); times
 // limits how many matching calls fail (0: every call from skip on).
@@ -78,7 +79,7 @@ func (f *svc2Faults) hit(op, kind string) error {
 			continue
 		}
 		r.failed++
-		return svc2ErrInjected
+		return errSvc2Injected
 	}
 	return nil
 }
@@ -240,7 +241,7 @@ func (f *svc2Faults) Ping(ctx context.Context) error {
 // svc2IsInjected reports whether err carries the injected store failure (typed service
 // errors keep only its message, so the message is checked as well).
 func svc2IsInjected(err error) bool {
-	return err != nil && (errors.Is(err, svc2ErrInjected) || strings.Contains(err.Error(), svc2ErrInjected.Error()))
+	return err != nil && (errors.Is(err, errSvc2Injected) || strings.Contains(err.Error(), errSvc2Injected.Error()))
 }
 
 const svc2BadERP = "order_no,line,qty,status,updated_at\n10482,1,10,APPROVED,2026-12-19T10:00:00Z\n10483,1,not-a-number,APPROVED,2026-12-19T10:00:00Z\n"
@@ -414,5 +415,56 @@ func TestSvc2WebhookFailures(t *testing.T) {
 	m(svc.SetSourceState(ctx, prj.ID, src.ID, domain.SrcPaused))
 	if _, err := svc.ReceiveWebhook(ctx, prj.ID, src.ID, sign(good), "", good); code(err) != service.CodeNotFound {
 		t.Fatalf("paused source: %v", err)
+	}
+}
+
+// §3/SF-FR-2: source operations need project rights; sub-resources of an unknown source or
+// of a source outside a restricted token are NOT_FOUND.
+func TestSvc2SourceAccessChecks(t *testing.T) {
+	w := setup(t, s1ERP, "")
+	mallory := as("mallory")
+	spec := erpSpec()
+	spec.SourceID = "erp_x"
+	errs := map[string]error{}
+	_, errs["CreateSource"] = w.svc.CreateSource(mallory, w.project, spec)
+	_, errs["GetSource"] = w.svc.GetSource(mallory, w.project, w.erp.ID)
+	_, errs["ListSources"] = w.svc.ListSources(mallory, w.project)
+	_, errs["ApproveSource"] = w.svc.ApproveSource(mallory, w.project, w.erp.ID)
+	_, errs["RevokeSource"] = w.svc.RevokeSource(mallory, w.project, w.erp.ID)
+	_, errs["SetSourceState"] = w.svc.SetSourceState(mallory, w.project, w.erp.ID, domain.SrcPaused)
+	_, errs["ValidateSource"] = w.svc.ValidateSource(mallory, w.project, w.erp.ID)
+	_, errs["ListGaps"] = w.svc.ListGaps(mallory, w.project, w.erp.ID)
+	_, errs["ListCheckpoints"] = w.svc.ListCheckpoints(mallory, w.project, w.erp.ID)
+	_, errs["ListQuarantine"] = w.svc.ListQuarantine(mallory, w.project, w.erp.ID)
+	_, errs["ListBatches"] = w.svc.ListBatches(mallory, w.project, w.erp.ID)
+	_, errs["ReprocessQuarantine"] = w.svc.ReprocessQuarantine(mallory, w.project, w.erp.ID, service.ReprocessRequest{})
+	_, errs["GetQuarantineRaw"] = w.svc.GetQuarantineRaw(mallory, w.project, w.erp.ID, "qr_x")
+	for name, err := range errs {
+		if err == nil {
+			t.Errorf("%s by a non-member succeeded", name)
+		}
+	}
+	for name, err := range map[string]error{
+		"ListCheckpoints": func() error { _, err := w.svc.ListCheckpoints(w.alice, w.project, "src_missing"); return err }(),
+		"ListQuarantine":  func() error { _, err := w.svc.ListQuarantine(w.alice, w.project, "src_missing"); return err }(),
+		"ListBatches":     func() error { _, err := w.svc.ListBatches(w.alice, w.project, "src_missing"); return err }(),
+		"ListGaps":        func() error { _, err := w.svc.ListGaps(w.alice, w.project, "src_missing"); return err }(),
+	} {
+		if code(err) != service.CodeNotFound {
+			t.Errorf("%s of an unknown source: %v", name, err)
+		}
+	}
+	restricted := auth.With(context.Background(), &auth.Principal{Subject: "alice", Kind: "user", Sources: []string{w.wms.ID}})
+	if _, err := w.svc.GetSource(restricted, w.project, w.erp.ID); code(err) != service.CodeNotFound {
+		t.Fatalf("restricted token read another source: %v", err)
+	}
+	if _, err := w.svc.SetSourceState(restricted, w.project, w.erp.ID, domain.SrcPaused); code(err) != service.CodeNotFound {
+		t.Fatalf("restricted token changed another source: %v", err)
+	}
+	if _, err := w.svc.Ingest(restricted, w.project, w.erp.ID, 0); code(err) != service.CodeNotFound {
+		t.Fatalf("restricted token read another source: %v", err)
+	}
+	if got := m(w.svc.ListSources(restricted, w.project)); len(got) != 1 || got[0].ID != w.wms.ID {
+		t.Fatalf("restricted token source list: %+v", got)
 	}
 }
