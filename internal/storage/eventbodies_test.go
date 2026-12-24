@@ -30,6 +30,7 @@ func TestFileStoreKeepsEventBodiesOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.Close() // Close is idempotent; a failed check must not leave the directory locked
 	var evs []domain.LedgerEvent
 	for i := 0; i < 50; i++ {
 		evs = append(evs, domain.LedgerEvent{Source: []string{"a", "b"}[i%2], Partition: "0", Offset: fmt.Sprint(i), EventID: fmt.Sprintf("e%d", i), ContentDigest: fmt.Sprintf("c%d", i),
@@ -82,6 +83,7 @@ func TestFileStoreKeepsEventBodiesOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s2.Close()
 	check(s2, rest)
 	for _, e := range s2.events["p"] {
 		if e.Event != nil {

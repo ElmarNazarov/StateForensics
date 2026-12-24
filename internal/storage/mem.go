@@ -409,23 +409,41 @@ func (s *FileStore) persist() error {
 // replaceFile atomically replaces path: write to a temp file, fsync it, rename it over path
 // and fsync the directory, so a crash leaves either the old or the new complete file.
 func replaceFile(path string, write func(*os.File) error) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	tmp, err := writeTemp(path, write)
 	if err != nil {
 		return err
 	}
-	if err := write(f); err != nil {
-		f.Close()
-		return err
+	return commitTemp(tmp, path)
+}
+
+// writeTemp writes and fsyncs the replacement of path into path+".tmp" and closes it. On
+// failure the temp file is removed.
+func writeTemp(path string, write func(*os.File) error) (string, error) {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
+	err = write(f)
+	if err == nil {
+		err = f.Sync()
 	}
-	if err := f.Close(); err != nil {
-		return err
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return tmp, nil
+}
+
+// commitTemp renames a temp file written by writeTemp over path and fsyncs the directory.
+// On Windows a file cannot be renamed over while any handle to it is open, so callers close
+// their handles on path first.
+func commitTemp(tmp, path string) error {
 	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	syncDir(filepath.Dir(path))
@@ -735,9 +753,13 @@ func (s *FileStore) rewriteEvents() error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if old != nil {
-		defer old.Close()
+	closeOld := func() {
+		if old != nil {
+			_ = old.Close()
+			old = nil
+		}
 	}
+	defer closeOld()
 	type place struct {
 		project string
 		i       int
@@ -746,7 +768,7 @@ func (s *FileStore) rewriteEvents() error {
 	}
 	var places []place
 	var size int64
-	err = replaceFile(path, func(f *os.File) error {
+	tmp, err := writeTemp(path, func(f *os.File) error {
 		w := bufio.NewWriterSize(f, 1<<20)
 		for project, evs := range s.events {
 			for i, e := range evs {
@@ -772,7 +794,13 @@ func (s *FileStore) rewriteEvents() error {
 		}
 		return w.Flush()
 	})
+	// The old log is closed before the new one replaces it: Windows refuses to rename over a
+	// file that still has an open handle.
+	closeOld()
 	if err != nil {
+		return err
+	}
+	if err := commitTemp(tmp, path); err != nil {
 		return err
 	}
 	for _, p := range places {
