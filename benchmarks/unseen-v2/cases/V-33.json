@@ -1,0 +1,182 @@
+{
+  "id": "V-33",
+  "family": "mixed_timezones",
+  "title": "Ambiguous fall-back local times under dstPolicy earliest",
+  "description": "The PMS vendor documents that ambiguous wall times are always the first occurrence, and the source spec declares dstPolicy earliest. BK-9 was booked for the first 02:30, BK-10 for the second 02:15.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "booking",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "booking-v1",
+      "scope": {
+        "entityType": "booking"
+      },
+      "keys": {
+        "booking": [
+          "booking_id"
+        ]
+      },
+      "fields": {
+        "booking_id": {
+          "type": "id"
+        },
+        "check_in": {
+          "type": "timestamp"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "bk-9",
+        "booking_id": "BK-9",
+        "check_in": "2026-10-25T00:30:00Z",
+        "ts": "2026-11-17T10:00:00Z"
+      },
+      {
+        "eid": "bk-10",
+        "booking_id": "BK-10",
+        "check_in": "2026-10-25T01:15:00Z",
+        "ts": "2026-11-17T10:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "pms",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "pms-v1",
+      "scope": {
+        "entityType": "stay"
+      },
+      "keys": {
+        "stay": [
+          "confirmation"
+        ]
+      },
+      "fields": {
+        "confirmation": {
+          "type": "id"
+        },
+        "arrival": {
+          "type": "timestamp"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "Europe/Berlin",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60,
+        "dstPolicy": "earliest"
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "pm-9",
+        "confirmation": "BK-9",
+        "arrival": "2026-10-25T02:30:00",
+        "ts": "2026-11-17T11:00:00Z"
+      },
+      {
+        "eid": "pm-10",
+        "confirmation": "BK-10",
+        "arrival": "2026-10-25T02:15:00",
+        "ts": "2026-11-17T11:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-tz-dst-earliest",
+    "entityTypes": {
+      "stay_booking": {
+        "key": [
+          "booking_id"
+        ],
+        "sources": {
+          "booking": {
+            "entityType": "booking",
+            "fieldMap": {
+              "check_in": "check_in"
+            }
+          },
+          "pms": {
+            "entityType": "stay",
+            "fieldMap": {
+              "booking_id": "confirmation",
+              "arrival": "arrival"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "pms-arrival-eq-booking-check-in",
+        "version": 1,
+        "entityType": "stay_booking",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "arrival",
+              "source": "pms"
+            },
+            {
+              "authority": "check_in"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "booking",
+          "pms"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "stay_booking",
+        "field": "check_in",
+        "source": "booking",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "stay_booking:BK-9": "MATCHED",
+      "stay_booking:BK-10": "CONFIRMED_MISMATCH"
+    },
+    "knowable": true,
+    "rationale": "With the declared earliest policy, 02:30 is 02:30+02:00 = 00:30Z (equal to BK-9) and 02:15 is 00:15Z, while BK-10 was booked for 01:15Z (the second 02:15): the PMS holds an arrival one hour early."
+  },
+  "baseline": {
+    "entityType": "stay_booking",
+    "left": {
+      "key": [
+        "booking_id"
+      ],
+      "value": "check_in"
+    },
+    "right": {
+      "key": [
+        "confirmation"
+      ],
+      "value": "arrival"
+    }
+  }
+}

@@ -1,0 +1,303 @@
+{
+  "id": "V-09",
+  "family": "truncated_cdc_transaction",
+  "title": "Complete transaction control with a mis-posted GL balance",
+  "description": "Transaction 9100 moves 300.00 from ACC-21 to ACC-22; both events are present (total_order 1 and 2, contiguous offsets). GL posted the credit side as 1250.00.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "core",
+      "adapter": "debezium-postgres-v1",
+      "schemaVersion": "core-v1",
+      "scope": {
+        "entityType": "account",
+        "topics": [
+          "core.public.accounts"
+        ]
+      },
+      "keys": {
+        "account": [
+          "account_no"
+        ]
+      },
+      "fields": {
+        "account_no": {
+          "type": "id"
+        },
+        "balance": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "change_id"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "changed_at",
+        "allowedLateSeconds": 60
+      }
+    },
+    "records": [
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 0,
+        "key": {
+          "account_no": "ACC-21"
+        },
+        "value": {
+          "op": "c",
+          "before": null,
+          "after": {
+            "account_no": "ACC-21",
+            "balance": "1000.00",
+            "change_id": "chg-21",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 9000,
+            "lsn": 9016,
+            "ts_ms": 1794981600000
+          },
+          "transaction": {
+            "id": "9000:9016",
+            "total_order": 1,
+            "data_collection_order": 1
+          }
+        }
+      },
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 1,
+        "key": {
+          "account_no": "ACC-22"
+        },
+        "value": {
+          "op": "c",
+          "before": null,
+          "after": {
+            "account_no": "ACC-22",
+            "balance": "1000.00",
+            "change_id": "chg-22",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 9000,
+            "lsn": 9032,
+            "ts_ms": 1794981600000
+          },
+          "transaction": {
+            "id": "9000:9032",
+            "total_order": 2,
+            "data_collection_order": 2
+          }
+        }
+      },
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 2,
+        "key": {
+          "account_no": "ACC-21"
+        },
+        "value": {
+          "op": "u",
+          "before": {
+            "account_no": "ACC-21",
+            "balance": "1000.00",
+            "change_id": "chg-21",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "after": {
+            "account_no": "ACC-21",
+            "balance": "700.00",
+            "change_id": "chg-23",
+            "changed_at": "2026-11-18T09:30:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 9100,
+            "lsn": 9048,
+            "ts_ms": 1794994200000
+          },
+          "transaction": {
+            "id": "9100:9048",
+            "total_order": 1,
+            "data_collection_order": 1
+          }
+        }
+      },
+      {
+        "topic": "core.public.accounts",
+        "partition": 0,
+        "offset": 3,
+        "key": {
+          "account_no": "ACC-22"
+        },
+        "value": {
+          "op": "u",
+          "before": {
+            "account_no": "ACC-22",
+            "balance": "1000.00",
+            "change_id": "chg-22",
+            "changed_at": "2026-11-18T06:00:00Z"
+          },
+          "after": {
+            "account_no": "ACC-22",
+            "balance": "1300.00",
+            "change_id": "chg-24",
+            "changed_at": "2026-11-18T09:30:00Z"
+          },
+          "source": {
+            "connector": "postgresql",
+            "snapshot": "false",
+            "txId": 9100,
+            "lsn": 9064,
+            "ts_ms": 1794994200000
+          },
+          "transaction": {
+            "id": "9100:9064",
+            "total_order": 2,
+            "data_collection_order": 2
+          }
+        }
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "gl",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "gl-v1",
+      "scope": {
+        "entityType": "gl_account"
+      },
+      "keys": {
+        "gl_account": [
+          "account_code"
+        ]
+      },
+      "fields": {
+        "account_code": {
+          "type": "id"
+        },
+        "ledger_balance": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "gl-21",
+        "account_code": "ACC-21",
+        "ledger_balance": "700.00",
+        "ts": "2026-11-18T12:00:00Z"
+      },
+      {
+        "eid": "gl-22",
+        "account_code": "ACC-22",
+        "ledger_balance": "1250.00",
+        "ts": "2026-11-18T12:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-cdc-complete",
+    "entityTypes": {
+      "account": {
+        "key": [
+          "account_no"
+        ],
+        "sources": {
+          "core": {
+            "entityType": "account",
+            "fieldMap": {
+              "balance": "balance"
+            }
+          },
+          "gl": {
+            "entityType": "gl_account",
+            "fieldMap": {
+              "account_no": "account_code",
+              "ledger_balance": "ledger_balance"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "gl-balance-eq-core-balance",
+        "version": 1,
+        "entityType": "account",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "ledger_balance",
+              "source": "gl"
+            },
+            {
+              "authority": "balance"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "core",
+          "gl"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "account",
+        "field": "balance",
+        "source": "core",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "account:ACC-21": "MATCHED",
+      "account:ACC-22": "CONFIRMED_MISMATCH"
+    },
+    "knowable": true,
+    "rationale": "Every change of every transaction is present (contiguous offsets, transaction orders 1..n), the topic is caught up and GL is declared complete. ACC-21 agrees; ACC-22 is 1300.00 in the database and 1250.00 in GL, 8.5 hours before the cutoff."
+  },
+  "baseline": {
+    "entityType": "account",
+    "left": {
+      "key": [
+        "account_no"
+      ],
+      "value": "balance"
+    },
+    "right": {
+      "key": [
+        "account_code"
+      ],
+      "value": "ledger_balance"
+    }
+  }
+}

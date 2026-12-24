@@ -317,3 +317,14 @@ bench-backup-drill scales="0.05,0.1,0.25": engine
       -e SF_BENCH_S3_ACCESS_KEY=sfdrillaccess -e SF_BENCH_S3_SECRET_KEY=sfdrillsecret-not-real \
       -e SF_BENCH_PG_IMAGE=postgres:17-alpine -e SF_BENCH_MINIO_IMAGE={{minio_image}} \
       -w /src {{go_image}} go run ./benchmarks/sfops -scales {{scales}} -store pg -cas s3 -backup-target s3 -out benchmarks/results
+
+# Second version of the unseen-failure holdout (benchmarks/unseen-v2/cases, pinned by
+# benchmarks/unseen-v2-holdout.lock); every fixture is valid against its declared source spec.
+# Writes benchmarks/results/sfbench-unseen-v2-*.json|md.
+bench-unseen-v2 *args: engine
+    {{go_run}} go run ./benchmarks/sfbench -suite unseen-v2 -out benchmarks/results {{args}}
+
+# Validate the v2 fixtures without reconciling; ingest quarantine or gaps fail the check unless
+# the case declares them as its intended mechanic.
+bench-unseen-v2-check: engine
+    {{go_run}} go run ./benchmarks/sfbench -suite unseen-v2 -check
