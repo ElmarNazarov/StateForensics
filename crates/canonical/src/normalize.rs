@@ -4,7 +4,6 @@ use chrono_tz::Tz;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::str::FromStr;
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +106,21 @@ pub enum NormError {
     InvalidList { raw: String, reason: String },
 }
 
+/// Exact decimal parsing (SF-FR-08): never rounds. A value with more significant digits than
+/// the 28-digit precision, or outside the representable range, is refused (None); trailing
+/// zeros of the fraction past the precision lose nothing and are dropped.
+pub fn parse_decimal_exact(s: &str) -> Option<Decimal> {
+    if let Ok(d) = Decimal::from_str_exact(s) {
+        return Some(d);
+    }
+    let (int, frac) = s.split_once('.')?;
+    match frac.trim_end_matches('0') {
+        "" => Decimal::from_str_exact(int).ok(),
+        f if f.len() < frac.len() => Decimal::from_str_exact(&format!("{int}.{f}")).ok(),
+        _ => None,
+    }
+}
+
 fn is_plain_decimal(s: &str) -> bool {
     let body = s.strip_prefix(['-', '+']).unwrap_or(s);
     let mut parts = body.splitn(2, '.');
@@ -132,7 +146,7 @@ pub fn normalize_field(raw: Option<&str>, spec: &FieldSpec, policy: &NormalizePo
             if !is_plain_decimal(s) {
                 return Err(NormError::InvalidDecimal { raw: s.into() });
             }
-            let d = Decimal::from_str(s).map_err(|_| NormError::InvalidDecimal { raw: s.into() })?;
+            let d = parse_decimal_exact(s).ok_or_else(|| NormError::InvalidDecimal { raw: s.into() })?;
             if let Some(scale) = spec.scale
                 && d.scale() > scale
             {
@@ -149,7 +163,7 @@ pub fn normalize_field(raw: Option<&str>, spec: &FieldSpec, policy: &NormalizePo
             if body.is_empty() || !body.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(NormError::InvalidInteger { raw: s.into() });
             }
-            let d = Decimal::from_str(s).map_err(|_| NormError::InvalidInteger { raw: s.into() })?;
+            let d = parse_decimal_exact(s).ok_or_else(|| NormError::InvalidInteger { raw: s.into() })?;
             Ok(Value::dec(d, spec.unit.as_deref()))
         }
         FieldType::Bool => match s {
@@ -247,6 +261,7 @@ pub fn undeclared_columns(raw: &BTreeMap<String, Option<String>>, schema: &BTree
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use std::str::FromStr;
 
     fn spec(ty: FieldType) -> FieldSpec {
         FieldSpec { ty, unit: None, scale: None, source: None, null_tokens: vec![], items: None }
@@ -266,6 +281,34 @@ mod tests {
             assert!(bad.is_empty() && r == Ok(Value::Null) || r.is_err(), "{bad} -> {r:?}");
         }
         assert_eq!(normalize_field(Some("10.50"), &spec(FieldType::Decimal), &p).unwrap(), Value::dec(Decimal::from_str("10.50").unwrap(), None));
+    }
+
+    /// SF-FR-08 / SF-FR-13 / SF-T-08: exact decimal parsing. A value with more significant
+    /// digits than the 28-digit precision is refused, never rounded; two such values that differ
+    /// only past the precision must not normalise to the same number.
+    #[test]
+    fn decimal_past_precision_is_refused_not_rounded() {
+        let p = NormalizePolicy::default();
+        for raw in ["123456789012.1234567890123456785", "123456789012.1234567890123456789", "0.12345678901234567890123456789"] {
+            let r = normalize_field(Some(raw), &spec(FieldType::Decimal), &p);
+            assert_eq!(r, Err(NormError::InvalidDecimal { raw: raw.into() }), "{raw}");
+        }
+        // Above the largest representable value: refused (no panic, no saturation).
+        let r = normalize_field(Some("79228162514264337593543950336"), &spec(FieldType::Decimal), &p);
+        assert!(matches!(r, Err(NormError::InvalidDecimal { .. })), "{r:?}");
+        let r = normalize_field(Some("-79228162514264337593543950336"), &spec(FieldType::Integer), &p);
+        assert!(matches!(r, Err(NormError::InvalidInteger { .. })), "{r:?}");
+        // Trailing zeros past the precision lose nothing: accepted with the exact value.
+        let v = normalize_field(Some("1.50000000000000000000000000000000"), &spec(FieldType::Decimal), &p).unwrap();
+        assert_eq!(v.as_decimal().map(|d| d.0), Some(Decimal::from_str_exact("1.5").unwrap()));
+        // Exactly 28 fractional digits still fit.
+        let raw = "0.1234567890123456789012345678";
+        let v = normalize_field(Some(raw), &spec(FieldType::Decimal), &p).unwrap();
+        assert_eq!(v.as_decimal().map(|d| d.0.to_string()), Some(raw.to_string()));
+        // With a declared scale, the scale is checked on the exact value.
+        let mut s = spec(FieldType::Decimal);
+        s.scale = Some(2);
+        assert!(normalize_field(Some("1.0000000000000000000000000000000001"), &s, &p).is_err());
     }
 
     #[test]

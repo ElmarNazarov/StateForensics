@@ -120,10 +120,16 @@ pub fn handle(input: &[u8]) -> (String, i32) {
             let r: Explain = tryp!(parse(req));
             let g = sf_graph::build(&r.graph);
             let ex = sf_graph::explain_case(&r.finding, &g, &r.experiments);
-            let all = if r.all_findings.is_empty() { vec![r.finding.clone()] } else { r.all_findings };
+            // Without the run's other findings the count covers the focus only: never complete.
+            let siblings_missing = r.all_findings.is_empty();
+            let all = if siblings_missing { vec![r.finding.clone()] } else { r.all_findings };
             // Linked impact follows the rule-based hypotheses' evidence only (AI proposals are
             // grounded but never widen the impact set).
-            let impact = sf_graph::impact_scope_linked(&r.finding, &all, &r.incomplete_sources, &g, &ex.hypotheses);
+            let mut impact = sf_graph::impact_scope_linked(&r.finding, &all, &r.incomplete_sources, &g, &ex.hypotheses);
+            if siblings_missing {
+                impact.complete = false;
+                impact.statement = format!("At least {} entities affected; the other findings of the run were not supplied, so the total is unknown", impact.affected_count);
+            }
             let mut hyps = ex.hypotheses;
             let (ai_ok, ai_rejected) = sf_graph::ground_proposals(r.ai_proposals, &g);
             hyps.extend(ai_ok);
