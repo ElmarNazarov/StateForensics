@@ -312,6 +312,11 @@ helm-multinode:
     docker build -f deploy/docker/Dockerfile -t stateforensics:ci .
     SF_IMAGE=stateforensics:ci SF_MN_REPORT=build/helm-multinode.json bash scripts/dev/helm-multinode.sh
 
+# The Go test suite as Windows binaries under Wine in Docker (the CI job cli-windows runs it
+# natively on Windows). Optional package patterns narrow it down.
+go-test-windows *pkgs:
+    bash scripts/dev/go-test-windows.sh {{pkgs}}
+
 # SF-NFR-18 backup and restore drill on the team profile: PostgreSQL metadata, S3-compatible
 # (MinIO) CAS and an S3 backup bucket in throwaway containers named SF_DRILL_PREFIX-* (removed
 # with their volumes afterwards). scales are fractions of the declared reference dataset
