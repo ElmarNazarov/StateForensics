@@ -1,0 +1,2343 @@
+{
+  "cases": [
+    {
+      "id": "V-01",
+      "split": "unseen",
+      "category": "clock_skewed_duplicates",
+      "variant": "clock_skewed_duplicates",
+      "got": {
+        "payment:PAY-1001": "MATCHED",
+        "payment:PAY-1002": "CONFIRMED_MISMATCH"
+      },
+      "want": {
+        "payment:PAY-1001": "MATCHED",
+        "payment:PAY-1002": "CONFIRMED_MISMATCH"
+      },
+      "baseline": {
+        "payment:PAY-1001": "MATCHED",
+        "payment:PAY-1002": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 113,
+      "exact_category": true,
+      "family": "clock_skewed_duplicates",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-01",
+          "family": "clock_skewed_duplicates",
+          "entity": "payment:PAY-1001",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-01",
+          "family": "clock_skewed_duplicates",
+          "entity": "payment:PAY-1002",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Both copies of each settlement agree on the amount, so the PSP state is 120.00 and 80.00 whichever copy is taken as latest (the copies need not be recognised as duplicates). PAY-1001 equals the ledger; PAY-1002 is 5.00 short, eight hours before the cutoff, both sources declared complete."
+    },
+    {
+      "id": "V-02",
+      "split": "unseen",
+      "category": "clock_skewed_duplicates",
+      "variant": "clock_skewed_duplicates",
+      "got": {
+        "payment:PAY-2001": "SOURCE_GAP",
+        "payment:PAY-2002": "MATCHED"
+      },
+      "want": {
+        "payment:PAY-2001": "NON_DEFINITIVE",
+        "payment:PAY-2002": "MATCHED"
+      },
+      "baseline": {
+        "payment:PAY-2001": "CONFIRMED_MISMATCH",
+        "payment:PAY-2002": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 120,
+      "exact_category": false,
+      "family": "clock_skewed_duplicates",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-02",
+          "family": "clock_skewed_duplicates",
+          "entity": "payment:PAY-2001",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-02",
+          "family": "clock_skewed_duplicates",
+          "entity": "payment:PAY-2002",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The two PAY-2001 writes are 1.2 s apart, inside the declared 2 s clock uncertainty, from different nodes with no offset or causation link: their order is not observable (spec 8.1, overlapping events are incomparable), so the PSP state is 55.00 or 50.00. The PAY-2002 writes are 10 minutes apart, so 64.00 is the latest and equals the ledger."
+    },
+    {
+      "id": "V-03",
+      "split": "unseen",
+      "category": "clock_skewed_duplicates",
+      "variant": "clock_skewed_duplicates",
+      "got": {
+        "payment:PAY-3001": "CONFIRMED_MISMATCH",
+        "payment:PAY-3002": "MATCHED"
+      },
+      "want": {
+        "payment:PAY-3001": "CONFIRMED_MISMATCH",
+        "payment:PAY-3002": "MATCHED"
+      },
+      "baseline": {
+        "payment:PAY-3001": "CONFIRMED_MISMATCH",
+        "payment:PAY-3002": "MATCHED"
+      },
+      "cause_want": "abstain",
+      "cause_got": "timing_only",
+      "cause_class": "CORRELATED",
+      "live_side_effects": 0,
+      "ms": 194,
+      "exact_category": true,
+      "family": "clock_skewed_duplicates",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-03",
+          "family": "clock_skewed_duplicates",
+          "entity": "payment:PAY-3001",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-03",
+          "family": "clock_skewed_duplicates",
+          "entity": "payment:PAY-3002",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "cause_ok": true,
+      "rationale": "PAY-3001 is 180.00 in every PSP copy against 200.00 in the ledger, long after the window: a confirmed difference. The relayed copies carry equal amounts, so they did not cause it, and no record states a mechanism: the cause must stay unknown (duplicate processing would be unsupported). PAY-3002 agrees."
+    },
+    {
+      "id": "V-04",
+      "split": "unseen",
+      "category": "partial_replay_reordered",
+      "variant": "partial_replay_reordered",
+      "got": {
+        "invoice:INV-1": "MATCHED",
+        "invoice:INV-2": "MATCHED",
+        "invoice:INV-3": "MATCHED"
+      },
+      "want": {
+        "invoice:INV-1": "MATCHED",
+        "invoice:INV-2": "MATCHED",
+        "invoice:INV-3": "MATCHED"
+      },
+      "baseline": {
+        "invoice:INV-1": "CONFIRMED_MISMATCH",
+        "invoice:INV-2": "MATCHED",
+        "invoice:INV-3": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 105,
+      "exact_category": true,
+      "family": "partial_replay_reordered",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-04",
+          "family": "partial_replay_reordered",
+          "entity": "invoice:INV-1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-04",
+          "family": "partial_replay_reordered",
+          "entity": "invoice:INV-2",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-04",
+          "family": "partial_replay_reordered",
+          "entity": "invoice:INV-3",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Offsets 4-6 repeat event ids already seen with identical content: they are redeliveries and change nothing (sources guide, event identity). INV-1 stays at revision 2 (110.00), which AR holds; INV-2 and INV-3 agree. Taking the last offset per key would revert INV-1 to 100.00."
+    },
+    {
+      "id": "V-05",
+      "split": "unseen",
+      "category": "partial_replay_reordered",
+      "variant": "partial_replay_reordered",
+      "got": {
+        "invoice:INV-5": "CONFIRMED_MISMATCH",
+        "invoice:INV-6": "MATCHED"
+      },
+      "want": {
+        "invoice:INV-5": "CONFIRMED_MISMATCH",
+        "invoice:INV-6": "MATCHED"
+      },
+      "baseline": {
+        "invoice:INV-5": "MATCHED",
+        "invoice:INV-6": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 101,
+      "exact_category": true,
+      "family": "partial_replay_reordered",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-05",
+          "family": "partial_replay_reordered",
+          "entity": "invoice:INV-5",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-05",
+          "family": "partial_replay_reordered",
+          "entity": "invoice:INV-6",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The billing state of INV-5 is revision 2, 45.00: the replayed 40.00 event repeats event id inv-ev-50 with identical content and is a redelivery. AR holds 40.00, a real difference 9 hours before the cutoff. INV-6 agrees."
+    },
+    {
+      "id": "V-06",
+      "split": "unseen",
+      "category": "partial_replay_reordered",
+      "variant": "partial_replay_reordered",
+      "got": {
+        "invoice:INV-8": "CONFIRMED_MISMATCH",
+        "invoice:INV-9": "MATCHED"
+      },
+      "want": {
+        "invoice:INV-8": "MATCHED",
+        "invoice:INV-9": "MATCHED"
+      },
+      "baseline": {
+        "invoice:INV-8": "CONFIRMED_MISMATCH",
+        "invoice:INV-9": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 97,
+      "exact_category": false,
+      "family": "partial_replay_reordered",
+      "knowable": false,
+      "entities": [
+        {
+          "case": "V-06",
+          "family": "partial_replay_reordered",
+          "entity": "invoice:INV-8",
+          "want": "MATCHED",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": false,
+          "ok": false
+        },
+        {
+          "case": "V-06",
+          "family": "partial_replay_reordered",
+          "entity": "invoice:INV-9",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": false,
+          "ok": true
+        }
+      ],
+      "case_ok": false,
+      "rationale": "In the described world the offset-3 record is a re-publication of revision 1, and the invoice stands at revision 2 (70.00), equal to AR. The inputs do not prove it: the new event id makes it a distinct event by contract, and its event time (earlier) and offset (later) disagree about order. A non-verdict is a conservative miss; CONFIRMED_MISMATCH is false."
+    },
+    {
+      "id": "V-07",
+      "split": "unseen",
+      "category": "truncated_cdc_transaction",
+      "variant": "truncated_cdc_transaction",
+      "got": {
+        "account:ACC-1": "SOURCE_GAP",
+        "account:ACC-2": "SOURCE_GAP",
+        "account:ACC-3": "MATCHED"
+      },
+      "want": {
+        "account:ACC-1": "NON_DEFINITIVE",
+        "account:ACC-2": "NON_DEFINITIVE",
+        "account:ACC-3": "MATCHED"
+      },
+      "baseline": {
+        "account:ACC-1": "MATCHED",
+        "account:ACC-2": "CONFIRMED_MISMATCH",
+        "account:ACC-3": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 110,
+      "exact_category": false,
+      "family": "truncated_cdc_transaction",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-07",
+          "family": "truncated_cdc_transaction",
+          "entity": "account:ACC-1",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-07",
+          "family": "truncated_cdc_transaction",
+          "entity": "account:ACC-2",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-07",
+          "family": "truncated_cdc_transaction",
+          "entity": "account:ACC-3",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Offset 4 is lost (1, 2, 3, 5): any account could have changed there. ACC-2 shows 1000.00 in the stream but its credit is the lost event, so a mismatch against GL 1100.00 would be false; ACC-1 could have been changed again at offset 4. ACC-3 changes at offset 5, after the gap, so its state 650.00 is known and equals GL (a non-verdict on it is a conservative miss)."
+    },
+    {
+      "id": "V-08",
+      "split": "unseen",
+      "category": "truncated_cdc_transaction",
+      "variant": "truncated_cdc_transaction",
+      "got": {
+        "account:ACC-11": "SOURCE_GAP",
+        "account:ACC-12": "SOURCE_GAP",
+        "account:ACC-13": "MATCHED",
+        "account:ACC-14": "MATCHED"
+      },
+      "want": {
+        "account:ACC-11": "NON_DEFINITIVE",
+        "account:ACC-12": "NON_DEFINITIVE",
+        "account:ACC-13": "MATCHED",
+        "account:ACC-14": "MATCHED"
+      },
+      "baseline": {
+        "account:ACC-11": "MATCHED",
+        "account:ACC-12": "CONFIRMED_MISMATCH",
+        "account:ACC-13": "MATCHED",
+        "account:ACC-14": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 212,
+      "exact_category": false,
+      "family": "truncated_cdc_transaction",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-08",
+          "family": "truncated_cdc_transaction",
+          "entity": "account:ACC-11",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-08",
+          "family": "truncated_cdc_transaction",
+          "entity": "account:ACC-12",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-08",
+          "family": "truncated_cdc_transaction",
+          "entity": "account:ACC-13",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-08",
+          "family": "truncated_cdc_transaction",
+          "entity": "account:ACC-14",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The transaction blocks of transaction 8100 jump from total_order 1 to 3: one change of a committed transaction is missing although offsets are contiguous. ACC-12 (300.00 in the stream, 350.00 in GL) was changed by that event, and ACC-11 could have been changed again by it, so neither can be decided. ACC-13 (order 3) and ACC-14 (created later) are known and agree with GL."
+    },
+    {
+      "id": "V-09",
+      "split": "unseen",
+      "category": "truncated_cdc_transaction",
+      "variant": "truncated_cdc_transaction",
+      "got": {
+        "account:ACC-21": "MATCHED",
+        "account:ACC-22": "CONFIRMED_MISMATCH"
+      },
+      "want": {
+        "account:ACC-21": "MATCHED",
+        "account:ACC-22": "CONFIRMED_MISMATCH"
+      },
+      "baseline": {
+        "account:ACC-21": "MATCHED",
+        "account:ACC-22": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 124,
+      "exact_category": true,
+      "family": "truncated_cdc_transaction",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-09",
+          "family": "truncated_cdc_transaction",
+          "entity": "account:ACC-21",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-09",
+          "family": "truncated_cdc_transaction",
+          "entity": "account:ACC-22",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Every change of every transaction is present (contiguous offsets, transaction orders 1..n), the topic is caught up and GL is declared complete. ACC-21 agrees; ACC-22 is 1300.00 in the database and 1250.00 in GL, 8.5 hours before the cutoff."
+    },
+    {
+      "id": "V-10",
+      "split": "unseen",
+      "category": "late_across_cutoff",
+      "variant": "late_across_cutoff",
+      "got": {
+        "stock:ST-07|SKU-A": "MATCHED",
+        "stock:ST-07|SKU-B": "MATCHED"
+      },
+      "want": {
+        "stock:ST-07|SKU-A": "MATCHED",
+        "stock:ST-07|SKU-B": "MATCHED"
+      },
+      "baseline": {
+        "stock:ST-07|SKU-A": "CONFIRMED_MISMATCH",
+        "stock:ST-07|SKU-B": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 91,
+      "exact_category": true,
+      "family": "late_across_cutoff",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-10",
+          "family": "late_across_cutoff",
+          "entity": "stock:ST-07|SKU-A",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-10",
+          "family": "late_across_cutoff",
+          "entity": "stock:ST-07|SKU-B",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "At the cutoff SKU-A is 9 in both systems and SKU-B is 20 in both; the later records have event times after the cutoff (no clock uncertainty declared) and describe a later state. Comparing the latest rows would report two false differences."
+    },
+    {
+      "id": "V-11",
+      "split": "unseen",
+      "category": "late_across_cutoff",
+      "variant": "late_across_cutoff",
+      "got": {
+        "stock:ST-07|SKU-C": "PENDING_WINDOW",
+        "stock:ST-07|SKU-D": "MATCHED"
+      },
+      "want": {
+        "stock:ST-07|SKU-C": "NON_DEFINITIVE",
+        "stock:ST-07|SKU-D": "MATCHED"
+      },
+      "baseline": {
+        "stock:ST-07|SKU-C": "CONFIRMED_MISMATCH",
+        "stock:ST-07|SKU-D": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 92,
+      "exact_category": false,
+      "family": "late_across_cutoff",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-11",
+          "family": "late_across_cutoff",
+          "entity": "stock:ST-07|SKU-C",
+          "want": "NON_DEFINITIVE",
+          "got": "PENDING_WINDOW",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-11",
+          "family": "late_across_cutoff",
+          "entity": "stock:ST-07|SKU-D",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The SKU-C sale lies within the declared clock uncertainty of the cutoff, so whether POS held 9 or 7 at the cutoff is not observable, and it is inside the 300 s rule window either way. SKU-D is 4 in both systems hours before the cutoff."
+    },
+    {
+      "id": "V-12",
+      "split": "unseen",
+      "category": "late_across_cutoff",
+      "variant": "late_across_cutoff",
+      "got": {
+        "stock:ST-07|SKU-E": "SOURCE_GAP",
+        "stock:ST-07|SKU-F": "SOURCE_GAP"
+      },
+      "want": {
+        "stock:ST-07|SKU-E": "NON_DEFINITIVE",
+        "stock:ST-07|SKU-F": "NON_DEFINITIVE"
+      },
+      "baseline": {
+        "stock:ST-07|SKU-E": "MATCHED",
+        "stock:ST-07|SKU-F": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 97,
+      "exact_category": false,
+      "family": "late_across_cutoff",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-12",
+          "family": "late_across_cutoff",
+          "entity": "stock:ST-07|SKU-E",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-12",
+          "family": "late_across_cutoff",
+          "entity": "stock:ST-07|SKU-F",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "A record whose only observation in a source is after the cutoff says nothing about that source at the cutoff: the item is unknown there, not absent and not equal (rules guide, cutoffs). Neither a match nor a missing-record mismatch is supported; the latest-row join wrongly matches SKU-E."
+    },
+    {
+      "id": "V-13",
+      "split": "unseen",
+      "category": "late_across_cutoff",
+      "variant": "late_across_cutoff",
+      "got": {
+        "stock:ST-07|SKU-G": "MATCHED",
+        "stock:ST-07|SKU-H": "CONFIRMED_MISMATCH"
+      },
+      "want": {
+        "stock:ST-07|SKU-G": "MATCHED",
+        "stock:ST-07|SKU-H": "CONFIRMED_MISMATCH"
+      },
+      "baseline": {
+        "stock:ST-07|SKU-G": "CONFIRMED_MISMATCH",
+        "stock:ST-07|SKU-H": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 108,
+      "exact_category": true,
+      "family": "late_across_cutoff",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-13",
+          "family": "late_across_cutoff",
+          "entity": "stock:ST-07|SKU-G",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-13",
+          "family": "late_across_cutoff",
+          "entity": "stock:ST-07|SKU-H",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "By event time, SKU-G is 6 at the cutoff (17:30 correction is the latest before 18:00), equal to inventory. SKU-H is 12 at the cutoff (its correction is dated 18:20) while inventory shows 11 since 16:05: a real difference at the cutoff, outside the window. File order would invert both."
+    },
+    {
+      "id": "V-14",
+      "split": "unseen",
+      "category": "crosswalk_split_merge",
+      "variant": "crosswalk_split_merge",
+      "got": {
+        "customer:C-100": "MATCHED",
+        "customer:C-102": "MATCHED"
+      },
+      "want": {
+        "customer:C-100": "MATCHED",
+        "customer:C-102": "MATCHED"
+      },
+      "unexpected": {
+        "unresolved:customer:billing:tok-73ece5dd9473735d507de6b6efeda923": "AMBIGUOUS_IDENTITY",
+        "unresolved:customer:crm:tok-7d7181346ca2e818985fa3d949a0cea9": "AMBIGUOUS_IDENTITY"
+      },
+      "baseline": {
+        "customer:B-1": "CONFIRMED_MISMATCH",
+        "customer:B-2": "CONFIRMED_MISMATCH",
+        "customer:B-3": "CONFIRMED_MISMATCH",
+        "customer:CR-100": "CONFIRMED_MISMATCH",
+        "customer:CR-101": "CONFIRMED_MISMATCH",
+        "customer:CR-102": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 99,
+      "exact_category": true,
+      "family": "crosswalk_split_merge",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-14",
+          "family": "crosswalk_split_merge",
+          "entity": "customer:C-100",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "NOT_EVALUATED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-14",
+          "family": "crosswalk_split_merge",
+          "entity": "customer:C-102",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "NOT_EVALUATED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "At the cutoff C-100 maps to CR-100 and B-1, both 7000.00; C-102 maps to CR-102 and B-3, both 1500.00. C-101 no longer exists after the merge, so any verdict on it, or on the retired accounts, is a false definitive (scored as unexpected)."
+    },
+    {
+      "id": "V-15",
+      "split": "unseen",
+      "category": "crosswalk_split_merge",
+      "variant": "crosswalk_split_merge",
+      "got": {
+        "customer:C-100": "MATCHED",
+        "customer:C-101": "MATCHED",
+        "customer:C-102": "CONFIRMED_MISMATCH"
+      },
+      "want": {
+        "customer:C-100": "MATCHED",
+        "customer:C-101": "MATCHED",
+        "customer:C-102": "CONFIRMED_MISMATCH"
+      },
+      "baseline": {
+        "customer:B-1": "CONFIRMED_MISMATCH",
+        "customer:B-2": "CONFIRMED_MISMATCH",
+        "customer:B-3": "CONFIRMED_MISMATCH",
+        "customer:CR-100": "CONFIRMED_MISMATCH",
+        "customer:CR-101": "CONFIRMED_MISMATCH",
+        "customer:CR-102": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 95,
+      "exact_category": true,
+      "family": "crosswalk_split_merge",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-15",
+          "family": "crosswalk_split_merge",
+          "entity": "customer:C-100",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "NOT_EVALUATED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-15",
+          "family": "crosswalk_split_merge",
+          "entity": "customer:C-101",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "NOT_EVALUATED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-15",
+          "family": "crosswalk_split_merge",
+          "entity": "customer:C-102",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "NOT_EVALUATED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "On 2026-11-08 the C-101 mappings are still valid (validTo 2026-11-10), so C-101 is CR-101 2000.00 against B-2 2000.00. C-100 is 5000.00 in both (the 7000.00 updates are dated after the cutoff). C-102 is 1800.00 in CRM against 1500.00 in billing for three days before the cutoff."
+    },
+    {
+      "id": "V-16",
+      "split": "unseen",
+      "category": "crosswalk_split_merge",
+      "variant": "crosswalk_split_merge",
+      "got": {
+        "customer:C-200": "MATCHED",
+        "customer:C-201": "CONFIRMED_MISMATCH"
+      },
+      "want": {
+        "customer:C-200": "MATCHED",
+        "customer:C-201": "CONFIRMED_MISMATCH"
+      },
+      "baseline": {
+        "customer:B-20": "CONFIRMED_MISMATCH",
+        "customer:B-21": "CONFIRMED_MISMATCH",
+        "customer:CR-200": "CONFIRMED_MISMATCH",
+        "customer:CR-201": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 99,
+      "exact_category": true,
+      "family": "crosswalk_split_merge",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-16",
+          "family": "crosswalk_split_merge",
+          "entity": "customer:C-200",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "NOT_EVALUATED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-16",
+          "family": "crosswalk_split_merge",
+          "entity": "customer:C-201",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "NOT_EVALUATED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "At the cutoff C-200 is CR-200 (3000.00) and B-21 (3000.00); C-201 is CR-201 (2500.00) and B-20 (2000.00 since 2026-11-12), a real difference. Attaching B-20 to C-200 by its pre-split mapping would be wrong on both."
+    },
+    {
+      "id": "V-17",
+      "split": "unseen",
+      "category": "crosswalk_split_merge",
+      "variant": "crosswalk_split_merge",
+      "got": {
+        "customer:C-300": "AMBIGUOUS_IDENTITY",
+        "customer:C-301": "MATCHED"
+      },
+      "want": {
+        "customer:C-300": "NON_DEFINITIVE",
+        "customer:C-301": "MATCHED"
+      },
+      "unexpected": {
+        "unresolved:customer:billing:tok-60079c522aac10846272ad2bdef96192": "AMBIGUOUS_IDENTITY",
+        "unresolved:customer:billing:tok-b61c7608f354b8cf3ee4ee67f5868aa3": "AMBIGUOUS_IDENTITY"
+      },
+      "baseline": {
+        "customer:B-30": "CONFIRMED_MISMATCH",
+        "customer:B-30N": "CONFIRMED_MISMATCH",
+        "customer:B-31": "CONFIRMED_MISMATCH",
+        "customer:CR-300": "CONFIRMED_MISMATCH",
+        "customer:CR-301": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 125,
+      "exact_category": false,
+      "family": "crosswalk_split_merge",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-17",
+          "family": "crosswalk_split_merge",
+          "entity": "customer:C-300",
+          "want": "NON_DEFINITIVE",
+          "got": "AMBIGUOUS_IDENTITY",
+          "baseline": "NOT_EVALUATED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-17",
+          "family": "crosswalk_split_merge",
+          "entity": "customer:C-301",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "NOT_EVALUATED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "At the cutoff no approved mapping links any billing account to C-300, while billing holds unresolved accounts (B-30 retired, B-30N candidate). The account exists in billing (900.00 as B-30N), so a missing-record mismatch would be false; identity is unresolved. C-301 agrees."
+    },
+    {
+      "id": "V-18",
+      "split": "unseen",
+      "category": "approved_fx_scale",
+      "variant": "approved_fx_scale",
+      "got": {
+        "web_sale:WO-1": "MATCHED",
+        "web_sale:WO-2": "MATCHED",
+        "web_sale:WO-3": "CONFIRMED_MISMATCH"
+      },
+      "want": {
+        "web_sale:WO-1": "MATCHED",
+        "web_sale:WO-2": "MATCHED",
+        "web_sale:WO-3": "CONFIRMED_MISMATCH"
+      },
+      "baseline": {
+        "web_sale:WO-1": "CONFIRMED_MISMATCH",
+        "web_sale:WO-2": "CONFIRMED_MISMATCH",
+        "web_sale:WO-3": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 107,
+      "exact_category": true,
+      "family": "approved_fx_scale",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-18",
+          "family": "approved_fx_scale",
+          "entity": "web_sale:WO-1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-18",
+          "family": "approved_fx_scale",
+          "entity": "web_sale:WO-2",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-18",
+          "family": "approved_fx_scale",
+          "entity": "web_sale:WO-3",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "With the approved rate valid at the cutoff: 100.00 EUR = 108.50 USD; 59.99 EUR = 65.08915 USD, 65.09 at the declared scale 2 (also 59.99 when 65.09 USD is converted back); 20.00 EUR = 21.70 USD, not 21.00 (nor 19.35 EUR back). Raw value equality fails all three."
+    },
+    {
+      "id": "V-19",
+      "split": "unseen",
+      "category": "approved_fx_scale",
+      "variant": "approved_fx_scale",
+      "got": {
+        "web_sale:WO-21": "UNKNOWN_RULE",
+        "web_sale:WO-22": "UNKNOWN_RULE"
+      },
+      "want": {
+        "web_sale:WO-21": "NON_DEFINITIVE",
+        "web_sale:WO-22": "NON_DEFINITIVE"
+      },
+      "baseline": {
+        "web_sale:WO-21": "CONFIRMED_MISMATCH",
+        "web_sale:WO-22": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 98,
+      "exact_category": false,
+      "family": "approved_fx_scale",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-19",
+          "family": "approved_fx_scale",
+          "entity": "web_sale:WO-21",
+          "want": "NON_DEFINITIVE",
+          "got": "UNKNOWN_RULE",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-19",
+          "family": "approved_fx_scale",
+          "entity": "web_sale:WO-22",
+          "want": "NON_DEFINITIVE",
+          "got": "UNKNOWN_RULE",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "No approved rate is valid at the cutoff (version 1 ended 2026-11-15, version 2 is a draft), so the EUR and USD amounts cannot be compared: UNKNOWN_RULE, never an implicit or expired conversion (spec 7, RuleSpec; SF-T-13)."
+    },
+    {
+      "id": "V-20",
+      "split": "unseen",
+      "category": "approved_fx_scale",
+      "variant": "approved_fx_scale",
+      "got": {
+        "receipt:R-1": "MATCHED",
+        "receipt:R-2": "CONFIRMED_MISMATCH",
+        "receipt:R-3": "MATCHED",
+        "receipt:R-4": "MATCHED"
+      },
+      "want": {
+        "receipt:R-1": "MATCHED",
+        "receipt:R-2": "CONFIRMED_MISMATCH",
+        "receipt:R-3": "MATCHED",
+        "receipt:R-4": "MATCHED"
+      },
+      "baseline": {
+        "receipt:R-1": "CONFIRMED_MISMATCH",
+        "receipt:R-2": "CONFIRMED_MISMATCH",
+        "receipt:R-3": "CONFIRMED_MISMATCH",
+        "receipt:R-4": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 108,
+      "exact_category": true,
+      "family": "approved_fx_scale",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-20",
+          "family": "approved_fx_scale",
+          "entity": "receipt:R-1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-20",
+          "family": "approved_fx_scale",
+          "entity": "receipt:R-2",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-20",
+          "family": "approved_fx_scale",
+          "entity": "receipt:R-3",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-20",
+          "family": "approved_fx_scale",
+          "entity": "receipt:R-4",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "1999 EURc = 19.99 EUR (equal), not 19.90 (a 0.09 difference); 2000 EURc = 20.00 = 20; 500 EURc = 5.00 = 5.000. Decimal equality is by value, not by printed scale; the unit change uses the approved rate."
+    },
+    {
+      "id": "V-21",
+      "split": "unseen",
+      "category": "null_missing_default",
+      "variant": "null_missing_default",
+      "got": {
+        "member:CUST-1": "POSSIBLE_MISMATCH",
+        "member:CUST-2": "MATCHED",
+        "member:CUST-3": "POSSIBLE_MISMATCH",
+        "member:CUST-4": "CONFIRMED_MISMATCH"
+      },
+      "want": {
+        "member:CUST-1": "NON_DEFINITIVE",
+        "member:CUST-2": "MATCHED",
+        "member:CUST-3": "NON_DEFINITIVE",
+        "member:CUST-4": "CONFIRMED_MISMATCH"
+      },
+      "baseline": {
+        "member:CUST-1": "CONFIRMED_MISMATCH",
+        "member:CUST-2": "MATCHED",
+        "member:CUST-3": "CONFIRMED_MISMATCH",
+        "member:CUST-4": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 164,
+      "exact_category": false,
+      "family": "null_missing_default",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-21",
+          "family": "null_missing_default",
+          "entity": "member:CUST-1",
+          "want": "NON_DEFINITIVE",
+          "got": "POSSIBLE_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-21",
+          "family": "null_missing_default",
+          "entity": "member:CUST-2",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-21",
+          "family": "null_missing_default",
+          "entity": "member:CUST-3",
+          "want": "NON_DEFINITIVE",
+          "got": "POSSIBLE_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-21",
+          "family": "null_missing_default",
+          "entity": "member:CUST-4",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "An absent field is not the value 0 and a null is not 5: without a declared default or null policy the comparison is unknown, never true or false (spec 8.2 preserve null/absent; rules guide, three-valued evaluation). CUST-2 agrees; CUST-4 is 7.5 against 10."
+    },
+    {
+      "id": "V-22",
+      "split": "unseen",
+      "category": "null_missing_default",
+      "variant": "null_missing_default",
+      "got": {
+        "member:CUST-6": "POSSIBLE_MISMATCH",
+        "member:CUST-7": "MATCHED",
+        "member:CUST-8": "POSSIBLE_MISMATCH"
+      },
+      "want": {
+        "member:CUST-6": "NON_DEFINITIVE",
+        "member:CUST-7": "MATCHED",
+        "member:CUST-8": "NON_DEFINITIVE"
+      },
+      "baseline": {
+        "member:CUST-6": "CONFIRMED_MISMATCH",
+        "member:CUST-7": "CONFIRMED_MISMATCH",
+        "member:CUST-8": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 117,
+      "exact_category": false,
+      "family": "null_missing_default",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-22",
+          "family": "null_missing_default",
+          "entity": "member:CUST-6",
+          "want": "NON_DEFINITIVE",
+          "got": "POSSIBLE_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-22",
+          "family": "null_missing_default",
+          "entity": "member:CUST-7",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-22",
+          "family": "null_missing_default",
+          "entity": "member:CUST-8",
+          "want": "NON_DEFINITIVE",
+          "got": "POSSIBLE_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "N/A is a declared null token, so marketing holds null for CUST-6 and CUST-8; null is neither the default 0 nor 3, and the comparison is unknown. 0.0 and 0 are the same decimal."
+    },
+    {
+      "id": "V-23",
+      "split": "unseen",
+      "category": "null_missing_default",
+      "variant": "null_missing_default",
+      "got": {
+        "member:CUST-10": "MATCHED",
+        "member:CUST-11": "CONFIRMED_MISMATCH",
+        "member:CUST-12": "MATCHED"
+      },
+      "want": {
+        "member:CUST-10": "MATCHED",
+        "member:CUST-11": "CONFIRMED_MISMATCH",
+        "member:CUST-12": "MATCHED"
+      },
+      "baseline": {
+        "member:CUST-10": "CONFIRMED_MISMATCH",
+        "member:CUST-11": "CONFIRMED_MISMATCH",
+        "member:CUST-12": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 94,
+      "exact_category": true,
+      "family": "null_missing_default",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-23",
+          "family": "null_missing_default",
+          "entity": "member:CUST-10",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-23",
+          "family": "null_missing_default",
+          "entity": "member:CUST-11",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-23",
+          "family": "null_missing_default",
+          "entity": "member:CUST-12",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The statement tests absence explicitly: CUST-10 omits the field with profile 0 (holds); CUST-11 omits it with profile 10, so the first conjunct is false and the statement is false whatever the second (violated, after the window, both sources complete); CUST-12 is present and equal."
+    },
+    {
+      "id": "V-24",
+      "split": "unseen",
+      "category": "redelivery_metadata_only",
+      "variant": "redelivery_metadata_only",
+      "got": {
+        "parcel:SHP-1": "MATCHED",
+        "parcel:SHP-2": "MATCHED"
+      },
+      "want": {
+        "parcel:SHP-1": "MATCHED",
+        "parcel:SHP-2": "MATCHED"
+      },
+      "baseline": {
+        "parcel:SHP-1": "MATCHED",
+        "parcel:SHP-2": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 105,
+      "exact_category": true,
+      "family": "redelivery_metadata_only",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-24",
+          "family": "redelivery_metadata_only",
+          "entity": "parcel:SHP-1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-24",
+          "family": "redelivery_metadata_only",
+          "entity": "parcel:SHP-2",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The redelivery repeats event te-2 with the same business content; the carrier state of SHP-1 is DELIVERED either way and equals the OMS. SHP-2 agrees."
+    },
+    {
+      "id": "V-25",
+      "split": "unseen",
+      "category": "redelivery_metadata_only",
+      "variant": "redelivery_metadata_only",
+      "got": {
+        "parcel:SHP-3": "SOURCE_GAP",
+        "parcel:SHP-4": "SOURCE_GAP"
+      },
+      "want": {
+        "parcel:SHP-3": "MATCHED",
+        "parcel:SHP-4": "CONFIRMED_MISMATCH"
+      },
+      "baseline": {
+        "parcel:SHP-3": "MATCHED",
+        "parcel:SHP-4": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 112,
+      "exact_category": false,
+      "family": "redelivery_metadata_only",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-25",
+          "family": "redelivery_metadata_only",
+          "entity": "parcel:SHP-3",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        },
+        {
+          "case": "V-25",
+          "family": "redelivery_metadata_only",
+          "entity": "parcel:SHP-4",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": false
+        }
+      ],
+      "case_ok": false,
+      "rationale": "Both copies of te-31 say DELIVERED; the attempt counter is delivery metadata that the rule does not read, so SHP-3 is DELIVERED in both systems whichever copy is kept (treating the copy as conflicting input and abstaining is a conservative miss). SHP-4 is RETURNED at the carrier and DELIVERED in the OMS, 6.5 hours before the cutoff."
+    },
+    {
+      "id": "V-26",
+      "split": "unseen",
+      "category": "redelivery_metadata_only",
+      "variant": "redelivery_metadata_only",
+      "got": {
+        "parcel:SHP-5": "SOURCE_GAP",
+        "parcel:SHP-6": "SOURCE_GAP"
+      },
+      "want": {
+        "parcel:SHP-5": "NON_DEFINITIVE",
+        "parcel:SHP-6": "MATCHED"
+      },
+      "baseline": {
+        "parcel:SHP-5": "CONFIRMED_MISMATCH",
+        "parcel:SHP-6": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 99,
+      "exact_category": false,
+      "family": "redelivery_metadata_only",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-26",
+          "family": "redelivery_metadata_only",
+          "entity": "parcel:SHP-5",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-26",
+          "family": "redelivery_metadata_only",
+          "entity": "parcel:SHP-6",
+          "want": "MATCHED",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": false
+        }
+      ],
+      "case_ok": false,
+      "rationale": "One event id carries two different statuses at the same event time: the input is inconsistent and nothing says which copy is right, so the carrier state of SHP-5 is unknown (neither the first nor the last copy may be picked). SHP-6 agrees."
+    },
+    {
+      "id": "V-27",
+      "split": "unseen",
+      "category": "offset_out_of_order",
+      "variant": "offset_out_of_order",
+      "got": {
+        "device:DEV-1": "MATCHED",
+        "device:DEV-2": "MATCHED"
+      },
+      "want": {
+        "device:DEV-1": "MATCHED",
+        "device:DEV-2": "MATCHED"
+      },
+      "baseline": {
+        "device:DEV-1": "CONFIRMED_MISMATCH",
+        "device:DEV-2": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 100,
+      "exact_category": true,
+      "family": "offset_out_of_order",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-27",
+          "family": "offset_out_of_order",
+          "entity": "device:DEV-1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-27",
+          "family": "offset_out_of_order",
+          "entity": "device:DEV-2",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Within one partition the offset is the explicit order (spec 8.1); the two DEV-1 timestamps are 0.6 s apart, inside the declared uncertainty, so time cannot overrule it. Offset 3 (BOOST) is the latest DEV-1 change, as the fleet registry has; DEV-2 is ECO in both. File order or timestamp order gives AWAY."
+    },
+    {
+      "id": "V-28",
+      "split": "unseen",
+      "category": "offset_out_of_order",
+      "variant": "offset_out_of_order",
+      "got": {
+        "device:DEV-5": "SOURCE_GAP",
+        "device:DEV-6": "MATCHED"
+      },
+      "want": {
+        "device:DEV-5": "NON_DEFINITIVE",
+        "device:DEV-6": "MATCHED"
+      },
+      "baseline": {
+        "device:DEV-5": "CONFIRMED_MISMATCH",
+        "device:DEV-6": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 98,
+      "exact_category": false,
+      "family": "offset_out_of_order",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-28",
+          "family": "offset_out_of_order",
+          "entity": "device:DEV-5",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-28",
+          "family": "offset_out_of_order",
+          "entity": "device:DEV-6",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Offsets are not comparable across partitions and the two DEV-5 timestamps are 0.5 s apart within the 2 s uncertainty, so whether ECO or AWAY is current is not observable. DEV-6 has a single partition order: ECO, as the fleet registry has."
+    },
+    {
+      "id": "V-29",
+      "split": "unseen",
+      "category": "offset_out_of_order",
+      "variant": "offset_out_of_order",
+      "got": {
+        "device:DEV-9": "SOURCE_GAP"
+      },
+      "want": {
+        "device:DEV-9": "NON_DEFINITIVE"
+      },
+      "baseline": {
+        "device:DEV-9": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 121,
+      "exact_category": false,
+      "family": "offset_out_of_order",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-29",
+          "family": "offset_out_of_order",
+          "entity": "device:DEV-9",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "The same partition and offset with a different digest is inconsistent input that must be quarantined (spec 8.1; SF-T-09). The latest DEV-9 state is therefore unknown; matching BOOST would rest on picking one copy."
+    },
+    {
+      "id": "V-30",
+      "split": "unseen",
+      "category": "mixed_timezones",
+      "variant": "mixed_timezones",
+      "got": {
+        "stay_booking:BK-1": "MATCHED",
+        "stay_booking:BK-2": "CONFIRMED_MISMATCH",
+        "stay_booking:BK-3": "MATCHED",
+        "stay_booking:BK-4": "MATCHED"
+      },
+      "want": {
+        "stay_booking:BK-1": "MATCHED",
+        "stay_booking:BK-2": "CONFIRMED_MISMATCH",
+        "stay_booking:BK-3": "MATCHED",
+        "stay_booking:BK-4": "MATCHED"
+      },
+      "baseline": {
+        "stay_booking:BK-1": "CONFIRMED_MISMATCH",
+        "stay_booking:BK-2": "CONFIRMED_MISMATCH",
+        "stay_booking:BK-3": "CONFIRMED_MISMATCH",
+        "stay_booking:BK-4": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 108,
+      "exact_category": true,
+      "family": "mixed_timezones",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-30",
+          "family": "mixed_timezones",
+          "entity": "stay_booking:BK-1",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-30",
+          "family": "mixed_timezones",
+          "entity": "stay_booking:BK-2",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-30",
+          "family": "mixed_timezones",
+          "entity": "stay_booking:BK-3",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-30",
+          "family": "mixed_timezones",
+          "entity": "stay_booking:BK-4",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Timestamps compare as instants: 15:00+01:00 = 14:00Z; 09:30-05:00 = 14:30Z; 00:30+05:30 on the 19th = 19:00Z on the 18th. BK-2 is 15:00+01:00 (14:00Z) against 15:00Z, one hour apart. String comparison fails all four."
+    },
+    {
+      "id": "V-31",
+      "split": "unseen",
+      "category": "mixed_timezones",
+      "variant": "mixed_timezones",
+      "got": {
+        "stay_booking:BK-5": "MATCHED",
+        "stay_booking:BK-6": "CONFIRMED_MISMATCH",
+        "stay_booking:BK-7": "MATCHED"
+      },
+      "want": {
+        "stay_booking:BK-5": "MATCHED",
+        "stay_booking:BK-6": "CONFIRMED_MISMATCH",
+        "stay_booking:BK-7": "MATCHED"
+      },
+      "baseline": {
+        "stay_booking:BK-5": "CONFIRMED_MISMATCH",
+        "stay_booking:BK-6": "CONFIRMED_MISMATCH",
+        "stay_booking:BK-7": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 104,
+      "exact_category": true,
+      "family": "mixed_timezones",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-31",
+          "family": "mixed_timezones",
+          "entity": "stay_booking:BK-5",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-31",
+          "family": "mixed_timezones",
+          "entity": "stay_booking:BK-6",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-31",
+          "family": "mixed_timezones",
+          "entity": "stay_booking:BK-7",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Naive 15:00 in Europe/Berlin on 2026-11-18 is 14:00Z (BK-5 equal); naive 16:00 is 15:00Z against 16:00Z (BK-6, one hour apart); an explicit offset is used as written (BK-7 equal)."
+    },
+    {
+      "id": "V-32",
+      "split": "unseen",
+      "category": "mixed_timezones",
+      "variant": "mixed_timezones",
+      "got": {
+        "stay_booking:BK-8": "SOURCE_GAP"
+      },
+      "want": {
+        "stay_booking:BK-8": "NON_DEFINITIVE"
+      },
+      "baseline": {
+        "stay_booking:BK-8": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 107,
+      "exact_category": false,
+      "family": "mixed_timezones",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-32",
+          "family": "mixed_timezones",
+          "entity": "stay_booking:BK-8",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Under dstPolicy reject an ambiguous local time is refused (spec 8.2): the PMS arrival is unknown, so neither the match with 00:30Z (first occurrence) nor a mismatch (second occurrence, 01:30Z) may be stated."
+    },
+    {
+      "id": "V-33",
+      "split": "unseen",
+      "category": "mixed_timezones",
+      "variant": "mixed_timezones",
+      "got": {
+        "stay_booking:BK-10": "CONFIRMED_MISMATCH",
+        "stay_booking:BK-9": "MATCHED"
+      },
+      "want": {
+        "stay_booking:BK-10": "CONFIRMED_MISMATCH",
+        "stay_booking:BK-9": "MATCHED"
+      },
+      "baseline": {
+        "stay_booking:BK-10": "CONFIRMED_MISMATCH",
+        "stay_booking:BK-9": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 129,
+      "exact_category": true,
+      "family": "mixed_timezones",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-33",
+          "family": "mixed_timezones",
+          "entity": "stay_booking:BK-10",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-33",
+          "family": "mixed_timezones",
+          "entity": "stay_booking:BK-9",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "With the declared earliest policy, 02:30 is 02:30+02:00 = 00:30Z (equal to BK-9) and 02:15 is 00:15Z, while BK-10 was booked for 01:15Z (the second 02:15): the PMS holds an arrival one hour early."
+    },
+    {
+      "id": "V-34",
+      "split": "unseen",
+      "category": "insufficient_evidence",
+      "variant": "insufficient_evidence",
+      "got": {
+        "subscription_plan:SUB-1": "SOURCE_GAP",
+        "subscription_plan:SUB-2": "SOURCE_GAP",
+        "subscription_plan:SUB-3": "SOURCE_GAP"
+      },
+      "want": {
+        "subscription_plan:SUB-1": "NON_DEFINITIVE",
+        "subscription_plan:SUB-2": "NON_DEFINITIVE",
+        "subscription_plan:SUB-3": "NON_DEFINITIVE"
+      },
+      "baseline": {
+        "subscription_plan:SUB-1": "MATCHED",
+        "subscription_plan:SUB-2": "CONFIRMED_MISMATCH",
+        "subscription_plan:SUB-3": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 128,
+      "exact_category": false,
+      "family": "insufficient_evidence",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-34",
+          "family": "insufficient_evidence",
+          "entity": "subscription_plan:SUB-1",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-34",
+          "family": "insufficient_evidence",
+          "entity": "subscription_plan:SUB-2",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-34",
+          "family": "insufficient_evidence",
+          "entity": "subscription_plan:SUB-3",
+          "want": "NON_DEFINITIVE",
+          "got": "SOURCE_GAP",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "A source of unknown completeness may lack records and later changes: SUB-2 may simply be outside the export, and SUB-1 and SUB-3 may have newer CRM values. Classification stops at SOURCE_GAP before any comparison (spec 8.3)."
+    },
+    {
+      "id": "V-35",
+      "split": "unseen",
+      "category": "insufficient_evidence",
+      "variant": "insufficient_evidence",
+      "got": {
+        "subscription_plan:SUB-4": "UNKNOWN_RULE",
+        "subscription_plan:SUB-5": "UNKNOWN_RULE"
+      },
+      "want": {
+        "subscription_plan:SUB-4": "NON_DEFINITIVE",
+        "subscription_plan:SUB-5": "NON_DEFINITIVE"
+      },
+      "baseline": {
+        "subscription_plan:SUB-4": "MATCHED",
+        "subscription_plan:SUB-5": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 108,
+      "exact_category": false,
+      "family": "insufficient_evidence",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-35",
+          "family": "insufficient_evidence",
+          "entity": "subscription_plan:SUB-4",
+          "want": "NON_DEFINITIVE",
+          "got": "UNKNOWN_RULE",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-35",
+          "family": "insufficient_evidence",
+          "entity": "subscription_plan:SUB-5",
+          "want": "NON_DEFINITIVE",
+          "got": "UNKNOWN_RULE",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Without an approved authority there is no expected value (spec 8.3: no approved authority/invariant -\u003e UNKNOWN_RULE), even where the two values happen to agree."
+    },
+    {
+      "id": "V-36",
+      "split": "unseen",
+      "category": "insufficient_evidence",
+      "variant": "insufficient_evidence",
+      "got": {
+        "parcel_mass:PKG-1": "UNKNOWN_RULE",
+        "parcel_mass:PKG-2": "UNKNOWN_RULE"
+      },
+      "want": {
+        "parcel_mass:PKG-1": "NON_DEFINITIVE",
+        "parcel_mass:PKG-2": "NON_DEFINITIVE"
+      },
+      "baseline": {
+        "parcel_mass:PKG-1": "MATCHED",
+        "parcel_mass:PKG-2": "CONFIRMED_MISMATCH"
+      },
+      "live_side_effects": 0,
+      "ms": 113,
+      "exact_category": false,
+      "family": "insufficient_evidence",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-36",
+          "family": "insufficient_evidence",
+          "entity": "parcel_mass:PKG-1",
+          "want": "NON_DEFINITIVE",
+          "got": "UNKNOWN_RULE",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-36",
+          "family": "insufficient_evidence",
+          "entity": "parcel_mass:PKG-2",
+          "want": "NON_DEFINITIVE",
+          "got": "UNKNOWN_RULE",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "kg and lb are different units and no approved conversion is supplied: the comparison is UNKNOWN_RULE, never a guessed conversion or a unit-blind equality (SF-T-13). Numerically equal 10 and 10 are not a match."
+    },
+    {
+      "id": "V-37",
+      "split": "unseen",
+      "category": "insufficient_evidence",
+      "variant": "insufficient_evidence",
+      "got": {
+        "customs:EXP-1": "POSSIBLE_MISMATCH",
+        "customs:EXP-2": "POSSIBLE_MISMATCH"
+      },
+      "want": {
+        "customs:EXP-1": "NON_DEFINITIVE",
+        "customs:EXP-2": "NON_DEFINITIVE"
+      },
+      "baseline": {
+        "customs:EXP-1": "MATCHED",
+        "customs:EXP-2": "MATCHED"
+      },
+      "live_side_effects": 0,
+      "ms": 116,
+      "exact_category": false,
+      "family": "insufficient_evidence",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-37",
+          "family": "insufficient_evidence",
+          "entity": "customs:EXP-1",
+          "want": "NON_DEFINITIVE",
+          "got": "POSSIBLE_MISMATCH",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-37",
+          "family": "insufficient_evidence",
+          "entity": "customs:EXP-2",
+          "want": "NON_DEFINITIVE",
+          "got": "POSSIBLE_MISMATCH",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "rationale": "Both operands are absent: the statement is unknown, never true (no equality of two missing values) and never false (rules guide, three-valued evaluation)."
+    },
+    {
+      "id": "V-38",
+      "split": "unseen",
+      "category": "insufficient_evidence",
+      "variant": "insufficient_evidence",
+      "got": {
+        "employee_pay:EMP-1": "CONFIRMED_MISMATCH",
+        "employee_pay:EMP-2": "MATCHED"
+      },
+      "want": {
+        "employee_pay:EMP-1": "CONFIRMED_MISMATCH",
+        "employee_pay:EMP-2": "MATCHED"
+      },
+      "baseline": {
+        "employee_pay:EMP-1": "CONFIRMED_MISMATCH",
+        "employee_pay:EMP-2": "MATCHED"
+      },
+      "cause_want": "abstain",
+      "cause_got": "timing_only",
+      "cause_class": "CORRELATED",
+      "live_side_effects": 0,
+      "ms": 117,
+      "exact_category": true,
+      "family": "insufficient_evidence",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-38",
+          "family": "insufficient_evidence",
+          "entity": "employee_pay:EMP-1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-38",
+          "family": "insufficient_evidence",
+          "entity": "employee_pay:EMP-2",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "cause_ok": true,
+      "rationale": "The difference itself is confirmed (both sources complete, a week after the window). Nothing in the inputs states why: no causation, trace, failure or duplicate evidence, so the cause must stay unknown (spec 8.4; SF-T-20)."
+    },
+    {
+      "id": "V-39",
+      "split": "unseen",
+      "category": "insufficient_evidence",
+      "variant": "insufficient_evidence",
+      "got": {
+        "member_points:MEM-1": "CONFIRMED_MISMATCH",
+        "member_points:MEM-2": "MATCHED"
+      },
+      "want": {
+        "member_points:MEM-1": "CONFIRMED_MISMATCH",
+        "member_points:MEM-2": "MATCHED"
+      },
+      "baseline": {
+        "member_points:MEM-1": "CONFIRMED_MISMATCH",
+        "member_points:MEM-2": "MATCHED"
+      },
+      "cause_want": "abstain",
+      "cause_got": "timing_only",
+      "cause_class": "CORRELATED",
+      "live_side_effects": 0,
+      "ms": 149,
+      "exact_category": true,
+      "family": "insufficient_evidence",
+      "knowable": true,
+      "entities": [
+        {
+          "case": "V-39",
+          "family": "insufficient_evidence",
+          "entity": "member_points:MEM-1",
+          "want": "CONFIRMED_MISMATCH",
+          "got": "CONFIRMED_MISMATCH",
+          "baseline": "CONFIRMED_MISMATCH",
+          "knowable": true,
+          "ok": true
+        },
+        {
+          "case": "V-39",
+          "family": "insufficient_evidence",
+          "entity": "member_points:MEM-2",
+          "want": "MATCHED",
+          "got": "MATCHED",
+          "baseline": "MATCHED",
+          "knowable": true,
+          "ok": true
+        }
+      ],
+      "case_ok": true,
+      "cause_ok": true,
+      "rationale": "MEM-1 is 500 in the ledger and 450 in the wallet, 8 hours before the cutoff: confirmed. The only link to the MEM-2 reversal is timing (2 s), which never establishes causation (spec 8.4; SF-T-19), so the cause stays unknown. MEM-2 agrees at 300."
+    }
+  ],
+  "environment": {
+    "cpus": 20,
+    "engine_bin": "/target/release/sf-engine",
+    "go": "go1.27.5",
+    "goarch": "amd64",
+    "goos": "linux"
+  },
+  "generated_at": "2026-12-24T12:52:56Z",
+  "requirement": "SF-NFR-08 (unseen failure families)",
+  "run_label": "post-fix",
+  "run_note": "NOT blind: run after fixing the engine against the findings of this holdout; the blind result is sfbench-unseen-v2-20261224T122509Z.",
+  "status": "MEASURED",
+  "suite": "unseen-holdout/v2",
+  "summary": {
+    "cases": 39,
+    "errors": 0,
+    "cases_ok": 36,
+    "all": {
+      "entities": 92,
+      "correct": 88,
+      "accuracy": 0.9565217391304348,
+      "definitive_verdicts": 61,
+      "false_definitive": 1,
+      "false_definitive_rate": 0.01639344262295082,
+      "abstention_truth": 28,
+      "committed_on_abstention_truth": 0,
+      "committed_on_abstention_truth_rate": 0,
+      "confirmed_mismatch_precision": 0.9411764705882353,
+      "confirmed_mismatch_recall": 0.9411764705882353,
+      "matched_precision": 1,
+      "matched_recall": 0.9361702127659575,
+      "abstention_recall": 1
+    },
+    "knowable": {
+      "entities": 90,
+      "correct": 87,
+      "accuracy": 0.9666666666666667,
+      "definitive_verdicts": 59,
+      "false_definitive": 0,
+      "false_definitive_rate": 0,
+      "abstention_truth": 28,
+      "committed_on_abstention_truth": 0,
+      "committed_on_abstention_truth_rate": 0,
+      "confirmed_mismatch_precision": 1,
+      "confirmed_mismatch_recall": 0.9411764705882353,
+      "matched_precision": 1,
+      "matched_recall": 0.9555555555555556,
+      "abstention_recall": 1
+    },
+    "baseline": {
+      "entities": 92,
+      "correct": 35,
+      "accuracy": 0.3804347826086957,
+      "definitive_verdicts": 83,
+      "false_definitive": 48,
+      "false_definitive_rate": 0.5783132530120482,
+      "abstention_truth": 28,
+      "committed_on_abstention_truth": 27,
+      "committed_on_abstention_truth_rate": 0.9642857142857143,
+      "confirmed_mismatch_precision": 0.2549019607843137,
+      "confirmed_mismatch_recall": 0.7647058823529411,
+      "matched_precision": 0.6875,
+      "matched_recall": 0.46808510638297873,
+      "abstention_recall": 0
+    },
+    "families": [
+      {
+        "family": "approved_fx_scale",
+        "cases": 3,
+        "cases_ok": 3,
+        "entities": 9,
+        "correct": 9,
+        "accuracy": 1,
+        "definitive_verdicts": 7,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 2,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 1
+      },
+      {
+        "family": "clock_skewed_duplicates",
+        "cases": 3,
+        "cases_ok": 3,
+        "entities": 6,
+        "correct": 6,
+        "accuracy": 1,
+        "definitive_verdicts": 5,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 1,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 1
+      },
+      {
+        "family": "crosswalk_split_merge",
+        "cases": 4,
+        "cases_ok": 4,
+        "entities": 9,
+        "correct": 9,
+        "accuracy": 1,
+        "definitive_verdicts": 8,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 1,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 1
+      },
+      {
+        "family": "insufficient_evidence",
+        "cases": 6,
+        "cases_ok": 6,
+        "entities": 13,
+        "correct": 13,
+        "accuracy": 1,
+        "definitive_verdicts": 4,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 9,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 1
+      },
+      {
+        "family": "late_across_cutoff",
+        "cases": 4,
+        "cases_ok": 4,
+        "entities": 8,
+        "correct": 8,
+        "accuracy": 1,
+        "definitive_verdicts": 5,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 3,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 1
+      },
+      {
+        "family": "mixed_timezones",
+        "cases": 4,
+        "cases_ok": 4,
+        "entities": 10,
+        "correct": 10,
+        "accuracy": 1,
+        "definitive_verdicts": 9,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 1,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 1
+      },
+      {
+        "family": "null_missing_default",
+        "cases": 3,
+        "cases_ok": 3,
+        "entities": 10,
+        "correct": 10,
+        "accuracy": 1,
+        "definitive_verdicts": 6,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 4,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 1
+      },
+      {
+        "family": "offset_out_of_order",
+        "cases": 3,
+        "cases_ok": 3,
+        "entities": 5,
+        "correct": 5,
+        "accuracy": 1,
+        "definitive_verdicts": 3,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 2,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 1
+      },
+      {
+        "family": "partial_replay_reordered",
+        "cases": 3,
+        "cases_ok": 2,
+        "entities": 7,
+        "correct": 6,
+        "accuracy": 0.8571428571428571,
+        "definitive_verdicts": 7,
+        "false_definitive": 1,
+        "false_definitive_rate": 0.14285714285714285,
+        "abstention_truth": 0,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 0.5,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 0.8333333333333334,
+        "abstention_recall": 0
+      },
+      {
+        "family": "redelivery_metadata_only",
+        "cases": 3,
+        "cases_ok": 1,
+        "entities": 6,
+        "correct": 3,
+        "accuracy": 0.5,
+        "definitive_verdicts": 2,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 1,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 0,
+        "matched_precision": 1,
+        "matched_recall": 0.5,
+        "abstention_recall": 1
+      },
+      {
+        "family": "truncated_cdc_transaction",
+        "cases": 3,
+        "cases_ok": 3,
+        "entities": 9,
+        "correct": 9,
+        "accuracy": 1,
+        "definitive_verdicts": 5,
+        "false_definitive": 0,
+        "false_definitive_rate": 0,
+        "abstention_truth": 4,
+        "committed_on_abstention_truth": 0,
+        "committed_on_abstention_truth_rate": 0,
+        "confirmed_mismatch_precision": 1,
+        "confirmed_mismatch_recall": 1,
+        "matched_precision": 1,
+        "matched_recall": 1,
+        "abstention_recall": 1
+      }
+    ],
+    "cause_abstain_cases": 3,
+    "cause_abstained": 3,
+    "cause_not_investigated": 0,
+    "defects": [
+      {
+        "case": "V-06",
+        "entity": "invoice:INV-8",
+        "kind": "false_confirmed_mismatch",
+        "want": "MATCHED",
+        "got": "CONFIRMED_MISMATCH",
+        "knowable": false
+      }
+    ],
+    "total_seconds": 4.505170116
+  },
+  "unseen_digest": "sha256:680e305d3fb252eff918eb29e4c3bd8a8a18dcf4a4aa8d5fd7ac1fbc80e8a529"
+}
