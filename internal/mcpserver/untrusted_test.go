@@ -66,6 +66,7 @@ func newEnv(t *testing.T) env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	svc := service.New(st, cas.FS{Root: dir + "/cas"}, engine.New(), service.Config{DataDir: dir, ImportRoot: dir})
 	h := api.New(svc).Handler()
 	tok, _, err := auth.IssueToken(ctx, st, "alice", []string{"read", "reconcile", "lab", "export"}, nil, time.Hour)
