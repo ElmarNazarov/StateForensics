@@ -214,7 +214,9 @@ func checkImports(m wazero.CompiledModule) error {
 
 func outOfMemory(stderr string, err error) bool {
 	s := strings.ToLower(stderr)
-	if strings.Contains(s, "out of memory") {
+	// "out of memory" and, when the runtime cannot even grow its own metadata (Go 1.26 under a
+	// tight cap), "runtime: cannot allocate memory": both are a memory.grow refused at the cap.
+	if strings.Contains(s, "out of memory") || strings.Contains(s, "cannot allocate memory") {
 		return true
 	}
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "memory") && strings.Contains(strings.ToLower(err.Error()), "limit")
