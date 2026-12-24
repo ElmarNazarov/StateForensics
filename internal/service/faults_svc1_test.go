@@ -89,6 +89,13 @@ func (f *svc1FaultStore) ListEvents(ctx context.Context, project string, q stora
 	return f.Store.ListEvents(ctx, project, q)
 }
 
+func (f *svc1FaultStore) CommitCheckpoint(ctx context.Context, project string, cp domain.Checkpoint, expectedSeq int64) error {
+	if e := f.err("commit", "*"); e != nil {
+		return e
+	}
+	return f.Store.CommitCheckpoint(ctx, project, cp, expectedSeq)
+}
+
 func (f *svc1FaultStore) AppendEvents(ctx context.Context, project string, evs []domain.LedgerEvent) (storage.LedgerResult, error) {
 	if e := f.err("append", "*"); e != nil {
 		return storage.LedgerResult{}, e
