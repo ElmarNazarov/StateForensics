@@ -51,6 +51,8 @@ type ReconcileRequest struct {
 	KnownAt    string            `json:"known_at,omitempty"`
 	ScheduleID string            `json:"schedule_id,omitempty"`
 	Parameters map[string]string `json:"parameters,omitempty"`
+	// ResumedFrom is set by ResumeReconciliation only (the run it resumes).
+	ResumedFrom string `json:"resumed_from,omitempty"`
 }
 
 type finding struct {
@@ -383,6 +385,14 @@ func (s *Service) StartReconciliation(ctx context.Context, project string, req R
 		// Only the scheduler attributes a run to a schedule (its alerts and budget).
 		return domain.Job{}, Invalid("schedule_id is set by the scheduler only")
 	}
+	if req.ResumedFrom != "" {
+		return domain.Job{}, Invalid("resumed_from is set by resume only")
+	}
+	return s.submitReconciliation(ctx, project, req, idemKey)
+}
+
+// submitReconciliation checks the request and enqueues the job (the caller authorized it).
+func (s *Service) submitReconciliation(ctx context.Context, project string, req ReconcileRequest, idemKey string) (domain.Job, error) {
 	var rs domain.RuleSet
 	if err := s.Store.Get(ctx, storage.KRuleSet, project, req.RuleSetID, &rs); err != nil {
 		return domain.Job{}, err
@@ -438,7 +448,7 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	}
 	s.finalizeEarlierAttempts(ctx, project, job.ID)
 	rec := domain.Reconciliation{ID: domain.NewID("rec"), ProjectID: project, State: domain.RecAligning, RuleSetID: rs.ID, RuleVersion: rs.Version, RuleHash: rs.Hash,
-		Cutoff: req.Cutoff, KnownAt: knownAt.UTC().Format(time.RFC3339Nano), Sources: srcNames, ScheduleID: req.ScheduleID, JobID: job.ID, CreatedBy: job.CreatedBy, CreatedAt: s.Now(), Parameters: req.Parameters}
+		Cutoff: req.Cutoff, KnownAt: knownAt.UTC().Format(time.RFC3339Nano), Sources: srcNames, ScheduleID: req.ScheduleID, JobID: job.ID, CreatedBy: job.CreatedBy, CreatedAt: s.Now(), Parameters: req.Parameters, ResumedFrom: req.ResumedFrom}
 	if err := s.Store.Create(ctx, storage.KReconciliation, project, rec.ID, rec); err != nil {
 		return nil, err
 	}

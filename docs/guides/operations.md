@@ -42,6 +42,10 @@ Every environment variable the Go binaries read:
 | `SF_PLUGIN_DIR` | all | (off) | directory of installed plugin artifacts (`<name>/<version>/`); unset, plugins can be registered but never run. See [plugins](adapters.md#plugins) |
 | `SF_ALLOW_SELF_APPROVAL` | all | `false` | `true` lets authors approve their own rules, plans, schedules, sources and source revisions (personal deployments only; audited as `self_approved`); local CLI mode on a file store always allows it |
 | `SF_MAX_EVENTS` | all | `5000000` | reconciliation event budget: the default for every project and the most a project may set (see [Project limits](#project-limits)); a value that is not a positive integer stops start-up |
+| `SF_QUOTA_QUARANTINE_RECORDS` | all | (unlimited) | per-project quota of open quarantined records: the default for every project and the most a project may set (see [Project limits](#project-limits)) |
+| `SF_QUOTA_STORAGE_BYTES` | all | (unlimited) | per-project storage quota in bytes (unexpired CAS artifacts plus ledger record bytes); accepts `KiB`, `MiB`, `GiB`, `TiB` |
+| `SF_QUOTA_INGEST_BYTES` | all | (unlimited) | per-project quota of ledger record bytes appended per ingest period; accepts `KiB`, `MiB`, `GiB`, `TiB` |
+| `SF_QUOTA_INGEST_PERIOD` | all | `24h` | accounting period of `SF_QUOTA_INGEST_BYTES` (Go duration, 1m to 744h), aligned to the Unix epoch in UTC; every API and worker replica must use the same `SF_QUOTA_*` values |
 | `SF_LAB_PROFILES` | all | (none) | `profile=url` pairs, for example `compose-demo@1=http://lab:8099,shipping-demo@1=http://lab-shipping:8099` |
 | `SF_LAB_SECRET` | all, labsvc | (none; required by labsvc, at least 16 bytes) | shared key signing every runner → lab call per project and trial (HMAC-SHA256); the lab refuses unsigned calls. Local in-process labs use a random key |
 | `SF_LAB_ALLOW_HOSTS` | all | (loopback only) | comma-separated lab hosts accepted besides loopback: hostnames, IP addresses or CIDR ranges; required when `SF_LAB_PROFILES` points at another host. An allowlisted hostname must resolve to loopback, private or allowlisted addresses; lab calls ignore `HTTP_PROXY`/`HTTPS_PROXY` |
@@ -95,6 +99,35 @@ restores the deployment default); the change is audited as `project.limits`.
 `limits`. A reconciliation whose sources hold more ledger events than the budget fails with
 `RESOURCE_LIMIT` and names the sources by event count.
 
+### Ingest quotas
+
+The same endpoints carry three ingest quotas per project: `quarantine_records` (open
+quarantined records), `storage_bytes` (unexpired CAS artifacts plus ledger record bytes,
+less what retention purged) and `ingest_bytes` (ledger record bytes appended in the current
+period). Each `SF_QUOTA_*` value is the default and the maximum of every project; unset means
+unlimited. A project admin may set a lower value (`0` restores the default); the limits view
+shows for each quota the effective value, the deployment maximum (`*_max`) and the current
+usage (`*_used`), plus the current period's start.
+
+Quotas never make the platform drop data it holds or acknowledge data it did not keep:
+
+- A source read that starts while a quota is reached fails with `RESOURCE_LIMIT` (HTTP 429).
+  The source gets an open gap of kind `quota` and shows the quota in `quota_limited`, so it
+  is not complete and no absence is inferred from it.
+- A read that reaches a quota stops before its next page. The checkpoint covers only what was
+  appended (the rest stays at the source), the batch records `quota_stopped`, and the read is
+  partial with a quota gap. Records of a page already read are always kept.
+- A webhook push over a quota gets 429 without being acknowledged; its replay keys are
+  released, so the sender's retry is accepted once there is room. A quarantine reprocess is
+  refused over the storage or ingest-bytes quota.
+- Quota gaps close by a later full read of the source (or a four-eyes accepted-loss
+  attestation). Refusals and stops are audited (`source.ingest.refused`,
+  `source.ingest.backpressure`, `webhook.refused`, `quarantine.reprocess.refused`).
+
+To make room: reprocess quarantined records after a spec revision or let them expire
+(`raw_days`), shorten `sanitized_days`, or raise the limit. Ledger record bytes are counted
+from the release that introduced quotas on.
+
 ## Health and metrics
 
 `/healthz` reports liveness and `/readyz` checks the store.
@@ -112,8 +145,9 @@ to require `Authorization: Bearer <token>`. Every metric is declared in one cata
 ingest records and batches, gaps, findings by category, jobs (submitted, finished, duration,
 cancellations, lease expiries), queue depth and lag, lab rehearsals, actions and verdicts
 (always labelled `environment="lab"`), AI calls, time and tokens, retention and cleanup,
-artifact bytes, data-directory space, backup age, clock skew against the database and
-schedule budgets. Labels hold only generated project and source ids or bounded enums: a
+artifact bytes, data-directory space, backup age, clock skew against the database,
+schedule budgets, ingest quota usage, refusals and backpressure, and open confirmed
+mismatches per project (invariant drift). Labels hold only generated project and source ids or bounded enums: a
 value outside its rule is recorded as `other` or `invalid`, so a business key, a raw path or
 a source name never becomes a label. Store-derived gauges are recomputed at most every 15 s
 and are reported by every replica; aggregate them with `max`, not `sum`.
@@ -142,7 +176,9 @@ names, query text, URLs with paths, or credentials.
 `deploy/observability/prometheus/alerts.yaml` holds Prometheus alert rules for availability,
 API errors and latency, load shedding, job backlog, lease expiry, job failures, stale sources,
 gaps, quarantine growth, unresolved identities, lab and AI provider failures, backup age,
-clock skew, data-directory space, cleanup failures and schedule budgets.
+clock skew, data-directory space, cleanup failures, schedule budgets, ingest quotas (near,
+at, refusals, backpressure) and invariant drift (open confirmed mismatches rising for 30
+minutes).
 `deploy/observability/grafana/stateforensics-overview.json` is a Grafana dashboard over the
 same catalogue (import it, or use the Compose `observability` profile, which provisions both).
 Thresholds are starting points, not measured service levels. `just deploy-check` runs
