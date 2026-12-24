@@ -33,7 +33,7 @@ func cliNewFake(t *testing.T, routes map[string]any) *cliFake {
 		if !ok {
 			w.Header().Set("X-Request-ID", "req-synthetic")
 			w.WriteHeader(http.StatusConflict)
-			_, _ = w.Write([]byte(`{"code":"CONFLICT","detail":"synthetic conflict"}`))
+			_, _ = w.Write([]byte(`{"code":"CONFLICT","detail":"synthetic conflict","fields":{"source":"erp"}}`))
 			return
 		}
 		if b, isBytes := v.([]byte); isBytes {
