@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/stateforensics/stateforensics/internal/cas"
 	"github.com/stateforensics/stateforensics/internal/domain"
 	"github.com/stateforensics/stateforensics/internal/service"
 )
@@ -152,6 +154,22 @@ func (b *bench) reconcile(ctx context.Context, project, ruleSet, cutoff string) 
 // align (ledger streamed to the engine input), engine (sf-engine pipeline: identity, match,
 // projection, compare), store (findings and candidates persisted).
 func (b *bench) reconcilePhases(ctx context.Context, project, ruleSet, cutoff string) (string, map[string]float64, error) {
+	id, bounds, err := b.reconcileBounds(ctx, project, ruleSet, cutoff)
+	if err != nil {
+		return "", nil, err
+	}
+	phases := map[string]float64{}
+	if len(bounds) == 5 {
+		for i, name := range []string{"setup", "align", "engine", "store"} {
+			phases[name] = bounds[i+1].Sub(bounds[i]).Seconds()
+		}
+	}
+	return id, phases, nil
+}
+
+// reconcileBounds runs one reconciliation and returns the boundaries of its phases: start,
+// ALIGNING, MATCHING, RECONCILING and end (empty when the job did not report every state).
+func (b *bench) reconcileBounds(ctx context.Context, project, ruleSet, cutoff string) (string, []time.Time, error) {
 	start := time.Now()
 	job, err := b.svc.StartReconciliation(ctx, project, service.ReconcileRequest{RuleSetID: ruleSet, Cutoff: cutoff}, "")
 	end := time.Now()
@@ -164,12 +182,12 @@ func (b *bench) reconcilePhases(ctx context.Context, project, ruleSet, cutoff st
 			at[strings.Fields(e.Message)[0]] = e.Time
 		}
 	}
-	phases := map[string]float64{}
+	var bounds []time.Time
 	if a, m, r := at["ALIGNING"], at["MATCHING"], at["RECONCILING"]; !a.IsZero() && !m.IsZero() && !r.IsZero() {
-		phases["setup"], phases["align"], phases["engine"], phases["store"] = a.Sub(start).Seconds(), m.Sub(a).Seconds(), r.Sub(m).Seconds(), end.Sub(r).Seconds()
+		bounds = []time.Time{start, a, m, r, end}
 	}
 	id, err := b.finishReconcile(job)
-	return id, phases, err
+	return id, bounds, err
 }
 
 func (b *bench) finishReconcile(job domain.Job) (string, error) {
@@ -190,27 +208,32 @@ func (b *bench) categories(ctx context.Context, project, recID string) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	raw, err := b.svc.CAS.Get(ctx, "sanitized", rec.Parameters["findings_artifact"])
+	// Streamed from the CAS: the artifact holds every evaluated entity of the run.
+	rc, err := cas.FS{Root: filepath.Join(b.dir, "cas")}.Open(ctx, "sanitized", rec.Parameters["findings_artifact"])
 	if err != nil {
 		return nil, err
 	}
+	defer rc.Close()
 	out := map[string]string{}
-	for _, line := range strings.Split(string(raw), "\n") {
-		if line == "" {
+	sc := bufio.NewScanner(rc)
+	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
 			continue
 		}
 		var f struct {
 			LogicalID string `json:"logical_id"`
 			Category  string `json:"category"`
 		}
-		if err := json.Unmarshal([]byte(line), &f); err != nil {
+		if err := json.Unmarshal(line, &f); err != nil {
 			return nil, err
 		}
 		if cur, ok := out[f.LogicalID]; !ok || cur == "MATCHED" {
 			out[f.LogicalID] = f.Category
 		}
 	}
-	return out, nil
+	return out, sc.Err()
 }
 
 func fileSize(p string) int64 {

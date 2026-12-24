@@ -242,8 +242,9 @@ func TestCrossProjectAttackOnEveryRoute(t *testing.T) {
 					if !strings.Contains(route, "{project}") && code >= 200 && code < 300 {
 						t.Errorf("%s with the victim's id succeeded: %d %.200s", label, code, raw)
 					}
+					scanned := withoutRandomIDs(raw)
 					for _, n := range needles {
-						if n != "" && bytes.Contains(raw, []byte(n)) {
+						if n != "" && bytes.Contains(scanned, []byte(n)) {
 							t.Errorf("%s leaks %q: %.300s", label, n, raw)
 							break
 						}
@@ -286,4 +287,26 @@ func mustRaw(t *testing.T, c harness.Client, method, path string) []byte {
 		t.Fatalf("%s %s: %d %s", method, path, code, raw)
 	}
 	return raw
+}
+
+// randomIDs matches the per-request random identifiers of a response (request id and
+// correlation reference, hex). They carry no project data, but a short numeric needle such as
+// a business key can occur in them by chance: the leak scan ignores their values.
+var randomIDs = regexp.MustCompile(`"(request_id|correlation_ref)"\s*:\s*"[^"]*"`)
+
+func withoutRandomIDs(raw []byte) []byte {
+	return randomIDs.ReplaceAll(raw, []byte(`"$1":""`))
+}
+
+// A numeric needle inside a random request id is no leak; the same value in any other field
+// still is.
+func TestLeakScanIgnoresRandomRequestIDs(t *testing.T) {
+	noise := []byte(`{"code":"NOT_FOUND","request_id":"req_ab41b710482e0eb5","correlation_ref":"10482aa"}`)
+	if bytes.Contains(withoutRandomIDs(noise), []byte("10482")) {
+		t.Fatalf("random ids still scanned: %s", withoutRandomIDs(noise))
+	}
+	leak := []byte(`{"detail":"order 10482","request_id":"req_0"}`)
+	if !bytes.Contains(withoutRandomIDs(leak), []byte("10482")) {
+		t.Fatalf("a value outside the random ids must still be found: %s", withoutRandomIDs(leak))
+	}
 }

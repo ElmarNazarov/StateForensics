@@ -28,9 +28,9 @@ type FileStore struct {
 	mu       sync.RWMutex
 	dir      string
 	objects  map[objKey]json.RawMessage
-	events   map[string][]domain.LedgerEvent // project → ordered
-	byOffset map[string]string               // project|source|partition|offset → content digest
-	byID     map[string]string               // project|source|event_id → content digest
+	events   map[string][]storedEvent // project → ordered
+	byOffset map[string]string        // project|source|partition|offset → content digest
+	byID     map[string]string        // project|source|event_id → content digest
 	seq      int64
 	audit    []domain.AuditEvent
 	leases   map[string]lease
@@ -48,6 +48,19 @@ type FileStore struct {
 	epoch     int64
 	snapBytes int64 // size of the last objects.json
 	logBytes  int64 // size of objects.log
+	evBytes   int64 // size of events.jsonl
+	// intern shares the strings repeated by many events (project, source, partition, entity
+	// type, batch): one copy each instead of one per event.
+	intern map[string]string
+}
+
+// storedEvent is a ledger event in the store's index. With a directory, its body (Event,
+// most of its size) is not kept in memory but read back from line [pos, pos+n) of
+// events.jsonl, so a ledger of millions of events fits in memory (SF-NFR-01).
+type storedEvent struct {
+	domain.LedgerEvent
+	pos int64
+	n   int
 }
 
 // journalCompactFloor: the journal is compacted once it is larger than both this and the
@@ -74,7 +87,7 @@ type lease struct {
 }
 
 func NewFileStore(dir string) (*FileStore, error) {
-	s := &FileStore{dir: dir, objects: map[objKey]json.RawMessage{}, events: map[string][]domain.LedgerEvent{}, byOffset: map[string]string{}, byID: map[string]string{}, leases: map[string]lease{}, idem: map[string][2]string{},
+	s := &FileStore{dir: dir, objects: map[objKey]json.RawMessage{}, events: map[string][]storedEvent{}, intern: map[string]string{}, byOffset: map[string]string{}, byID: map[string]string{}, leases: map[string]lease{}, idem: map[string][2]string{},
 		outboxPos: map[string]int64{}}
 	if dir == "" {
 		return s, nil
@@ -160,15 +173,18 @@ func (s *FileStore) load() error {
 	if fi, err := os.Stat(logPath); err == nil {
 		s.logBytes = fi.Size()
 	}
-	if err := readJSONL(filepath.Join(s.dir, "events.jsonl"), func(raw []byte) error {
+	if err := readJSONLAt(filepath.Join(s.dir, "events.jsonl"), func(raw []byte, off int64) error {
 		var e domain.LedgerEvent
 		if err := json.Unmarshal(raw, &e); err != nil {
 			return err
 		}
-		s.indexEvent(e)
+		s.indexEvent(e, off, len(raw))
 		return nil
 	}); err != nil {
 		return err
+	}
+	if fi, err := os.Stat(filepath.Join(s.dir, "events.jsonl")); err == nil {
+		s.evBytes = fi.Size()
 	}
 	return readJSONL(filepath.Join(s.dir, "audit.jsonl"), func(raw []byte) error {
 		var a domain.AuditEvent
@@ -189,6 +205,11 @@ func (s *FileStore) load() error {
 // complete record; if it parses, only the newline was lost and it is restored. Any other
 // unparsable line is corruption and is reported.
 func readJSONL(path string, fn func([]byte) error) error {
+	return readJSONLAt(path, func(raw []byte, _ int64) error { return fn(raw) })
+}
+
+// readJSONLAt is readJSONL with each record's byte offset in the file.
+func readJSONLAt(path string, fn func(raw []byte, off int64) error) error {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return nil
@@ -206,7 +227,7 @@ func readJSONL(path string, fn func([]byte) error) error {
 		}
 		torn := rerr == io.EOF
 		if len(strings.TrimSpace(string(line))) > 0 {
-			if err := fn(line); err != nil {
+			if err := fn(line, off); err != nil {
 				if !torn {
 					f.Close()
 					return fmt.Errorf("%s: record at byte %d: %w", filepath.Base(path), off, err)
@@ -246,9 +267,23 @@ func appendNewline(path string) error {
 	return f.Close()
 }
 
-func (s *FileStore) indexEvent(e domain.LedgerEvent) {
+func (s *FileStore) share(v string) string {
+	if c, ok := s.intern[v]; ok {
+		return c
+	}
+	s.intern[v] = v
+	return v
+}
+
+// indexEvent adds an event to the index; with a directory, its body stays in events.jsonl at
+// [pos, pos+n) (pos < 0: the body is not on disk yet and is kept).
+func (s *FileStore) indexEvent(e domain.LedgerEvent, pos int64, n int) {
 	if e.Seq > s.seq {
 		s.seq = e.Seq
+	}
+	e.ProjectID, e.Source, e.Partition, e.EntityType, e.BatchID = s.share(e.ProjectID), s.share(e.Source), s.share(e.Partition), s.share(e.EntityType), s.share(e.BatchID)
+	if s.dir != "" && pos >= 0 {
+		e.Event = nil
 	}
 	if e.Offset != "" {
 		s.byOffset[e.ProjectID+"|"+e.Source+"|"+e.Partition+"|"+e.Offset] = e.ContentDigest
@@ -256,7 +291,7 @@ func (s *FileStore) indexEvent(e domain.LedgerEvent) {
 	idk := e.ProjectID + "|" + e.Source + "|" + e.EventID
 	if _, ok := s.byID[idk]; !ok {
 		s.byID[idk] = e.ContentDigest
-		s.events[e.ProjectID] = append(s.events[e.ProjectID], e)
+		s.events[e.ProjectID] = append(s.events[e.ProjectID], storedEvent{LedgerEvent: e, pos: pos, n: n})
 	}
 }
 
@@ -374,23 +409,41 @@ func (s *FileStore) persist() error {
 // replaceFile atomically replaces path: write to a temp file, fsync it, rename it over path
 // and fsync the directory, so a crash leaves either the old or the new complete file.
 func replaceFile(path string, write func(*os.File) error) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	tmp, err := writeTemp(path, write)
 	if err != nil {
 		return err
 	}
-	if err := write(f); err != nil {
-		f.Close()
-		return err
+	return commitTemp(tmp, path)
+}
+
+// writeTemp writes and fsyncs the replacement of path into path+".tmp" and closes it. On
+// failure the temp file is removed.
+func writeTemp(path string, write func(*os.File) error) (string, error) {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
+	err = write(f)
+	if err == nil {
+		err = f.Sync()
 	}
-	if err := f.Close(); err != nil {
-		return err
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return tmp, nil
+}
+
+// commitTemp renames a temp file written by writeTemp over path and fsyncs the directory.
+// On Windows a file cannot be renamed over while any handle to it is open, so callers close
+// their handles on path first.
+func commitTemp(tmp, path string) error {
 	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	syncDir(filepath.Dir(path))
@@ -439,6 +492,35 @@ func appendJSONL(path string, items ...any) error {
 		return err
 	}
 	return nil
+}
+
+// appendLines appends complete lines and fsyncs, like appendJSONL, and returns the file's new
+// size.
+func appendLines(path string, lines [][]byte) (int64, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	w := bufio.NewWriter(f)
+	n := st.Size()
+	for _, l := range lines {
+		w.Write(l)
+		n += int64(len(l))
+	}
+	if err := w.Flush(); err != nil {
+		_ = f.Truncate(st.Size())
+		return 0, err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Truncate(st.Size())
+		return 0, err
+	}
+	return n, nil
 }
 
 func (s *FileStore) Create(_ context.Context, kind, project, id string, v any) error {
@@ -659,17 +741,113 @@ func (s *FileStore) DeleteProject(_ context.Context, project string) error {
 	return s.persist()
 }
 
+// rewriteEvents rewrites events.jsonl with the indexed events: lines of events read from the
+// log are copied, events held in memory (restored from a backup) are written out. The index
+// then points at the new file and keeps no bodies.
 func (s *FileStore) rewriteEvents() error {
 	if s.dir == "" {
 		return nil
 	}
-	var all []any
-	for _, evs := range s.events {
-		for _, e := range evs {
-			all = append(all, e)
+	path := filepath.Join(s.dir, "events.jsonl")
+	old, err := os.Open(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	closeOld := func() {
+		if old != nil {
+			_ = old.Close()
+			old = nil
 		}
 	}
-	return replaceFile(filepath.Join(s.dir, "events.jsonl"), func(f *os.File) error { return writeJSONL(f, all...) })
+	defer closeOld()
+	type place struct {
+		project string
+		i       int
+		pos     int64
+		n       int
+	}
+	var places []place
+	var size int64
+	tmp, err := writeTemp(path, func(f *os.File) error {
+		w := bufio.NewWriterSize(f, 1<<20)
+		for project, evs := range s.events {
+			for i, e := range evs {
+				var line []byte
+				if e.pos >= 0 && old != nil {
+					line = make([]byte, e.n)
+					if _, err := old.ReadAt(line, e.pos); err != nil {
+						return fmt.Errorf("events.jsonl: event %d: %w", e.Seq, err)
+					}
+				} else {
+					b, err := json.Marshal(e.LedgerEvent)
+					if err != nil {
+						return err
+					}
+					line = append(b, '\n')
+				}
+				if _, err := w.Write(line); err != nil {
+					return err
+				}
+				places = append(places, place{project, i, size, len(line)})
+				size += int64(len(line))
+			}
+		}
+		return w.Flush()
+	})
+	// The old log is closed before the new one replaces it: Windows refuses to rename over a
+	// file that still has an open handle.
+	closeOld()
+	if err != nil {
+		return err
+	}
+	if err := commitTemp(tmp, path); err != nil {
+		return err
+	}
+	for _, p := range places {
+		e := &s.events[p.project][p.i]
+		e.pos, e.n, e.Event = p.pos, p.n, nil
+	}
+	s.evBytes = size
+	return nil
+}
+
+// withBodies returns the events with their bodies, read from events.jsonl where needed.
+func (s *FileStore) withBodies(evs []storedEvent) ([]domain.LedgerEvent, error) {
+	out := make([]domain.LedgerEvent, len(evs))
+	var f *os.File
+	defer func() {
+		if f != nil {
+			f.Close()
+		}
+	}()
+	var buf []byte
+	for i, e := range evs {
+		out[i] = e.LedgerEvent
+		if e.Event != nil || s.dir == "" || e.pos < 0 {
+			continue
+		}
+		if f == nil {
+			var err error
+			if f, err = os.Open(filepath.Join(s.dir, "events.jsonl")); err != nil {
+				return nil, err
+			}
+		}
+		if cap(buf) < e.n {
+			buf = make([]byte, e.n)
+		}
+		if _, err := f.ReadAt(buf[:e.n], e.pos); err != nil {
+			return nil, fmt.Errorf("events.jsonl: event %d: %w", e.Seq, err)
+		}
+		var line domain.LedgerEvent
+		if err := json.Unmarshal(buf[:e.n], &line); err != nil {
+			return nil, fmt.Errorf("events.jsonl: event %d: %w", e.Seq, err)
+		}
+		if line.Seq != e.Seq || line.EventID != e.EventID {
+			return nil, fmt.Errorf("events.jsonl: event %d: the log does not match the index", e.Seq)
+		}
+		out[i].Event = line.Event
+	}
+	return out, nil
 }
 
 func (s *FileStore) AppendEvents(_ context.Context, project string, evs []domain.LedgerEvent) (LedgerResult, error) {
@@ -725,13 +903,38 @@ func (s *FileStore) AppendEvents(_ context.Context, project string, evs []domain
 		res.Inserted = append(res.Inserted, e)
 		toWrite = append(toWrite, e)
 	}
+	pos := make([]int64, len(toWrite))
+	lens := make([]int, len(toWrite))
 	if s.dir != "" && len(toWrite) > 0 {
-		if err := appendJSONL(filepath.Join(s.dir, "events.jsonl"), toWrite...); err != nil {
+		lines := make([][]byte, len(toWrite))
+		off := s.evBytes
+		for i, it := range toWrite {
+			b, err := json.Marshal(it)
+			if err != nil {
+				return LedgerResult{}, err
+			}
+			lines[i] = append(b, '\n')
+			pos[i], lens[i] = off, len(lines[i])
+			off += int64(len(lines[i]))
+		}
+		end, err := appendLines(filepath.Join(s.dir, "events.jsonl"), lines)
+		if err != nil {
 			return LedgerResult{}, err
 		}
+		if base := end - (off - s.evBytes); base != s.evBytes {
+			// The file was not where the index left it: place the lines where they landed.
+			for i := range pos {
+				pos[i] += base - s.evBytes
+			}
+		}
+		s.evBytes = end
+	} else {
+		for i := range pos {
+			pos[i] = -1
+		}
 	}
-	for _, it := range toWrite {
-		s.indexEvent(it.(domain.LedgerEvent))
+	for i, it := range toWrite {
+		s.indexEvent(it.(domain.LedgerEvent), pos[i], lens[i])
 	}
 	return res, nil
 }
@@ -743,17 +946,20 @@ func (s *FileStore) ListEvents(_ context.Context, project string, f EventFilter)
 	for _, x := range f.Sources {
 		want[x] = true
 	}
-	var out []domain.LedgerEvent
+	var sel []storedEvent
 	for _, e := range s.events[project] {
 		if e.Seq <= f.AfterSeq || (len(want) > 0 && !want[e.Source]) {
 			continue
 		}
-		out = append(out, e)
-		if f.Limit > 0 && len(out) >= f.Limit {
+		sel = append(sel, e)
+		if f.Limit > 0 && len(sel) >= f.Limit {
 			break
 		}
 	}
-	return out, nil
+	if len(sel) == 0 {
+		return nil, nil
+	}
+	return s.withBodies(sel)
 }
 
 func (s *FileStore) PurgeEvents(_ context.Context, project, source string, seqs []int64) (int, error) {
@@ -904,7 +1110,11 @@ func (s *FileStore) Backup(_ context.Context, w io.Writer) error {
 	}
 	sort.Slice(d.Objects, func(i, j int) bool { return d.Objects[i].Kind+d.Objects[i].ID < d.Objects[j].Kind+d.Objects[j].ID })
 	for _, evs := range s.events {
-		d.Events = append(d.Events, evs...)
+		full, err := s.withBodies(evs)
+		if err != nil {
+			return err
+		}
+		d.Events = append(d.Events, full...)
 	}
 	sort.Slice(d.Events, func(i, j int) bool { return d.Events[i].Seq < d.Events[j].Seq })
 	return json.NewEncoder(w).Encode(d)
@@ -918,7 +1128,7 @@ func (s *FileStore) Restore(ctx context.Context, r io.Reader) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.objects = map[objKey]json.RawMessage{}
-	s.events = map[string][]domain.LedgerEvent{}
+	s.events = map[string][]storedEvent{}
 	s.byID = map[string]string{}
 	s.byOffset = map[string]string{}
 	s.seq = 0
@@ -926,7 +1136,7 @@ func (s *FileStore) Restore(ctx context.Context, r io.Reader) error {
 		s.objects[objKey{o.Kind, o.Project, o.ID}] = o.Doc
 	}
 	for _, e := range d.Events {
-		s.indexEvent(e)
+		s.indexEvent(e, -1, 0)
 	}
 	s.audit = d.Audit
 	s.auditCP = AuditCheckpoint{}
