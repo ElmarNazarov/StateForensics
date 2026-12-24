@@ -56,11 +56,64 @@ func NewPGStore(ctx context.Context, dsn string) (*PGStore, error) {
 	if err := Migrate(ctx, dsn); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	cfg, err := pgPoolConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	return &PGStore{pool: pool}, nil
+}
+
+// sessionGuards are set on every pooled connection (SF-NFR-17). When a node is lost, the
+// server never sees its connections close: no FIN or RST arrives, and a backend waiting for
+// the next statement of an open transaction keeps that transaction, with its row locks and
+// the project ledger lock (AppendEvents), until the TCP keepalive gives up, two hours by
+// default. Every other writer of the project then waits behind it, and jobs re-run after
+// their lease expired cannot finish. The idle-in-transaction timeout ends such a transaction
+// and releases its locks; the keepalives also close idle connections of a lost node (and the
+// session lock of an interrupted migration). Application transactions never idle between
+// statements for anything near a minute. A parameter set in the DSN (for example
+// ?idle_in_transaction_session_timeout=5min, or 0 to turn it off) wins over the default.
+var sessionGuards = []struct{ name, value string }{
+	{"idle_in_transaction_session_timeout", "60s"},
+	{"tcp_keepalives_idle", "30"},
+	{"tcp_keepalives_interval", "10"},
+	{"tcp_keepalives_count", "3"},
+}
+
+// pgPoolConfig parses the DSN and applies the session guards the DSN does not set itself.
+// They are set with set_config after connecting rather than as startup parameters, which
+// connection poolers such as PgBouncer refuse.
+func pgPoolConfig(dsn string) (*pgxpool.Config, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if q := sessionGuardSQL(cfg.ConnConfig.RuntimeParams); q != "" {
+		cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+			_, err := c.Exec(ctx, q)
+			return err
+		}
+	}
+	return cfg, nil
+}
+
+// sessionGuardSQL is the statement that sets the guards missing from params ("" if none).
+func sessionGuardSQL(params map[string]string) string {
+	var sets []string
+	for _, g := range sessionGuards {
+		if _, ok := params[g.name]; ok {
+			continue
+		}
+		sets = append(sets, fmt.Sprintf("set_config('%s', '%s', false)", g.name, g.value))
+	}
+	if len(sets) == 0 {
+		return ""
+	}
+	return "SELECT " + strings.Join(sets, ", ")
 }
 
 var _ = stdlib.GetDefaultDriver
