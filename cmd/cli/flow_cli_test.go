@@ -17,7 +17,10 @@ func TestCLIS1FlowLocal(t *testing.T) {
 	demo := cliDemo(t)
 	dd := t.TempDir()
 	g := []string{"--data-dir", dd, "--import-root", demo}
-	run := func(args ...string) cliResult { t.Helper(); return cliExec(t, append(append([]string{}, g...), args...)...) }
+	run := func(args ...string) cliResult {
+		t.Helper()
+		return cliExec(t, append(append([]string{}, g...), args...)...)
+	}
 
 	// No project selected yet: commands that need one fail as invalid input (exit 2).
 	r := run("findings")

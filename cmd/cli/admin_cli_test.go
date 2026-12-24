@@ -16,7 +16,10 @@ func cliLocalProject(t *testing.T) (run func(args ...string) cliResult, dd strin
 	demo := cliDemo(t)
 	dd = t.TempDir()
 	g := []string{"--data-dir", dd, "--import-root", demo}
-	run = func(args ...string) cliResult { t.Helper(); return cliExec(t, append(append([]string{}, g...), args...)...) }
+	run = func(args ...string) cliResult {
+		t.Helper()
+		return cliExec(t, append(append([]string{}, g...), args...)...)
+	}
 	cliWant(t, "init", run("init"), 0)
 	for _, s := range []string{"erp", "warehouse"} {
 		cliWant(t, "validate "+s, run("source", "validate", "--spec", filepath.Join(demo, s+".source.yaml")), 0)
