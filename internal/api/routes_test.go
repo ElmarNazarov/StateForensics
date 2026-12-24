@@ -19,7 +19,11 @@ import (
 )
 
 func routes(t *testing.T) []string {
-	st, _ := storage.NewFileStore(t.TempDir())
+	st, err := storage.NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
 	h := api.New(service.New(st, cas.FS{Root: t.TempDir()}, engine.New(), service.Config{DataDir: t.TempDir()})).Handler()
 	var out []string
 	_ = chi.Walk(h.(chi.Routes), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
