@@ -1,0 +1,208 @@
+{
+  "id": "V-02",
+  "family": "clock_skewed_duplicates",
+  "title": "Conflicting writes from two nodes inside the declared clock uncertainty",
+  "description": "Two PSP nodes record different settled amounts for PAY-2001 with distinct event ids 1.2 s apart; the source declares 2 s clock uncertainty and has no offsets. PAY-2002 has two writes ten minutes apart.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "ledger",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "ledger-v1",
+      "scope": {
+        "entityType": "ledger_entry"
+      },
+      "keys": {
+        "ledger_entry": [
+          "payment_ref"
+        ]
+      },
+      "fields": {
+        "payment_ref": {
+          "type": "id"
+        },
+        "amount": {
+          "type": "decimal",
+          "unit": "EUR"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "led-201",
+        "payment_ref": "PAY-2001",
+        "amount": "55.00",
+        "state": "CAPTURED",
+        "ts": "2026-11-18T08:00:00Z"
+      },
+      {
+        "eid": "led-202",
+        "payment_ref": "PAY-2002",
+        "amount": "64.00",
+        "state": "CAPTURED",
+        "ts": "2026-11-18T08:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "psp",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "psp-v1",
+      "scope": {
+        "entityType": "settlement"
+      },
+      "keys": {
+        "settlement": [
+          "merchant_ref"
+        ]
+      },
+      "fields": {
+        "merchant_ref": {
+          "type": "id"
+        },
+        "settled": {
+          "type": "decimal",
+          "unit": "EUR"
+        },
+        "node": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60,
+        "clockUncertaintyMs": 2000
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "stl-n1-901",
+        "merchant_ref": "PAY-2001",
+        "settled": "55.00",
+        "node": "gw-a",
+        "ts": "2026-11-18T11:00:01.2Z"
+      },
+      {
+        "eid": "stl-n2-117",
+        "merchant_ref": "PAY-2001",
+        "settled": "50.00",
+        "node": "gw-b",
+        "ts": "2026-11-18T11:00:00Z"
+      },
+      {
+        "eid": "stl-n1-902",
+        "merchant_ref": "PAY-2002",
+        "settled": "60.00",
+        "node": "gw-a",
+        "ts": "2026-11-18T11:00:00Z"
+      },
+      {
+        "eid": "stl-n1-903",
+        "merchant_ref": "PAY-2002",
+        "settled": "64.00",
+        "node": "gw-a",
+        "ts": "2026-11-18T11:10:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-psp-conflict",
+    "entityTypes": {
+      "payment": {
+        "key": [
+          "payment_ref"
+        ],
+        "sources": {
+          "ledger": {
+            "entityType": "ledger_entry",
+            "fieldMap": {
+              "amount": "amount"
+            }
+          },
+          "psp": {
+            "entityType": "settlement",
+            "fieldMap": {
+              "payment_ref": "merchant_ref",
+              "settled": "settled"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "psp-settled-eq-ledger-amount",
+        "version": 1,
+        "entityType": "payment",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "settled",
+              "source": "psp"
+            },
+            {
+              "authority": "amount"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "ledger",
+          "psp"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "payment",
+        "field": "amount",
+        "source": "ledger",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "payment:PAY-2001": "NON_DEFINITIVE",
+      "payment:PAY-2002": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "The two PAY-2001 writes are 1.2 s apart, inside the declared 2 s clock uncertainty, from different nodes with no offset or causation link: their order is not observable (spec 8.1, overlapping events are incomparable), so the PSP state is 55.00 or 50.00. The PAY-2002 writes are 10 minutes apart, so 64.00 is the latest and equals the ledger."
+  },
+  "baseline": {
+    "entityType": "payment",
+    "left": {
+      "key": [
+        "payment_ref"
+      ],
+      "value": "amount"
+    },
+    "right": {
+      "key": [
+        "merchant_ref"
+      ],
+      "value": "settled"
+    }
+  }
+}

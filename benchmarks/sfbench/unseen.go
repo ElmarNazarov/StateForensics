@@ -11,6 +11,7 @@ package main
 // (knowable); metrics are reported for all cases and for the knowable subset.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -31,12 +32,40 @@ import (
 )
 
 const (
-	unseenDir      = "benchmarks/unseen/cases"
-	unseenLock     = "benchmarks/unseen-holdout.lock"
-	nonDefinitive  = "NON_DEFINITIVE"
-	causeAbstain   = "abstain"
-	unseenSuiteVer = "unseen-holdout/v1"
+	nonDefinitive = "NON_DEFINITIVE"
+	causeAbstain  = "abstain"
 )
+
+// unseenCorpus is one locked version of the hand-authored holdout. A corrected or extended
+// corpus is a new version with its own directory and lock; a locked version is never edited.
+type unseenCorpus struct {
+	Dir     string
+	Lock    string
+	Version string
+	// Artifact is the result file name prefix.
+	Artifact string
+	// StrictInputs: -check refuses a case whose ingest quarantines records or records gaps
+	// unless the case declares that anomaly in intendedInputAnomalies.
+	StrictInputs bool
+}
+
+var (
+	unseenV1 = unseenCorpus{Dir: "benchmarks/unseen/cases", Lock: "benchmarks/unseen-holdout.lock", Version: "unseen-holdout/v1", Artifact: "sfbench-unseen"}
+	unseenV2 = unseenCorpus{Dir: "benchmarks/unseen-v2/cases", Lock: "benchmarks/unseen-v2-holdout.lock", Version: "unseen-holdout/v2", Artifact: "sfbench-unseen-v2", StrictInputs: true}
+)
+
+// Input anomalies a case may declare as its intended mechanic.
+const (
+	anomalyQuarantine = "quarantine"
+	anomalyGap        = "gap"
+)
+
+// CrosswalkRevisionInput is one crosswalk revision a case applies after its rule set is
+// approved (entries merged into the previous revision, as the API does).
+type CrosswalkRevisionInput struct {
+	Reason  string                  `json:"reason"`
+	Entries []domain.CrosswalkEntry `json:"entries"`
+}
 
 // UnseenCase is one hand-authored case file.
 type UnseenCase struct {
@@ -50,6 +79,14 @@ type UnseenCase struct {
 	Rules       map[string]any `json:"rules"`
 	Truth       UnseenTruth    `json:"truth"`
 	Baseline    UnseenBaseline `json:"baseline"`
+	// Crosswalk revisions applied in order before the reconciliation (optional).
+	Crosswalk []CrosswalkRevisionInput `json:"crosswalk,omitempty"`
+	// IntendedInputAnomalies lists the ingest anomalies (quarantine, gap) that are the case's
+	// mechanic; any other anomaly makes the fixture invalid under a strict corpus.
+	IntendedInputAnomalies []string `json:"intendedInputAnomalies,omitempty"`
+	// unwrapRows: the baseline reads stream and CDC fixture rows from their message value
+	// (v2 onwards; v1 keeps the baseline it was first scored with).
+	unwrapRows bool
 }
 
 type UnseenSource struct {
@@ -156,6 +193,16 @@ func (c *UnseenCase) validate() error {
 			return fmt.Errorf("truth %s: unknown label %q", k, v)
 		}
 	}
+	for _, a := range c.IntendedInputAnomalies {
+		if a != anomalyQuarantine && a != anomalyGap {
+			return fmt.Errorf("intendedInputAnomalies: unknown anomaly %q (quarantine|gap)", a)
+		}
+	}
+	for i, r := range c.Crosswalk {
+		if r.Reason == "" || len(r.Entries) == 0 {
+			return fmt.Errorf("crosswalk revision %d: reason and entries are required", i)
+		}
+	}
 	return nil
 }
 
@@ -187,7 +234,7 @@ func (c *UnseenCase) scenario() *Scenario {
 	ls["location"], rs["location"] = "erp.jsonl", "wms.jsonl"
 	truth := Truth{Categories: c.Truth.Categories, Cause: c.Truth.Cause}
 	return &Scenario{ID: c.ID, Split: "unseen", Category: c.Family, Variant: c.Family, ERP: c.Left.Records, WMS: c.Right.Records,
-		ERPSpec: ls, WMSSpec: rs, Rules: c.Rules, Cutoff: c.Cutoff, Truth: truth, FocusLine: c.Truth.Focus}
+		ERPSpec: ls, WMSSpec: rs, Rules: c.Rules, Cutoff: c.Cutoff, Truth: truth, FocusLine: c.Truth.Focus, Crosswalk: c.Crosswalk}
 }
 
 func cloneMap(m map[string]any) map[string]any {
@@ -202,6 +249,9 @@ func (c *UnseenCase) baseline() map[string]string {
 	side := func(rows []map[string]any, s baselineSide) map[string]string {
 		out := map[string]string{}
 		for _, r := range rows {
+			if c.unwrapRows {
+				r = baselineRow(r)
+			}
 			parts := make([]string, len(s.Key))
 			for i, k := range s.Key {
 				parts[i] = fmt.Sprint(r[k])
@@ -229,6 +279,26 @@ func (c *UnseenCase) baseline() map[string]string {
 		}
 	}
 	return out
+}
+
+// baselineRow is the business row of a fixture record: the record itself for file sources,
+// the message value for stream fixtures, and the after (or, for a delete, before) state of a
+// Debezium envelope.
+func baselineRow(r map[string]any) map[string]any {
+	v, ok := r["value"].(map[string]any)
+	if !ok {
+		return r
+	}
+	if p, ok := v["payload"].(map[string]any); ok {
+		v = p
+	}
+	if after, ok := v["after"].(map[string]any); ok {
+		return after
+	}
+	if before, ok := v["before"].(map[string]any); ok {
+		return before
+	}
+	return v
 }
 
 var nonVerdicts = map[string]bool{"AMBIGUOUS_IDENTITY": true, "SOURCE_GAP": true, "UNKNOWN_RULE": true, "PENDING_WINDOW": true, "POSSIBLE_MISMATCH": true}
@@ -470,10 +540,10 @@ func summarizeUnseen(rs []UnseenCaseResult, total time.Duration) UnseenSummary {
 	return s
 }
 
-func unseenMarkdown(s UnseenSummary, digest string) string {
+func unseenMarkdown(s UnseenSummary, version, digest string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## sfbench unseen-failure holdout — MEASURED\n\n")
-	fmt.Fprintf(&b, "Corpus %s, %s (hand-authored, locked before the first engine run).\n\n", unseenSuiteVer, digest)
+	fmt.Fprintf(&b, "Corpus %s, %s (hand-authored, locked before the first engine run).\n\n", version, digest)
 	fmt.Fprintf(&b, "Cases %d, errors %d, cases fully correct %d/%d.\n\n", s.Cases, s.Errors, s.CasesOK, s.Cases)
 	fmt.Fprintf(&b, "| Metric | All cases | Knowable subset | Naive key-join baseline |\n|---|---|---|---|\n")
 	row := func(name string, f func(c counts) string) {
@@ -512,17 +582,24 @@ func unseenMarkdown(s UnseenSummary, digest string) string {
 // runUnseenSuite runs (or locks, or checks) the unseen holdout. label and note mark a run that
 // is not the first, blind one (for example a re-run after an engine fix, when the corpus and the
 // earlier results were already seen): label goes into the artifact name, both into the artifact.
-func runUnseenSuite(outDir string, lock, check bool, label, note string) {
+func runUnseenSuite(corpus unseenCorpus, outDir string, lock, check bool, label, note string) {
 	if label != "" && !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`).MatchString(label) {
 		fmt.Fprintln(os.Stderr, "-label: lower-case letters, digits and '-' only (at most 32)")
 		os.Exit(2)
 	}
-	cases, err := LoadUnseen(unseenDir)
+	cases, err := LoadUnseen(corpus.Dir)
 	must(err)
-	digest, err := unseenDigest(unseenDir)
+	for _, c := range cases {
+		c.unwrapRows = corpus.StrictInputs
+	}
+	digest, err := unseenDigest(corpus.Dir)
 	must(err)
 	if lock {
-		must(os.WriteFile(unseenLock, []byte(digest+"\n"), 0o644))
+		if _, err := os.Stat(corpus.Lock); err == nil {
+			fmt.Fprintln(os.Stderr, corpus.Lock+" exists: a locked corpus is never re-locked; author a new version instead")
+			os.Exit(2)
+		}
+		must(os.WriteFile(corpus.Lock, []byte(digest+"\n"), 0o644))
 		fmt.Println("unseen holdout locked:", digest)
 		return
 	}
@@ -532,11 +609,15 @@ func runUnseenSuite(outDir string, lock, check bool, label, note string) {
 	if check {
 		bad := 0
 		for _, c := range cases {
-			if err := checkCase(c.scenario()); err != nil {
+			got, err := checkCase(c.scenario())
+			if err == nil && corpus.StrictInputs {
+				err = compareAnomalies(c.IntendedInputAnomalies, got)
+			}
+			if err != nil {
 				bad++
 				fmt.Printf("%-6s %-30s INVALID %v\n", c.ID, c.Family, err)
 			} else {
-				fmt.Printf("%-6s %-30s valid\n", c.ID, c.Family)
+				fmt.Printf("%-6s %-30s valid %v\n", c.ID, c.Family, got)
 			}
 		}
 		if bad > 0 {
@@ -544,7 +625,7 @@ func runUnseenSuite(outDir string, lock, check bool, label, note string) {
 		}
 		return
 	}
-	b, err := os.ReadFile(unseenLock)
+	b, err := os.ReadFile(corpus.Lock)
 	if err != nil || strings.TrimSpace(string(b)) != digest {
 		fmt.Fprintln(os.Stderr, "unseen holdout digest mismatch or missing lock: the corpus is locked (re-lock only with owner approval)")
 		os.Exit(2)
@@ -563,17 +644,17 @@ func runUnseenSuite(outDir string, lock, check bool, label, note string) {
 	}
 	s := summarizeUnseen(results, time.Since(start))
 	must(os.MkdirAll(outDir, 0o755))
-	name := fmt.Sprintf("sfbench-unseen-%s", time.Now().UTC().Format("20060102T150405Z"))
-	doc := map[string]any{"status": "MEASURED", "requirement": "SF-NFR-08 (unseen failure families)", "suite": unseenSuiteVer,
+	name := fmt.Sprintf("%s-%s", corpus.Artifact, time.Now().UTC().Format("20060102T150405Z"))
+	doc := map[string]any{"status": "MEASURED", "requirement": "SF-NFR-08 (unseen failure families)", "suite": corpus.Version,
 		"generated_at": time.Now().UTC().Format(time.RFC3339), "environment": benchEnvironment(), "unseen_digest": digest,
 		"summary": s, "cases": results}
 	if label != "" {
-		name = fmt.Sprintf("sfbench-unseen-%s-%s", label, time.Now().UTC().Format("20060102T150405Z"))
+		name = fmt.Sprintf("%s-%s-%s", corpus.Artifact, label, time.Now().UTC().Format("20060102T150405Z"))
 		doc["run_label"], doc["run_note"] = label, note
 	}
 	out, _ := json.MarshalIndent(doc, "", "  ")
 	must(os.WriteFile(filepath.Join(outDir, name+".json"), out, 0o644))
-	md := unseenMarkdown(s, digest)
+	md := unseenMarkdown(s, corpus.Version, digest)
 	if label != "" {
 		head, rest, _ := strings.Cut(md, "\n\n")
 		md = head + "\n\n**Run label: " + label + ".** " + note + "\n\n" + rest
@@ -583,19 +664,51 @@ func runUnseenSuite(outDir string, lock, check bool, label, note string) {
 	fmt.Println("artifact:", filepath.Join(outDir, name+".json"))
 }
 
-// checkCase registers, approves and ingests the sources and creates and approves the rule set,
-// without reconciling: input validation only, no verdicts.
-func checkCase(s *Scenario) error {
+// compareAnomalies: the ingest anomalies must be exactly the intended ones.
+func compareAnomalies(want, got []string) error {
+	w := append([]string{}, want...)
+	sort.Strings(w)
+	if strings.Join(w, ",") != strings.Join(got, ",") {
+		return fmt.Errorf("ingest anomalies %v, intended %v", got, w)
+	}
+	return nil
+}
+
+// applyCrosswalk adds each crosswalk revision in order (after the rule set exists, so entries
+// are scoped to its entity types).
+func applyCrosswalk(ctx context.Context, svc *service.Service, project string, revs []CrosswalkRevisionInput) error {
+	for _, r := range revs {
+		entries := append([]domain.CrosswalkEntry{}, r.Entries...)
+		if _, err := svc.AddCrosswalk(ctx, project, entries, false, r.Reason); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkCase registers, approves and ingests the sources, creates and approves the rule set and
+// applies the crosswalk revisions, without reconciling: input validation only, no verdicts. It
+// returns the ingest anomalies seen (quarantine, gap), sorted.
+func checkCase(s *Scenario) ([]string, error) {
+	seen := map[string]bool{}
+	anomalies := func() []string {
+		var out []string
+		for k := range seen {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
 	dir, err := os.MkdirTemp("", "sfbench-check-")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer os.RemoveAll(dir)
 	must(os.WriteFile(filepath.Join(dir, "erp.jsonl"), jsonl(s.ERP), 0o644))
 	must(os.WriteFile(filepath.Join(dir, "wms.jsonl"), jsonl(s.WMS), 0o644))
 	st, err := storage.NewFileStore(filepath.Join(dir, "meta"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer st.Close()
 	svc := service.New(st, cas.FS{Root: filepath.Join(dir, "cas")}, engine.New(), service.Config{DataDir: dir, ImportRoot: dir, AllowSelfApproval: true})
@@ -603,38 +716,53 @@ func checkCase(s *Scenario) error {
 	ctx := as("bench")
 	prj, err := svc.CreateProject(ctx, service.CreateProject{Name: s.ID})
 	if err != nil {
-		return fmt.Errorf("project: %v", service.AsError(err).Message)
+		return nil, fmt.Errorf("project: %v", service.AsError(err).Message)
 	}
 	for _, raw := range []map[string]any{s.ERPSpec, s.WMSSpec} {
 		var spec domain.SourceSpec
 		b, _ := json.Marshal(raw)
 		if err := json.Unmarshal(b, &spec); err != nil {
-			return fmt.Errorf("source spec: %v", err)
+			return nil, fmt.Errorf("source spec: %v", err)
 		}
 		src, err := svc.CreateSource(ctx, prj.ID, spec)
 		if err != nil {
 			e := service.AsError(err)
-			return fmt.Errorf("source %s: %s %s %v", spec.SourceID, e.Code, e.Message, e.Fields)
+			return nil, fmt.Errorf("source %s: %s %s %v", spec.SourceID, e.Code, e.Message, e.Fields)
 		}
 		if _, err := svc.ApproveSource(ctx, prj.ID, src.ID); err != nil {
-			return fmt.Errorf("approve source: %v", service.AsError(err).Message)
+			return nil, fmt.Errorf("approve source: %v", service.AsError(err).Message)
 		}
-		if _, err := svc.Ingest(ctx, prj.ID, src.ID, 0); err != nil {
-			return fmt.Errorf("ingest %s: %v", spec.SourceID, service.AsError(err).Message)
+		res, err := svc.Ingest(ctx, prj.ID, src.ID, 0)
+		if err != nil {
+			return nil, fmt.Errorf("ingest %s: %v", spec.SourceID, service.AsError(err).Message)
+		}
+		if res.Batch.Quarantined > 0 || res.Batch.Conflicts > 0 {
+			seen[anomalyQuarantine] = true
+		}
+		for _, g := range res.Gaps {
+			if g.Kind == "quarantine" || g.Kind == "ledger_conflict" || strings.Contains(strings.ToLower(g.Reason), "quarantin") {
+				seen[anomalyQuarantine] = true
+			} else {
+				seen[anomalyGap] = true
+			}
 		}
 	}
 	var doc service.RuleDoc
 	b, _ := json.Marshal(s.Rules)
 	if err := json.Unmarshal(b, &doc); err != nil {
-		return fmt.Errorf("rules: %v", err)
+		return nil, fmt.Errorf("rules: %v", err)
 	}
 	rs, err := svc.CreateRuleSet(ctx, prj.ID, doc)
 	if err != nil {
 		e := service.AsError(err)
-		return fmt.Errorf("rules: %s %s %v", e.Code, e.Message, e.Fields)
+		return nil, fmt.Errorf("rules: %s %s %v", e.Code, e.Message, e.Fields)
 	}
 	if _, err := svc.ApproveRuleSet(ctx, prj.ID, rs.ID); err != nil {
-		return fmt.Errorf("approve rules: %v", service.AsError(err).Message)
+		return nil, fmt.Errorf("approve rules: %v", service.AsError(err).Message)
 	}
-	return nil
+	if err := applyCrosswalk(ctx, svc, prj.ID, s.Crosswalk); err != nil {
+		e := service.AsError(err)
+		return nil, fmt.Errorf("crosswalk: %s %s %v", e.Code, e.Message, e.Fields)
+	}
+	return anomalies(), nil
 }

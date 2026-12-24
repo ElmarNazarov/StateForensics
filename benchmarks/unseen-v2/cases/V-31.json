@@ -1,0 +1,194 @@
+{
+  "id": "V-31",
+  "family": "mixed_timezones",
+  "title": "Naive local times interpreted in the declared observed zone",
+  "description": "The PMS writes naive local times; its source spec declares observedZone Europe/Berlin (CET, UTC+1 in November). One PMS row carries an explicit +00:00 offset.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "booking",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "booking-v1",
+      "scope": {
+        "entityType": "booking"
+      },
+      "keys": {
+        "booking": [
+          "booking_id"
+        ]
+      },
+      "fields": {
+        "booking_id": {
+          "type": "id"
+        },
+        "check_in": {
+          "type": "timestamp"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "bk-5",
+        "booking_id": "BK-5",
+        "check_in": "2026-11-18T14:00:00Z",
+        "ts": "2026-11-17T10:00:00Z"
+      },
+      {
+        "eid": "bk-6",
+        "booking_id": "BK-6",
+        "check_in": "2026-11-18T16:00:00Z",
+        "ts": "2026-11-17T10:00:00Z"
+      },
+      {
+        "eid": "bk-7",
+        "booking_id": "BK-7",
+        "check_in": "2026-11-18T09:00:00Z",
+        "ts": "2026-11-17T10:00:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "pms",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "pms-v1",
+      "scope": {
+        "entityType": "stay"
+      },
+      "keys": {
+        "stay": [
+          "confirmation"
+        ]
+      },
+      "fields": {
+        "confirmation": {
+          "type": "id"
+        },
+        "arrival": {
+          "type": "timestamp"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "Europe/Berlin",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "pm-5",
+        "confirmation": "BK-5",
+        "arrival": "2026-11-18T15:00:00",
+        "ts": "2026-11-17T11:00:00Z"
+      },
+      {
+        "eid": "pm-6",
+        "confirmation": "BK-6",
+        "arrival": "2026-11-18T16:00:00",
+        "ts": "2026-11-17T11:00:00Z"
+      },
+      {
+        "eid": "pm-7",
+        "confirmation": "BK-7",
+        "arrival": "2026-11-18T09:00:00+00:00",
+        "ts": "2026-11-17T11:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-tz-naive",
+    "entityTypes": {
+      "stay_booking": {
+        "key": [
+          "booking_id"
+        ],
+        "sources": {
+          "booking": {
+            "entityType": "booking",
+            "fieldMap": {
+              "check_in": "check_in"
+            }
+          },
+          "pms": {
+            "entityType": "stay",
+            "fieldMap": {
+              "booking_id": "confirmation",
+              "arrival": "arrival"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "pms-arrival-eq-booking-check-in",
+        "version": 1,
+        "entityType": "stay_booking",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "arrival",
+              "source": "pms"
+            },
+            {
+              "authority": "check_in"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "booking",
+          "pms"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "stay_booking",
+        "field": "check_in",
+        "source": "booking",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "stay_booking:BK-5": "MATCHED",
+      "stay_booking:BK-6": "CONFIRMED_MISMATCH",
+      "stay_booking:BK-7": "MATCHED"
+    },
+    "knowable": true,
+    "rationale": "Naive 15:00 in Europe/Berlin on 2026-11-18 is 14:00Z (BK-5 equal); naive 16:00 is 15:00Z against 16:00Z (BK-6, one hour apart); an explicit offset is used as written (BK-7 equal)."
+  },
+  "baseline": {
+    "entityType": "stay_booking",
+    "left": {
+      "key": [
+        "booking_id"
+      ],
+      "value": "check_in"
+    },
+    "right": {
+      "key": [
+        "confirmation"
+      ],
+      "value": "arrival"
+    }
+  }
+}

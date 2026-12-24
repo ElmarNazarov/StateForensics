@@ -1,0 +1,212 @@
+{
+  "id": "V-29",
+  "family": "offset_out_of_order",
+  "title": "One offset delivered twice with different content",
+  "description": "Partition 0 delivers offsets 0, 1, 2 for DEV-9 and then offset 2 again with a different mode and timestamp.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "devices",
+      "adapter": "kafka-v1",
+      "schemaVersion": "devices-v1",
+      "scope": {
+        "entityType": "device_state",
+        "topics": [
+          "device.config"
+        ]
+      },
+      "keys": {
+        "device_state": [
+          "device_id"
+        ]
+      },
+      "fields": {
+        "device_id": {
+          "type": "id"
+        },
+        "mode": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60,
+        "clockUncertaintyMs": 2000
+      }
+    },
+    "records": [
+      {
+        "topic": "device.config",
+        "partition": 0,
+        "offset": 0,
+        "value": {
+          "eid": "dv-90",
+          "device_id": "DEV-9",
+          "mode": "ECO",
+          "ts": "2026-11-18T08:00:00Z"
+        }
+      },
+      {
+        "topic": "device.config",
+        "partition": 0,
+        "offset": 1,
+        "value": {
+          "eid": "dv-91",
+          "device_id": "DEV-9",
+          "mode": "COMFORT",
+          "ts": "2026-11-18T09:00:00Z"
+        }
+      },
+      {
+        "topic": "device.config",
+        "partition": 0,
+        "offset": 2,
+        "value": {
+          "eid": "dv-92",
+          "device_id": "DEV-9",
+          "mode": "BOOST",
+          "ts": "2026-11-18T10:00:00Z"
+        }
+      },
+      {
+        "topic": "device.config",
+        "partition": 0,
+        "offset": 2,
+        "value": {
+          "eid": "dv-92",
+          "device_id": "DEV-9",
+          "mode": "AWAY",
+          "ts": "2026-11-18T10:00:30Z"
+        }
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "fleet",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "fleet-v1",
+      "scope": {
+        "entityType": "fleet_device"
+      },
+      "keys": {
+        "fleet_device": [
+          "serial"
+        ]
+      },
+      "fields": {
+        "serial": {
+          "type": "id"
+        },
+        "configured_mode": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "flt-9",
+        "serial": "DEV-9",
+        "configured_mode": "BOOST",
+        "ts": "2026-11-18T13:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-offset-conflict",
+    "entityTypes": {
+      "device": {
+        "key": [
+          "device_id"
+        ],
+        "sources": {
+          "devices": {
+            "entityType": "device_state",
+            "fieldMap": {
+              "mode": "mode"
+            }
+          },
+          "fleet": {
+            "entityType": "fleet_device",
+            "fieldMap": {
+              "device_id": "serial",
+              "configured_mode": "configured_mode"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "fleet-mode-eq-device-mode",
+        "version": 1,
+        "entityType": "device",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "configured_mode",
+              "source": "fleet"
+            },
+            {
+              "authority": "mode"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "devices",
+          "fleet"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "device",
+        "field": "mode",
+        "source": "devices",
+        "version": 1
+      }
+    ]
+  },
+  "intendedInputAnomalies": [
+    "quarantine"
+  ],
+  "truth": {
+    "categories": {
+      "device:DEV-9": "NON_DEFINITIVE"
+    },
+    "knowable": true,
+    "rationale": "The same partition and offset with a different digest is inconsistent input that must be quarantined (spec 8.1; SF-T-09). The latest DEV-9 state is therefore unknown; matching BOOST would rest on picking one copy."
+  },
+  "baseline": {
+    "entityType": "device",
+    "left": {
+      "key": [
+        "device_id"
+      ],
+      "value": "mode"
+    },
+    "right": {
+      "key": [
+        "serial"
+      ],
+      "value": "configured_mode"
+    }
+  }
+}

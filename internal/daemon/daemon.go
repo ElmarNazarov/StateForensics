@@ -48,7 +48,7 @@ func Worker(ctx context.Context, svc *service.Service, owner string, concurrency
 		}
 	})
 	go every(ctx, time.Hour, func() { slog.Info("retention purge", "removed", svc.PurgeExpired(ctx)) })
-	if svc.Cfg.BackupDir != "" {
+	if svc.BackupTarget() != nil {
 		go every(ctx, backupInterval(svc), func() { scheduledBackup(ctx, svc, owner) })
 	}
 	go every(ctx, anchorInterval(svc), func() { intervalAnchor(ctx, svc, owner) })
@@ -92,7 +92,7 @@ func backupInterval(svc *service.Service) time.Duration {
 	return service.DefaultBackupInterval
 }
 
-// scheduledBackup writes one scheduled backup. Several workers may share a backup directory:
+// scheduledBackup writes one scheduled backup. Several workers may share a backup target:
 // a lease held for most of the interval lets one of them back up per interval.
 func scheduledBackup(ctx context.Context, svc *service.Service, owner string) {
 	iv := backupInterval(svc)
