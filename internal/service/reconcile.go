@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
@@ -519,6 +520,9 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 		matching = doc.Matching
 	}
 	outPath := filepath.Join(dir, "findings.jsonl")
+	// The ledger was streamed to the events file: return the heap that took to the OS before
+	// the engine, a separate process, loads the run (peak memory of a large run, SF-NFR-01).
+	debug.FreeOSMemory()
 	var out pipelineOut
 	err = s.Engine.Call(ctx, "pipeline", map[string]any{"rules": doc.engineRules(), "matching": matching, "events_path": evPath, "crosswalk": crosswalkForEngine(xw),
 		"cutoff": req.Cutoff, "completeness": completeness, "previous": previous, "finding_scope": scope, "include_matched": true, "output_path": outPath, "snapshot_absent": absent, "quarantined": quarantined}, &out)
@@ -527,20 +531,21 @@ func (s *Service) runReconciliation(ctx context.Context, job *domain.Job, req Re
 	}
 	s.updateRecState(ctx, project, &rec, domain.RecReconciling)
 	s.Jobs.Event(ctx, job, "state", "RECONCILING")
-	findingsRaw, err := os.ReadFile(outPath)
+	// Streamed into the CAS and read line by line from the file: a run's findings file holds
+	// every evaluated entity (MATCHED included) and is not held in memory (SF-NFR-01).
+	art, err := s.putArtifactFile(ctx, project, "findings.jsonl", "sanitized", outPath, s.retention(ctx, project))
 	if err != nil {
 		return fail(err)
 	}
-	art, err := s.putArtifact(ctx, project, "findings.jsonl", "sanitized", findingsRaw, s.retention(ctx, project))
+	findingsFile, err := os.Open(outPath)
 	if err != nil {
 		return fail(err)
 	}
+	defer findingsFile.Close()
 	superseded := map[string]string{}
 	stored := 0
 	counts := map[string]int{}
-	// Line by line over the artifact bytes: no second copy of a findings file that holds
-	// every evaluated entity (MATCHED included) of a large run (SF-NFR-01).
-	sc := bufio.NewScanner(bytes.NewReader(findingsRaw))
+	sc := bufio.NewScanner(findingsFile)
 	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
 	for sc.Scan() {
 		lineBytes := bytes.TrimSpace(sc.Bytes())
