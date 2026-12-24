@@ -291,3 +291,29 @@ bench-unseen-check: engine
 # Unit tests of the adapters/ and labs/ catalog drift check (scripts/spec/layout.py, run by spec-check).
 spec-layout-test:
     {{spec_run}} test_layout.py
+
+# SF-NFR-18 backup and restore drill on the team profile: PostgreSQL metadata, S3-compatible
+# (MinIO) CAS and an S3 backup bucket in throwaway containers named SF_DRILL_PREFIX-* (removed
+# with their volumes afterwards). scales are fractions of the declared reference dataset
+# (benchmarks/sfops/drill.go); results above the largest scale are extrapolated and labelled
+# so. Writes benchmarks/results/nfr18-backup-*.json|md. Credentials are throwaway test values.
+drill_prefix := env_var_or_default("SF_DRILL_PREFIX", "sf-drill")
+
+bench-backup-drill scales="0.05,0.1,0.25": engine
+    #!/usr/bin/env bash
+    set -euo pipefail
+    p="{{drill_prefix}}"
+    cleanup() { docker rm -f -v "$p-pg" "$p-minio" >/dev/null 2>&1 || true; docker network rm "$p-net" >/dev/null 2>&1 || true; }
+    trap cleanup EXIT
+    cleanup
+    docker network create "$p-net" >/dev/null
+    docker run -d --name "$p-pg" --network "$p-net" -e POSTGRES_PASSWORD=drill-only -e POSTGRES_DB=sf postgres:17-alpine >/dev/null
+    docker run -d --name "$p-minio" --network "$p-net" -e MINIO_ROOT_USER=sfdrillaccess -e MINIO_ROOT_PASSWORD=sfdrillsecret-not-real {{minio_image}} >/dev/null
+    for i in $(seq 1 60); do docker exec "$p-pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 2; done
+    sleep 8
+    docker run --rm --network "$p-net" -v "{{root}}:/src" -v sf-gomod:/go/pkg/mod -v sf-gocache:/root/.cache/go-build -v {{target_vol}}:/target \
+      -e SF_ENGINE_BIN=/target/release/sf-engine -e GOFLAGS=-buildvcs=false \
+      -e SF_BENCH_PG_DSN="postgres://postgres:drill-only@$p-pg:5432/sf?sslmode=disable" -e SF_BENCH_S3_ENDPOINT="http://$p-minio:9000" \
+      -e SF_BENCH_S3_ACCESS_KEY=sfdrillaccess -e SF_BENCH_S3_SECRET_KEY=sfdrillsecret-not-real \
+      -e SF_BENCH_PG_IMAGE=postgres:17-alpine -e SF_BENCH_MINIO_IMAGE={{minio_image}} \
+      -w /src {{go_image}} go run ./benchmarks/sfops -scales {{scales}} -store pg -cas s3 -backup-target s3 -out benchmarks/results
