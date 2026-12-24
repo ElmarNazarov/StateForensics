@@ -54,7 +54,8 @@ func TestDebeziumEventIDIgnoresEnvelopeAndOffset(t *testing.T) {
 }
 
 // SF-FR-06: transaction metadata events (BEGIN/END) become boundary markers, never records or
-// rejects, and the per-event transaction block names the same transaction id.
+// rejects. The record's transaction is the source transaction id, which the marker ids
+// (PostgreSQL "<txId>:<lsn>") start with; without one, the transaction block names it.
 func TestDebeziumTransactionMetadataIsBoundary(t *testing.T) {
 	spec := domain.SourceSpec{SourceID: "erp-cdc", Adapter: "debezium-postgres-v1", Scope: domain.SourceScope{EntityType: "order"}}
 	pg := readFixture(t, spec,
@@ -65,8 +66,12 @@ func TestDebeziumTransactionMetadataIsBoundary(t *testing.T) {
 	if len(pg.Records) != 1 || len(pg.Rejects) != 0 {
 		t.Fatalf("records %d rejects %+v", len(pg.Records), pg.Rejects)
 	}
-	if *pg.Records[0].TransactionRef != "571:2342" {
+	if *pg.Records[0].TransactionRef != "571" {
 		t.Fatalf("transaction ref %s", *pg.Records[0].TransactionRef)
+	}
+	noTx := readFixture(t, spec, `{"topic":"erp.orders","partition":0,"offset":0,"value":{"op":"c","after":{"id":"O-9"},"source":{"lsn":2342},"transaction":{"id":"571:2342"}}}`)
+	if *noTx.Records[0].TransactionRef != "571:2342" {
+		t.Fatalf("transaction block ref %s", *noTx.Records[0].TransactionRef)
 	}
 	if b := pg.Boundary["erp.transaction:0"]; b != "tx-end:571:2342@1;events=1" {
 		t.Fatalf("transaction boundary %q", b)
