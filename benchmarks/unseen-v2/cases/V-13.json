@@ -1,0 +1,211 @@
+{
+  "id": "V-13",
+  "family": "late_across_cutoff",
+  "title": "Back-dated correction and a correction dated after the cutoff",
+  "description": "POS appends a stock correction for SKU-G with event time 17:30Z (before the cutoff, written before the original row in the file); a correction for SKU-H carries event time 18:20Z.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "pos",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "pos-v1",
+      "scope": {
+        "entityType": "stock_line"
+      },
+      "keys": {
+        "stock_line": [
+          "store",
+          "sku"
+        ]
+      },
+      "fields": {
+        "store": {
+          "type": "id"
+        },
+        "sku": {
+          "type": "id"
+        },
+        "on_hand": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "pos-31",
+        "store": "ST-07",
+        "sku": "SKU-G",
+        "on_hand": "6",
+        "ts": "2026-11-18T17:30:00Z"
+      },
+      {
+        "eid": "pos-30",
+        "store": "ST-07",
+        "sku": "SKU-G",
+        "on_hand": "5",
+        "ts": "2026-11-18T17:00:00Z"
+      },
+      {
+        "eid": "pos-32",
+        "store": "ST-07",
+        "sku": "SKU-H",
+        "on_hand": "12",
+        "ts": "2026-11-18T16:00:00Z"
+      },
+      {
+        "eid": "pos-33",
+        "store": "ST-07",
+        "sku": "SKU-H",
+        "on_hand": "11",
+        "ts": "2026-11-18T18:20:00Z"
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "inventory",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "inventory-v1",
+      "scope": {
+        "entityType": "stock_level"
+      },
+      "keys": {
+        "stock_level": [
+          "location",
+          "item"
+        ]
+      },
+      "fields": {
+        "location": {
+          "type": "id"
+        },
+        "item": {
+          "type": "id"
+        },
+        "level": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "inv-30",
+        "location": "ST-07",
+        "item": "SKU-G",
+        "level": "6",
+        "ts": "2026-11-18T17:31:00Z"
+      },
+      {
+        "eid": "inv-31",
+        "location": "ST-07",
+        "item": "SKU-H",
+        "level": "11",
+        "ts": "2026-11-18T16:05:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-late-correction",
+    "entityTypes": {
+      "stock": {
+        "key": [
+          "store",
+          "sku"
+        ],
+        "sources": {
+          "pos": {
+            "entityType": "stock_line",
+            "fieldMap": {
+              "on_hand": "on_hand"
+            }
+          },
+          "inventory": {
+            "entityType": "stock_level",
+            "fieldMap": {
+              "store": "location",
+              "sku": "item",
+              "level": "level"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "inventory-level-eq-pos-on-hand",
+        "version": 1,
+        "entityType": "stock",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "level",
+              "source": "inventory"
+            },
+            {
+              "authority": "on_hand"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "pos",
+          "inventory"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "stock",
+        "field": "on_hand",
+        "source": "pos",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "stock:ST-07|SKU-G": "MATCHED",
+      "stock:ST-07|SKU-H": "CONFIRMED_MISMATCH"
+    },
+    "knowable": true,
+    "rationale": "By event time, SKU-G is 6 at the cutoff (17:30 correction is the latest before 18:00), equal to inventory. SKU-H is 12 at the cutoff (its correction is dated 18:20) while inventory shows 11 since 16:05: a real difference at the cutoff, outside the window. File order would invert both."
+  },
+  "baseline": {
+    "entityType": "stock",
+    "left": {
+      "key": [
+        "store",
+        "sku"
+      ],
+      "value": "on_hand"
+    },
+    "right": {
+      "key": [
+        "location",
+        "item"
+      ],
+      "value": "level"
+    }
+  }
+}

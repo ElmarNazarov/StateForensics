@@ -1,0 +1,224 @@
+{
+  "id": "V-06",
+  "family": "partial_replay_reordered",
+  "title": "Replay re-published with fresh event ids and original event times",
+  "description": "After a restart the producer re-publishes INV-8 revision 1 (64.00) under a new event id at a later offset, keeping its original event time, which is earlier than revision 2 (70.00). AR holds 70.00.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "billing",
+      "adapter": "kafka-v1",
+      "schemaVersion": "billing-v1",
+      "scope": {
+        "entityType": "invoice_event",
+        "topics": [
+          "billing.invoices"
+        ]
+      },
+      "keys": {
+        "invoice_event": [
+          "invoice_no"
+        ]
+      },
+      "fields": {
+        "invoice_no": {
+          "type": "id"
+        },
+        "total": {
+          "type": "decimal",
+          "unit": "EUR"
+        },
+        "revision": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      }
+    },
+    "records": [
+      {
+        "topic": "billing.invoices",
+        "partition": 0,
+        "offset": 0,
+        "value": {
+          "eid": "inv-ev-80",
+          "invoice_no": "INV-8",
+          "total": "64.00",
+          "revision": 1,
+          "ts": "2026-11-18T06:00:00Z"
+        }
+      },
+      {
+        "topic": "billing.invoices",
+        "partition": 0,
+        "offset": 1,
+        "value": {
+          "eid": "inv-ev-81",
+          "invoice_no": "INV-8",
+          "total": "70.00",
+          "revision": 2,
+          "ts": "2026-11-18T06:30:00Z"
+        }
+      },
+      {
+        "topic": "billing.invoices",
+        "partition": 0,
+        "offset": 2,
+        "value": {
+          "eid": "inv-ev-90",
+          "invoice_no": "INV-9",
+          "total": "18.00",
+          "revision": 1,
+          "ts": "2026-11-18T06:40:00Z"
+        }
+      },
+      {
+        "topic": "billing.invoices",
+        "partition": 0,
+        "offset": 3,
+        "value": {
+          "eid": "inv-ev-80-r",
+          "invoice_no": "INV-8",
+          "total": "64.00",
+          "revision": 1,
+          "ts": "2026-11-18T06:00:00Z"
+        }
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "ar",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "ar-v1",
+      "scope": {
+        "entityType": "receivable"
+      },
+      "keys": {
+        "receivable": [
+          "doc_no"
+        ]
+      },
+      "fields": {
+        "doc_no": {
+          "type": "id"
+        },
+        "open_amount": {
+          "type": "decimal",
+          "unit": "EUR"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "ar-8",
+        "doc_no": "INV-8",
+        "open_amount": "70.00",
+        "ts": "2026-11-18T09:00:00Z"
+      },
+      {
+        "eid": "ar-9",
+        "doc_no": "INV-9",
+        "open_amount": "18.00",
+        "ts": "2026-11-18T09:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-replay-newid",
+    "entityTypes": {
+      "invoice": {
+        "key": [
+          "invoice_no"
+        ],
+        "sources": {
+          "billing": {
+            "entityType": "invoice_event",
+            "fieldMap": {
+              "total": "total"
+            }
+          },
+          "ar": {
+            "entityType": "receivable",
+            "fieldMap": {
+              "invoice_no": "doc_no",
+              "open_amount": "open_amount"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "ar-open-eq-billing-total",
+        "version": 1,
+        "entityType": "invoice",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "open_amount",
+              "source": "ar"
+            },
+            {
+              "authority": "total"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "billing",
+          "ar"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "invoice",
+        "field": "total",
+        "source": "billing",
+        "version": 1
+      }
+    ]
+  },
+  "truth": {
+    "categories": {
+      "invoice:INV-8": "MATCHED",
+      "invoice:INV-9": "MATCHED"
+    },
+    "knowable": false,
+    "rationale": "In the described world the offset-3 record is a re-publication of revision 1, and the invoice stands at revision 2 (70.00), equal to AR. The inputs do not prove it: the new event id makes it a distinct event by contract, and its event time (earlier) and offset (later) disagree about order. A non-verdict is a conservative miss; CONFIRMED_MISMATCH is false."
+  },
+  "baseline": {
+    "entityType": "invoice",
+    "left": {
+      "key": [
+        "invoice_no"
+      ],
+      "value": "total"
+    },
+    "right": {
+      "key": [
+        "doc_no"
+      ],
+      "value": "open_amount"
+    }
+  }
+}
