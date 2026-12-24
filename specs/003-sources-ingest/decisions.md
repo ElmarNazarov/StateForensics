@@ -170,3 +170,49 @@ Requirements: SF-FR-04, SF-T-04, SF-NFR-13.
   the SQLLive tests with `SF_REQUIRE_LIVE_TESTS=1`.
 - The CI job `sql-live` runs the same tests against service containers of the same images, so the
   READ ONLY transaction is checked on live PostgreSQL and MySQL for every pull request.
+
+## D-12 Project ingest quotas: refuse or stop at a page, never drop
+
+Requirements: SF-NFR-09, SF-NFR-03 (no unbounded queue), SF-NFR-15 (per-project isolation of
+resources), SF-FR-38 (operations); §11 "event quarantine overflow / CDC lag", §17.3 storage
+budgets, §13 storage-quota alert.
+
+- Quotas per project, in `ProjectLimits` next to the reconcile event budget:
+  `quarantine_records` (open quarantined records: not reprocessed, not expired),
+  `storage_bytes` (unexpired CAS artifact bytes plus ledger record bytes appended by
+  ingestion, less bytes retention purged) and `ingest_bytes` (ledger record bytes appended
+  in the current ingest period, UTC epoch-aligned, one day by default).
+- The deployment sets each with `SF_QUOTA_QUARANTINE_RECORDS`, `SF_QUOTA_STORAGE_BYTES`,
+  `SF_QUOTA_INGEST_BYTES` (KiB/MiB/GiB/TiB suffixes) and `SF_QUOTA_INGEST_PERIOD`. The value is
+  the default and the maximum of every project; unset means unlimited (the behaviour before
+  quotas). A project admin sets a lower value with `PUT /v1/projects/{p}/limits` (audited
+  `project.limits`); a negative value or one above the deployment maximum is refused.
+  `GET .../limits` shows effective value, deployment maximum and usage of each quota, and
+  `/v1/capabilities` the deployment values.
+- Refusal: a pull read that starts with a quota reached fails with `RESOURCE_LIMIT` (HTTP 429)
+  before anything is read. The source gets an open gap of kind `quota` (an open one is
+  reused), so it is not complete and absence is never inferred; `quota_limited` on the
+  source names the quota. Audited `source.ingest.refused`.
+- Backpressure: a read that reaches a quota stops before reading its next page. Checkpoints
+  cover only what was appended, so the unread remainder stays at the source. The batch records
+  `quota_stopped`; the read is partial with a quota gap. A page already read is recorded in
+  full, quarantined records included, even when that crosses a quota. Audited
+  `source.ingest.backpressure`.
+- Webhook push over a quota: 429, the delivery is not acknowledged and its replay keys are
+  released, so the sender's retry is accepted when there is room. No gap: nothing was
+  acknowledged. Quarantine reprocess is refused over the storage or ingest-bytes quota (the
+  records stay quarantined and their gaps open).
+- Quota gaps close like every gap: by a later read of the source in full or a four-eyes
+  accepted-loss attestation.
+- Metrics: `sf_ingest_quota_refused_total{project,quota,kind}`,
+  `sf_ingest_backpressure_total{project,quota}`, the state gauge
+  `sf_project_ingest_quota_usage_ratio{project,quota}` (only quotas with a limit) and
+  `sf_open_confirmed_mismatches{project}` (open CONFIRMED_MISMATCH chain heads, not
+  dispositioned false_positive or expected_difference) for invariant drift. Alerts:
+  `StateForensicsIngestQuotaNearLimit`, `StateForensicsIngestQuotaReached`,
+  `StateForensicsIngestQuotaRefusals`, `StateForensicsIngestBackpressure` and
+  `StateForensicsInvariantDrift`, each with promtool unit tests.
+- Record bytes are counted from this release on: batches written before have no byte count.
+  Usage is measured at the start of each operation; during a pull read the run's appended
+  bytes and quarantined records are added to it (raw quarantine artifacts written by the run
+  count from the next measurement).
