@@ -1,9 +1,7 @@
 package sources
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -16,8 +14,9 @@ import (
 )
 
 // rabbitConnector consumes ONLY from a dedicated mirror queue (bound by the operator to copy
-// production traffic). It never declares, binds or purges, and acknowledges deliveries only
-// after the ledger append and checkpoint are durable (AfterCommit).
+// production traffic) that no other consumer reads. It never declares, binds or purges, never
+// publishes, and acknowledges deliveries only after the ledger append and checkpoint are
+// durable (AfterCommit); deliveries not committed are requeued on Close.
 type rabbitConnector struct {
 	spec    domain.SourceSpec
 	env     Env
@@ -28,10 +27,10 @@ type rabbitConnector struct {
 }
 
 func newRabbitConnector(spec domain.SourceSpec, env Env) (*rabbitConnector, error) {
-	q := spec.Scope.Queue
-	if q == "" || !strings.Contains(strings.ToLower(q), "mirror") {
-		return nil, errors.New("scope.queue must name a dedicated mirror queue (name containing 'mirror'); production queues are never consumed")
+	if p := RabbitScopeProblem(spec); p != "" {
+		return nil, errors.New(p)
 	}
+	q := spec.Scope.Queue
 	url, err := env.Secrets.Resolve(spec.SecretRef)
 	if err != nil {
 		return nil, err
@@ -54,11 +53,34 @@ func newRabbitConnector(spec domain.SourceSpec, env Env) (*rabbitConnector, erro
 		conn.Close()
 		return nil, err
 	}
-	if _, err := ch.QueueDeclarePassive(q, true, false, false, false, nil); err != nil {
+	info, err := ch.QueueDeclarePassive(q, true, false, false, false, nil)
+	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("mirror queue %q not found (it is never created by StateForensics): %w", q, err)
 	}
+	if info.Consumers > 0 {
+		// A queue another consumer reads is not a dedicated mirror: pulling from it would take
+		// messages away from that consumer.
+		conn.Close()
+		return nil, fmt.Errorf("mirror queue %q has %d consumer(s): a dedicated mirror queue is read by StateForensics only", q, info.Consumers)
+	}
 	return &rabbitConnector{spec: spec, env: env, conn: conn, ch: ch}, nil
+}
+
+// RabbitScopeProblem returns why a rabbitmq-mirror-v1 scope does not declare a dedicated
+// mirror queue, or "". The declaration is explicit (scope.mirrorOf names the business queue
+// that scope.queue copies); a queue name never makes a queue a mirror.
+func RabbitScopeProblem(spec domain.SourceSpec) string {
+	q, of := strings.TrimSpace(spec.Scope.Queue), strings.TrimSpace(spec.Scope.MirrorOf)
+	switch {
+	case q == "":
+		return "scope.queue must name the dedicated mirror queue"
+	case of == "":
+		return "scope.mirrorOf must name the business queue that scope.queue mirrors: only a declared mirror queue is read, never a business queue"
+	case q == of:
+		return "scope.queue is the business queue named in scope.mirrorOf: a business queue is never read, only its mirror"
+	}
+	return ""
 }
 
 func (c *rabbitConnector) Discover(ctx context.Context) (Discovery, error) {
@@ -93,15 +115,17 @@ func (c *rabbitConnector) ReadPage(ctx context.Context, cursor map[string]string
 		c.pending = d.DeliveryTag
 		c.seq++
 		off := strconv.FormatInt(c.seq, 10)
-		dec := json.NewDecoder(bytes.NewReader(d.Body))
-		dec.UseNumber()
-		var doc any
-		if err := dec.Decode(&doc); err != nil {
-			pg.Rejects = append(pg.Rejects, Reject{Index: i, Reason: "malformed JSON message", RawDigest: digest(d.Body), Partition: part, Offset: off})
+		// A message that is not one JSON object is quarantined with its bytes: the delivery is
+		// acknowledged after commit, so the reject is the only copy left.
+		doc, err := decodeStrictObject(d.Body)
+		var f map[string]*string
+		if err == nil {
+			f, err = flattenStrict(doc)
+		}
+		if err != nil {
+			pg.Rejects = append(pg.Rejects, Reject{Index: i, Reason: "malformed JSON message: " + err.Error(), RawDigest: digest(d.Body), Partition: part, Offset: off, Raw: append([]byte(nil), d.Body...)})
 			continue
 		}
-		f := map[string]*string{}
-		flatten("", doc, f)
 		rec := buildRecord(c.spec, part, off, f, now)
 		if rec.EventID == nil && d.MessageId != "" {
 			rec.EventID = sp(d.MessageId)
@@ -112,9 +136,6 @@ func (c *rabbitConnector) ReadPage(ctx context.Context, cursor map[string]string
 		}
 		if rec.CorrelationRef == nil && d.CorrelationId != "" {
 			rec.CorrelationRef = sp(d.CorrelationId)
-		}
-		if d.Redelivered {
-			rec.Fields["_amqp_redelivered"] = sp("true")
 		}
 		pg.Records = append(pg.Records, rec)
 	}

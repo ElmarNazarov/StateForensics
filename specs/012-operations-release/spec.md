@@ -38,6 +38,10 @@ performance targets, release.
 - The Helm chart is installed on a throwaway kind cluster with the image built from the
   checkout: rollout, `/healthz`, `/readyz`, an authenticated API call and `helm test`
   (CI job `helm-kind`).
+- The team profile is installed on a throwaway multi-node kind cluster with an enforcing CNI:
+  replicas spread across nodes, the lab and lab workers isolated by NetworkPolicy, lab workers
+  without source credentials, and jobs of a lost node re-run elsewhere while the API keeps
+  answering (CI job `helm-multinode`).
 - The Compose demo is installed from a fresh checkout exactly as the README documents it and
   removed with `down -v` (CI job `compose-clean-install`).
 - The whole git history is scanned for secrets with gitleaks; the allowlist covers only

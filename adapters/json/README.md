@@ -8,6 +8,7 @@ A JSON array or a JSON Lines file below the import root.
 
 ## Read-only guarantees
 
+- One JSON value per record: trailing data, invalid UTF-8, duplicate keys and field-name collisions (`{"a.b":..,"a":{"b":..}}`) are quarantined with the raw bytes, never repaired or resolved silently.
 - Same file rules as CSV: read-only open, import-root confinement, protected paths refused.
 - Numbers are kept as their JSON text, so no float rounding happens before the engine.
 - Lines that do not parse are quarantined with the raw digest.
@@ -27,6 +28,10 @@ Schema: `schemas/source/source-spec.v1.schema.json`. Full reference: [sources gu
 
 ## Tests
 
+- `internal/sources/file_parsing_test.go::TestJSONLStrictDecodingQuarantines`
+- `internal/sources/file_parsing_test.go::TestJSONArrayStrict`
+- `internal/sources/jsonstrict_test.go::TestDecodeStrictRefusesTrailingDataInvalidUTF8AndDuplicateKeys`
+- `internal/sources/jsonstrict_test.go::TestFlattenStrictCollisionIsAnError`
 - `internal/sources/sources_test.go::TestJSONLPreservesNumbersAndQuarantines`
 - `internal/sources/encoding_test.go::TestRowLimitAppliesToJSONAndXLSX`
 - `internal/sources/protected_test.go::TestFileSourceRefusesProtectedPaths`
