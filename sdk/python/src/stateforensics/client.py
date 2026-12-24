@@ -146,8 +146,13 @@ class Client:
         projects: list[str] | None = None,
         sources: list[str] | None = None,
         ttl_hours: int = 0,
+        reason: str = "",
     ) -> dict[str, Any]:
-        """Issue an API token (the secret is in ``token`` and is shown once). Restrictions only narrow the caller's."""
+        """Issue an API token (the secret is in ``token`` and is shown once). Restrictions only narrow the caller's.
+
+        ``reason`` is required when a global administrator issues a token for a human subject that is
+        already a project member (break-glass impersonation: at most 24 hours, no evidence, export or approvals).
+        """
         body: dict[str, Any] = {
             "subject": subject,
             "scopes": scopes or [],
@@ -155,6 +160,8 @@ class Client:
             "sources": sources or [],
             "ttl_hours": ttl_hours,
         }
+        if reason:
+            body["reason"] = reason
         return self.request("POST", "/v1/tokens", body)
 
     def tokens(self, subject: str = "") -> list[dict[str, Any]]:

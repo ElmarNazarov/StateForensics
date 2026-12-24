@@ -133,9 +133,13 @@ func (s *Service) beginValidation(ctx context.Context, project, id string) strin
 func (s *Service) endValidation(ctx context.Context, project, id, prev string, verr error) {
 	var src domain.Source
 	from, to := "", ""
+	ref := ""
+	if verr != nil {
+		ref = s.sourceErrorRef(ctx, project, id, verr.Error())
+	}
 	_ = s.Store.Update(ctx, storage.KSource, project, id, &src, func() error {
 		from, to = src.State, src.State
-		src.UpdatedAt, src.LastError = s.Now(), ""
+		src.UpdatedAt, src.LastError, src.LastErrorRef = s.Now(), "", ref
 		if verr != nil {
 			src.LastError = verr.Error()
 		}

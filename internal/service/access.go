@@ -117,6 +117,8 @@ func (s *Service) CreateSession(ctx context.Context, req SessionRequest) (string
 		return "", Session{}, Denied("global administrator tokens cannot open browser sessions: sign in with a personal user token (stateforensics token create --subject <user>) or through your identity provider")
 	case p.Kind == "service":
 		return "", Session{}, Denied("service principals cannot open browser sessions")
+	case p.Impersonated:
+		return "", Session{}, Denied("an impersonation token cannot open browser sessions")
 	}
 	projects := slices.Clone(req.Projects)
 	if len(p.Projects) > 0 {
@@ -389,12 +391,24 @@ func (s *Service) ConnectorHealth(ctx context.Context, project string) ([]map[st
 	}
 	p := auth.From(ctx)
 	out := []map[string]any{}
+	// The text of a last error is shown to a global administrator (the deployment view) and to
+	// evidence readers of the project; operators get its stable code and correlation reference.
+	evidence := map[string]bool{}
 	for _, x := range all {
 		if len(p.Sources) > 0 && !slices.Contains(p.Sources, x.ID) {
 			continue
 		}
+		full, ok := evidence[x.ProjectID]
+		if !ok {
+			full = p.Admin || s.Authz.Authorize(ctx, p, x.ProjectID, auth.EvidenceRead) == nil
+			evidence[x.ProjectID] = full
+		}
+		lastErr := x.LastError
+		if !full {
+			lastErr = sanitizedSourceError(x)
+		}
 		out = append(out, map[string]any{"project": x.ProjectID, "source": x.Spec.SourceID, "source_id": x.ID, "adapter": x.Spec.Adapter, "state": x.State,
-			"completeness": x.Completeness, "last_error": x.LastError, "updated_at": x.UpdatedAt})
+			"completeness": x.Completeness, "last_error": lastErr, "last_error_code": x.LastErrorCode, "last_error_ref": x.LastErrorRef, "updated_at": x.UpdatedAt})
 	}
 	return out, nil
 }

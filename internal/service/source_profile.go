@@ -32,6 +32,9 @@ func (s *Service) GetSourceProfile(ctx context.Context, project, id string) (dom
 	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
 		return domain.SourceProfile{}, err
 	}
+	if err := s.visibleSource(ctx, project, id); err != nil {
+		return domain.SourceProfile{}, err
+	}
 	var p domain.SourceProfile
 	return p, s.Store.Get(ctx, storage.KSourceProfile, project, id, &p)
 }

@@ -766,22 +766,43 @@ func (s *Service) updateRecState(ctx context.Context, project string, rec *domai
 	_ = s.Store.Update(ctx, storage.KReconciliation, project, rec.ID, rec, func() error { rec.State = state; return nil })
 }
 
+// GetReconciliation returns a reconciliation. Its result summary and matching counts are
+// evidence (the same counts GetJob withholds): a caller without evidence.read gets the run's
+// state, inputs and completeness without them.
 func (s *Service) GetReconciliation(ctx context.Context, project, id string) (domain.Reconciliation, error) {
-	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+	p, err := s.authorize(ctx, project, auth.ProjectRead)
+	if err != nil {
 		return domain.Reconciliation{}, err
 	}
 	var r domain.Reconciliation
-	return r, s.Store.Get(ctx, storage.KReconciliation, project, id, &r)
+	if err := s.Store.Get(ctx, storage.KReconciliation, project, id, &r); err != nil {
+		return r, err
+	}
+	if s.Authz.Authorize(ctx, p, project, auth.EvidenceRead) != nil {
+		withholdRecResult(&r)
+	}
+	return r, nil
 }
 
+// ListReconciliations lists a project's reconciliations under the GetReconciliation rules.
 func (s *Service) ListReconciliations(ctx context.Context, project string) ([]domain.Reconciliation, error) {
-	if _, err := s.authorize(ctx, project, auth.ProjectRead); err != nil {
+	p, err := s.authorize(ctx, project, auth.ProjectRead)
+	if err != nil {
 		return nil, err
 	}
 	out := []domain.Reconciliation{}
-	err := listAll(ctx, s.Store, storage.KReconciliation, project, nil, &out)
-	return out, err
+	if err := listAll(ctx, s.Store, storage.KReconciliation, project, nil, &out); err != nil {
+		return out, err
+	}
+	if s.Authz.Authorize(ctx, p, project, auth.EvidenceRead) != nil {
+		for i := range out {
+			withholdRecResult(&out[i])
+		}
+	}
+	return out, nil
 }
+
+func withholdRecResult(r *domain.Reconciliation) { r.Summary, r.Matching = nil, nil }
 
 // FindingFilter selects findings (SF-FR-18). With ReconciliationID or Cutoff the listing
 // reads what those reconciliations reported (immutable occurrences, one row per
