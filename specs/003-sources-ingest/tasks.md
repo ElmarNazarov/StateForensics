@@ -28,6 +28,7 @@ Checked = implemented and verified by the tests listed in the test plan.
 - [x] SQL snapshot dedup with a membership manifest (D-03)
 - [x] Schema version history, compatibility rules and four-eyes revisions (D-04)
 - [x] Restricted quarantine raw buffer and reprocessing (D-05)
+- [x] Reprocessing selected quarantine record ids leaves the other open records of the source untouched (D-05; `internal/service/quarantine_guard_test.go::TestGuardReprocessOnlySelectedRecords`)
 - [x] Four-eyes source approval (D-06)
 - [x] Configurable reconciliation event budget (D-07)
 - [x] Declared CSV encodings and uniform row limits (D-08)
