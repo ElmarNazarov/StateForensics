@@ -1,0 +1,230 @@
+{
+  "id": "V-25",
+  "family": "redelivery_metadata_only",
+  "title": "Redelivery with an incremented delivery attempt counter",
+  "description": "SHP-3 DELIVERED (event te-31) is re-published at a later offset with delivery_attempt 2 instead of 1; status and event time are unchanged. SHP-4 was returned according to the carrier but the OMS still shows DELIVERED. Treating the changed copy as conflicting input is part of the mechanic under test.",
+  "cutoff": "2026-11-18T18:00:00Z",
+  "left": {
+    "spec": {
+      "sourceId": "carrier",
+      "adapter": "kafka-v1",
+      "schemaVersion": "carrier-v1",
+      "scope": {
+        "entityType": "tracking_event",
+        "topics": [
+          "carrier.tracking"
+        ]
+      },
+      "keys": {
+        "tracking_event": [
+          "tracking_no"
+        ]
+      },
+      "fields": {
+        "tracking_no": {
+          "type": "id"
+        },
+        "status": {
+          "type": "string"
+        },
+        "delivery_attempt": {
+          "type": "integer"
+        }
+      },
+      "eventId": {
+        "field": "eid",
+        "traceField": "trace"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      }
+    },
+    "records": [
+      {
+        "topic": "carrier.tracking",
+        "partition": 0,
+        "offset": 0,
+        "value": {
+          "eid": "te-30",
+          "tracking_no": "SHP-3",
+          "status": "IN_TRANSIT",
+          "delivery_attempt": "1",
+          "ts": "2026-11-18T07:00:00Z",
+          "trace": "tr-b0"
+        }
+      },
+      {
+        "topic": "carrier.tracking",
+        "partition": 0,
+        "offset": 1,
+        "value": {
+          "eid": "te-31",
+          "tracking_no": "SHP-3",
+          "status": "DELIVERED",
+          "delivery_attempt": "1",
+          "ts": "2026-11-18T11:00:00Z",
+          "trace": "tr-b1"
+        }
+      },
+      {
+        "topic": "carrier.tracking",
+        "partition": 0,
+        "offset": 2,
+        "value": {
+          "eid": "te-40",
+          "tracking_no": "SHP-4",
+          "status": "RETURNED",
+          "delivery_attempt": "1",
+          "ts": "2026-11-18T11:30:00Z",
+          "trace": "tr-b2"
+        }
+      },
+      {
+        "topic": "carrier.tracking",
+        "partition": 0,
+        "offset": 3,
+        "value": {
+          "eid": "te-31",
+          "tracking_no": "SHP-3",
+          "status": "DELIVERED",
+          "delivery_attempt": "2",
+          "ts": "2026-11-18T11:00:00Z",
+          "trace": "tr-b1"
+        }
+      }
+    ]
+  },
+  "right": {
+    "spec": {
+      "sourceId": "oms",
+      "adapter": "jsonl-v1",
+      "schemaVersion": "oms-v1",
+      "scope": {
+        "entityType": "shipment"
+      },
+      "keys": {
+        "shipment": [
+          "shipment_ref"
+        ]
+      },
+      "fields": {
+        "shipment_ref": {
+          "type": "id"
+        },
+        "carrier_status": {
+          "type": "string"
+        }
+      },
+      "eventId": {
+        "field": "eid"
+      },
+      "time": {
+        "observedZone": "UTC",
+        "eventTimeField": "ts",
+        "allowedLateSeconds": 60
+      },
+      "completeness": "declared-complete"
+    },
+    "records": [
+      {
+        "eid": "oms-3",
+        "shipment_ref": "SHP-3",
+        "carrier_status": "DELIVERED",
+        "ts": "2026-11-18T14:00:00Z"
+      },
+      {
+        "eid": "oms-4",
+        "shipment_ref": "SHP-4",
+        "carrier_status": "DELIVERED",
+        "ts": "2026-11-18T14:00:00Z"
+      }
+    ]
+  },
+  "rules": {
+    "name": "v2-redeliver-attempt",
+    "entityTypes": {
+      "parcel": {
+        "key": [
+          "tracking_no"
+        ],
+        "sources": {
+          "carrier": {
+            "entityType": "tracking_event",
+            "fieldMap": {
+              "status": "status"
+            }
+          },
+          "oms": {
+            "entityType": "shipment",
+            "fieldMap": {
+              "tracking_no": "shipment_ref",
+              "carrier_status": "carrier_status"
+            }
+          }
+        }
+      }
+    },
+    "invariants": [
+      {
+        "id": "oms-status-eq-carrier-status",
+        "version": 1,
+        "entityType": "parcel",
+        "status": "approved",
+        "statement": {
+          "op": "eq",
+          "args": [
+            {
+              "field": "carrier_status",
+              "source": "oms"
+            },
+            {
+              "authority": "status"
+            }
+          ]
+        },
+        "lagSeconds": 300,
+        "requires": [
+          "carrier",
+          "oms"
+        ],
+        "severity": "high"
+      }
+    ],
+    "authorities": [
+      {
+        "entityType": "parcel",
+        "field": "status",
+        "source": "carrier",
+        "version": 1
+      }
+    ]
+  },
+  "intendedInputAnomalies": [
+    "quarantine"
+  ],
+  "truth": {
+    "categories": {
+      "parcel:SHP-3": "MATCHED",
+      "parcel:SHP-4": "CONFIRMED_MISMATCH"
+    },
+    "knowable": true,
+    "rationale": "Both copies of te-31 say DELIVERED; the attempt counter is delivery metadata that the rule does not read, so SHP-3 is DELIVERED in both systems whichever copy is kept (treating the copy as conflicting input and abstaining is a conservative miss). SHP-4 is RETURNED at the carrier and DELIVERED in the OMS, 6.5 hours before the cutoff."
+  },
+  "baseline": {
+    "entityType": "parcel",
+    "left": {
+      "key": [
+        "tracking_no"
+      ],
+      "value": "status"
+    },
+    "right": {
+      "key": [
+        "shipment_ref"
+      ],
+      "value": "carrier_status"
+    }
+  }
+}
