@@ -182,7 +182,8 @@ flowchart LR
 | RPO резервной копии ≤ 15 мин, восстановление ≤ 2 ч (SF-NFR-18) | Граница RPO 604 с, восстановление 1,9 с ([артефакт](benchmarks/results/sfops-20261221T192838Z.md)) | Только на малом наборе данных |
 | Покрытие тестами ≥ 85 % критичных частей движка (SF-NFR-19) | Критичный набор 90,5 %; Go в целом 71,0 % ([артефакт](benchmarks/results/coverage-20261221.json)) | Границы набора требуют приёмки |
 
-Статус каждого требования — в [отчёте о трассируемости](docs/specifications/traceability-report.md).
+Статус каждого требования — в [specs/revision-manifest.json](specs/revision-manifest.json); каждая
+папка фичи в [specs/](specs/) перечисляет свои требования и тесты.
 
 ## Быстрый старт
 
@@ -340,9 +341,9 @@ flowchart TB
 | Безопасное исправление | [Лаборатория: что значит каждый вердикт](docs/guides/recovery-lab.md) · [Пакеты дел и офлайн-воспроизведение](docs/guides/bundles.md) |
 | Эксплуатация | [Эксплуатация](docs/guides/operations.md) · [Интеграции: API, SDK, MCP, ИИ](docs/guides/integrations.md) · [Релиз и подписанные артефакты](docs/guides/release.md) |
 | Доверие | [Модель угроз](docs/security/threat-model.md) · [SECURITY.md](SECURITY.md) |
-| Честные ограничения | [Известные ограничения](docs/guides/known-limits.md) · [Отчёт о трассируемости](docs/specifications/traceability-report.md) |
+| Честные ограничения | [Известные ограничения](docs/guides/known-limits.md) · [Статус требований](specs/revision-manifest.json) |
 | Доказательства | [Бенчмарки](benchmarks/README.md) · [Измеренные результаты](benchmarks/results) · [Отложенная выборка с новыми видами сбоев](docs/bench/unseen-holdout.md) · [Changelog](CHANGELOG.md) |
-| Участие в разработке | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [Процесс работы со спецификацией](docs/guides/spec-process.md) · [ADR](docs/adr) · [RFC](docs/rfcs/README.md) · [Техническое задание](docs/specifications/technical-specification.md) ([история редакций](docs/specifications/MASTER_REVISION.md), [требования](docs/specifications/requirements.yaml), [папки фич](specs/)) |
+| Участие в разработке | [CONTRIBUTING.md](CONTRIBUTING.md) · [Процесс работы со спецификацией](docs/guides/spec-process.md) · [ADR](docs/adr) · [RFC](docs/rfcs/README.md) · [Папки фич](specs/) · [Идентификаторы требований](specs/revision-manifest.json) |
 
 ## Состояние проекта
 
@@ -363,11 +364,11 @@ flowchart TB
 - Ни один релиз ещё не помечен тегом и не опубликован.
 
 Полный список — в [известных ограничениях](docs/guides/known-limits.md), статус каждого
-требования — в [отчёте о трассируемости](docs/specifications/traceability-report.md).
+требования — в [specs/revision-manifest.json](specs/revision-manifest.json).
 
 ## Участие и безопасность
 
-Начните с [CONTRIBUTING.md](CONTRIBUTING.md) и [AGENTS.md](AGENTS.md). Любое изменение поведения начинается с папки фичи в [specs/](specs/) и
+Начните с [CONTRIBUTING.md](CONTRIBUTING.md). Любое изменение поведения начинается с папки фичи в [specs/](specs/) и
 падающего теста. Об уязвимостях сообщайте так, как описано в [SECURITY.md](SECURITY.md).
 
 ## Лицензия

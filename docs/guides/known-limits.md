@@ -2,7 +2,7 @@
 
 This page states what has **not** been built, measured or tested, and where a measured
 result falls short of its target. The status of every requirement is in
-[traceability-report.md](../specifications/traceability-report.md). Items marked
+[`specs/revision-manifest.json`](../../specs/revision-manifest.json). Items marked
 *mitigated* are partly addressed but not closed; items marked *open* are not addressed yet.
 Nothing is `accepted`: acceptance needs an independent reviewer (SD-08).
 
@@ -180,7 +180,8 @@ not verdicts, so they do not count as false positives; a verdict outside the tru
 
 ## Specification and process
 
-- **Master specification and constitution** are still drafts; approving them, and the
+- **Master specification and its principles** are still drafts (revision facts in
+  `specs/revision-manifest.json`); approving them, and the
   support matrix, is for the owner (SD-01 records the draft, not an approval).
 - **Acceptance** (SD-08, SD-09): no requirement is `accepted`; that needs an independent
   reviewer, and `just spec-release-check` fails until every mandatory ID is accepted.

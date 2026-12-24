@@ -178,7 +178,8 @@ written inside the project, not by an outside party.
 | Backup RPO ≤ 15 min, restore ≤ 2 h (SF-NFR-18) | RPO bound 604 s, restore 1.9 s ([artifact](benchmarks/results/sfops-20261221T192838Z.md)) | Small dataset only |
 | Coverage ≥ 85 % of critical engine parts (SF-NFR-19) | Critical set 90.5 %; Go overall 71.0 % ([artifact](benchmarks/results/coverage-20261221.json)) | Scope needs acceptance |
 
-The status of every requirement is in the [traceability report](docs/specifications/traceability-report.md).
+The status of every requirement is in [specs/revision-manifest.json](specs/revision-manifest.json); each
+feature folder in [specs/](specs/) lists its requirements and tests.
 
 ## Quick start
 
@@ -332,9 +333,9 @@ knowledge-time cutoffs ([ADR-0004](docs/adr/0004-knowledge-time-cutoffs.md)) and
 | Fixing safely | [Recovery lab: what each verdict means](docs/guides/recovery-lab.md) · [Case bundles and offline replay](docs/guides/bundles.md) |
 | Running it | [Operations](docs/guides/operations.md) · [Integrations: API, SDKs, MCP, AI](docs/guides/integrations.md) · [Release and signed artifacts](docs/guides/release.md) |
 | Trust | [Threat model](docs/security/threat-model.md) · [SECURITY.md](SECURITY.md) |
-| Honest limits | [Known limits](docs/guides/known-limits.md) · [Traceability report](docs/specifications/traceability-report.md) |
+| Honest limits | [Known limits](docs/guides/known-limits.md) · [Requirement status](specs/revision-manifest.json) |
 | Evidence | [Benchmarks](benchmarks/README.md) · [Measured results](benchmarks/results) · [Unseen-failure holdout](docs/bench/unseen-holdout.md) · [Changelog](CHANGELOG.md) |
-| Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [Spec process](docs/guides/spec-process.md) · [ADRs](docs/adr) · [RFCs](docs/rfcs/README.md) · [Technical specification (RU)](docs/specifications/technical-specification.md) ([revision record](docs/specifications/MASTER_REVISION.md), [requirements](docs/specifications/requirements.yaml), [feature folders](specs/)) |
+| Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) · [Spec process](docs/guides/spec-process.md) · [ADRs](docs/adr) · [RFCs](docs/rfcs/README.md) · [Feature folders](specs/) · [Requirement IDs](specs/revision-manifest.json) |
 
 ## Project status
 
@@ -354,11 +355,11 @@ acceptance needs an independent reviewer. The main gaps, stated plainly:
 - The unseen-failure holdout was written inside the project, and its post-fix run is not blind.
 
 The complete list is in [Known limits](docs/guides/known-limits.md), and the status of every
-requirement is in the [traceability report](docs/specifications/traceability-report.md).
+requirement is in [specs/revision-manifest.json](specs/revision-manifest.json).
 
 ## Contributing and security
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Every behaviour change starts from its feature folder in [specs/](specs/) and
+Start with [CONTRIBUTING.md](CONTRIBUTING.md). Every behaviour change starts from its feature folder in [specs/](specs/) and
 a failing test. Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## Licence

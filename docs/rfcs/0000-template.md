@@ -19,8 +19,8 @@ planned results explicitly.
 
 ## Current specification
 
-Quote or link the requirement text and the sections of
-`docs/specifications/technical-specification.md` affected.
+Name the requirement IDs (from `specs/revision-manifest.json`), quote the requirement text and
+name the sections of the master specification affected.
 
 ## Proposal
 

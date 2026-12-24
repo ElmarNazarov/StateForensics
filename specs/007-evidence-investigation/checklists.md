@@ -19,7 +19,7 @@
 - [ ] A bundle exported by this engine replays to the same graph digest
       (`internal/service/s1_test.go::TestS1EndToEnd`). Bundles from the earlier engine do not
       (D-4).
-- [ ] Tests added first; `docs/specifications/traceability.yaml` updated; `just spec-check` passes.
+- [ ] Tests added first; requirement status change named in the pull request; `just spec-check` passes.
 
 ## Release checklist
 

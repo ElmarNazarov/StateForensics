@@ -3,7 +3,7 @@ status: verified
 ---
 # 014 Controlled cause-injection lab experiments
 
-Status: see `docs/specifications/traceability.yaml` (SF-FR-22 and SF-T-21 are mapped to this
+Status: see `specs/revision-manifest.json` (SF-FR-22 and SF-T-21 are mapped to this
 folder; they were mapped to `007-evidence-investigation` before).
 
 ## Scope
@@ -68,7 +68,7 @@ only; it is never a historical claim.
 ## Out of scope
 
 - Any write to a production source, publication to a live topic, or free-form SQL/commands
-  (constitution). Faults exist only in lab fixtures.
+  (CONTRIBUTING.md hard rules). Faults exist only in lab fixtures.
 - Counterfactual claims about what happened in production.
 - New MCP tools: the §9 tool list is fixed. Experiments are returned by the read-only
   `get_evidence_timeline`; approving or starting one stays a human/REST/CLI/SDK action.

@@ -3,7 +3,7 @@ status: implemented
 ---
 # 013 Knowledge-time completeness
 
-Status: see `docs/specifications/traceability.yaml`. Decision record:
+Status: see `specs/revision-manifest.json`. Decision record:
 `docs/adr/0004-knowledge-time-cutoffs.md` (supersedes ADR-0003 decision 1).
 
 ## Scope
@@ -96,7 +96,7 @@ ingestion, 006 reconciliation). This folder states the cross-cutting behaviour t
 ## Out of scope
 
 - Any write to a production source, publication to a live topic, or free-form SQL or
-  commands (constitution). Recovery stays in the lab.
+  commands (CONTRIBUTING.md hard rules). Recovery stays in the lab.
 - A per-key retention horizon (the horizon is per entity type).
 - Snapshot membership history (only the latest complete snapshot is kept).
 

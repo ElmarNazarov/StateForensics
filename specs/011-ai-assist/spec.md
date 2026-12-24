@@ -3,7 +3,7 @@ status: verified
 ---
 # 011 Optional AI assistance
 
-Status: see `docs/specifications/traceability.yaml`.
+Status: see `specs/revision-manifest.json`.
 
 ## Scope
 
@@ -16,7 +16,7 @@ Off by default; redaction; typed hypotheses grounded in graph nodes and capped a
 
 ## Out of scope
 
-- Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
+- Any write to a production source, publication to a live topic, or free-form SQL/commands (CONTRIBUTING.md hard rules).
 
 ## Readiness
 

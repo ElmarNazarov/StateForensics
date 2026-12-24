@@ -3,7 +3,7 @@ status: verified
 ---
 # 007 Evidence graph, timeline and hypotheses
 
-Status: see `docs/specifications/traceability.yaml`.
+Status: see `specs/revision-manifest.json`.
 
 ## Scope
 
@@ -149,7 +149,7 @@ The graph-linked part of SF-FR-24 is implemented here; the requirement itself is
 
 ## Out of scope
 
-- Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
+- Any write to a production source, publication to a live topic, or free-form SQL/commands (CONTRIBUTING.md hard rules).
 - Producing EXPERIMENT_SUPPORTED from a lab trial (owned by the recovery-lab work, SF-T-21).
 
 ## Readiness

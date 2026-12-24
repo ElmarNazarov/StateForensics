@@ -3,7 +3,7 @@ status: verified
 ---
 # 006 Invariants, completeness and findings
 
-Status: see `docs/specifications/traceability.yaml`.
+Status: see `specs/revision-manifest.json`.
 
 ## Scope
 
@@ -59,7 +59,7 @@ Authority registry, invariant DSL, watermarks and windows, nine finding categori
 
 ## Out of scope
 
-- Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
+- Any write to a production source, publication to a live topic, or free-form SQL/commands (CONTRIBUTING.md hard rules).
 
 ## Readiness
 

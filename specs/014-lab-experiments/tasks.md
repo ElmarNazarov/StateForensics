@@ -1,7 +1,7 @@
 # Tasks — Controlled cause-injection lab experiments
 
 Checked = implemented and covered by the tests in the test plan (statuses in
-`docs/specifications/traceability.yaml` are set by the registry owner).
+`specs/revision-manifest.json` come from the requirement registry).
 
 - [x] Experiment oracle with control run and fixture-scoped note (`experiment.rs`).
 - [x] Typed lab faults in both profiles; pre-fault provisioning and delivery routes

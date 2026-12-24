@@ -3,7 +3,7 @@ status: verified
 ---
 # 003 Read-only sources and ingestion ledger
 
-Status: see `docs/specifications/traceability.yaml`.
+Status: see `specs/revision-manifest.json`.
 
 ## Scope
 
@@ -40,7 +40,7 @@ SourceSpec v1, read-only adapters (files, SQL, REST/OData, Debezium, Kafka, Rabb
 
 ## Out of scope
 
-- Any write to a production source, publication to a live topic, or free-form SQL/commands (constitution).
+- Any write to a production source, publication to a live topic, or free-form SQL/commands (CONTRIBUTING.md hard rules).
 
 ## Readiness
 

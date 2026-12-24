@@ -3,7 +3,7 @@
 The recovery lab rehearses approved recovery plans against synthetic state, never against a
 live system (see the [recovery lab guide](../docs/guides/recovery-lab.md)). This directory
 is the catalog of the lab pieces named in section 10 of the
-[specification](../docs/specifications/technical-specification.md) and of every lab profile
+master specification (the list is in `layout` of `specs/revision-manifest.json`) and of every lab profile
 the code registers. The Go and Rust code is not moved here; each README points to it.
 
 | Directory | What it is | Profile |
