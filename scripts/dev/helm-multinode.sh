@@ -47,6 +47,11 @@ diag() {
   kubectl get nodes -o wide || true
   kubectl -n "$ns" get pods,svc,pvc,networkpolicy -o wide || true
   kubectl -n "$ns" get events --sort-by=.lastTimestamp | tail -60 || true
+  # Cluster services the API path depends on (CoreDNS, kube-proxy, Calico) and which API pods
+  # the Service still sends traffic to.
+  kubectl -n kube-system get pods -o wide || true
+  kubectl -n "$ns" get endpointslices -l kubernetes.io/service-name="$svc" -o yaml 2>/dev/null | grep -E 'addresses:|- [0-9]|ready:|serving:|terminating:|nodeName:' || true
+  kubectl -n "$ns" exec probe -c probe -- nslookup "$svc" 2>&1 | tail -4 || true
   for d in $(kubectl -n "$ns" get deploy -o name 2>/dev/null); do kubectl -n "$ns" logs "$d" --all-containers --tail=60 || true; done
   # Where jobs stand and what the database waits on: a session of a lost node that still
   # holds locks shows up as "idle in transaction" with others waiting on Lock.
@@ -97,6 +102,20 @@ kubectl wait nodes --all --for=condition=Ready --timeout=300s
 mapfile -t workers < <(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
 [ "${#workers[@]}" = 3 ] || fail "want 3 worker nodes, got ${#workers[@]}"
 kubectl get nodes -L stateforensics.io/pool
+
+step "cluster DNS spread over nodes"
+# CoreDNS is scheduled as soon as the first node turns Ready after the CNI install, so both
+# replicas often land on the same node (kubeadm asks for anti-affinity only as a preference).
+# When that node is the one the node-loss check kills, cluster DNS is gone until the taint
+# manager evicts the pods 300 s later: every Service name stops resolving, the job polls
+# below cannot reach the API although the jobs themselves finish, and the check fails at its
+# 300 s deadline. Make the anti-affinity a hard rule, so losing one node never takes all of
+# cluster DNS with it, and prove the spread.
+kubectl -n kube-system patch deploy coredns --type merge -p '{"spec":{"template":{"spec":{"affinity":{"podAntiAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[{"labelSelector":{"matchLabels":{"k8s-app":"kube-dns"}},"topologyKey":"kubernetes.io/hostname"}]}}}}}}' >/dev/null
+kubectl -n kube-system rollout status deploy/coredns --timeout=300s
+dns_nodes=$(kubectl -n kube-system get pods -l k8s-app=kube-dns --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | sort -u | grep -c . || true)
+[ "$dns_nodes" -ge 2 ] || fail "CoreDNS replicas run on $dns_nodes node(s); want at least 2"
+ok "CoreDNS replicas on $dns_nodes distinct nodes"
 
 step "images and shared volumes"
 kind load docker-image "$image" --name "$cluster" --nodes "$(IFS=,; echo "${workers[*]}")"
@@ -285,16 +304,21 @@ ok "$sources file sources registered and approved by a second admin (four eyes)"
 
 job_state() { api GET "/v1/jobs/$1" | jq -r '[.state, .attempts, (.lease_owner // "")] | join(" ")'; }
 wait_jobs() { # timeout ids...
-  local deadline=$(( $(date +%s) + $1 )) id st left
+  local deadline=$(( $(date +%s) + $1 )) id st left polls=0 unanswered=0
   shift
   while :; do
     left=0
     for id in "$@"; do
       st=$(job_state "$id" 2>/dev/null | awk '{print $1}')
+      polls=$((polls + 1))
+      [ -n "$st" ] || unanswered=$((unanswered + 1))
       case "$st" in SUCCEEDED) ;; FAILED|CANCELLED) fail "job $id ended $st: $(api GET "/v1/jobs/$id" | jq -c '{error, error_code, events}')";; *) left=$((left + 1));; esac
     done
     [ $left = 0 ] && return 0
-    [ "$(date +%s)" -lt "$deadline" ] || return 1
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "wait_jobs: $left job(s) not seen SUCCEEDED; $unanswered of $polls job polls got no answer from the API" >&2
+      return 1
+    fi
     sleep 2
   done
 }

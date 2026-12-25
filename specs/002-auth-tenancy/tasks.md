@@ -11,6 +11,9 @@ Checked = implemented and verified by the tests listed in the test plan.
 
 - [x] Token list and revoke: service, API, CLI, Python and TypeScript SDKs; cascade; audit.
 - [x] Browser sessions (cookie + CSRF); admin tokens refused for sessions and from browsers.
+- [x] CSRF check proven against every one-character change of the token; the API test's
+      "wrong" token always differs from the real one (it was the real token for 1 session
+      in 256).
 - [x] OIDC tests against a local issuer (httptest JWKS); `email_verified`; namespaced subjects.
 - [x] API TLS (`SF_TLS_CERT`/`SF_TLS_KEY`) and plaintext refusal; Compose/Helm/Docker settings.
 - [x] Versioned, hashed project policy referenced by approvals; owner-only changes.
