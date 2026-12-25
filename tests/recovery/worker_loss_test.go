@@ -159,9 +159,14 @@ func onboard(t *testing.T, w *harness.World) (project string, sources []string) 
 func TestWorkerLossMidJobRetriesWithoutDuplicates(t *testing.T) {
 	w := harness.New(t)
 	project, sources := onboard(t, w)
+	// Worker A's lease is short so that it expires soon after A dies. Worker B, the healthy
+	// one, gets a lease long enough that a slow runner cannot miss its heartbeats: with the
+	// same 300 ms lease, B sometimes lost its own lease on Windows CI, the job was reaped
+	// again and the test saw a third attempt.
 	const ttl = 300 * time.Millisecond
+	const healthyTTL = 3 * time.Second
 	dying := newDyingStore(w.Store)
-	a, b := worker(t, w, dying, ttl), worker(t, w, w.Store, ttl)
+	a, b := worker(t, w, dying, ttl), worker(t, w, w.Store, healthyTTL)
 	ctx := principal("alice")
 
 	for _, sid := range sources[1:] { // the warehouse source: JSONL events with ids
