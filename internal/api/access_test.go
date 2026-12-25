@@ -129,7 +129,19 @@ func TestAPIBrowserSessionCookieAndCSRF(t *testing.T) {
 	if r, _ := raw(t, "GET", base+"/v1/sessions/current", aliceTok, nil, nil, nil); r.StatusCode != 404 {
 		t.Fatalf("current session with a bearer token: %d", r.StatusCode)
 	}
-	for name, h := range map[string]map[string]string{"no csrf": {}, "wrong csrf": {"X-SF-CSRF": "00" + csrf[2:]}, "cross origin": {"X-SF-CSRF": csrf, "Origin": "https://evil.example.test"}} {
+	// The wrong token differs from the real one in its first character whatever that character
+	// is: overwriting it with a fixed "00" left the token unchanged for the one session in 256
+	// whose token starts with "00", and the request was then rightly accepted.
+	wrong := []byte(csrf)
+	if wrong[0] == '0' {
+		wrong[0] = '1'
+	} else {
+		wrong[0] = '0'
+	}
+	if string(wrong) == csrf {
+		t.Fatal("the wrong CSRF token equals the real one")
+	}
+	for name, h := range map[string]map[string]string{"no csrf": {}, "wrong csrf": {"X-SF-CSRF": string(wrong)}, "cross origin": {"X-SF-CSRF": csrf, "Origin": "https://evil.example.test"}} {
 		if r, body := raw(t, "POST", base+"/v1/projects", "", ck, map[string]any{"name": "x"}, h); r.StatusCode != 403 || body["code"] != "POLICY_DENIED" {
 			t.Fatalf("%s: %d %v", name, r.StatusCode, body)
 		}
