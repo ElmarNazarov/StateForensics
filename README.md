@@ -8,7 +8,7 @@
   <a href="https://github.com/ElmarNazarov/StateForensics/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ElmarNazarov/StateForensics/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/ElmarNazarov/StateForensics/actions/workflows/sdd.yml"><img alt="Spec-driven development gates" src="https://github.com/ElmarNazarov/StateForensics/actions/workflows/sdd.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="Apache 2.0 licence" src="https://img.shields.io/badge/licence-Apache_2.0-15803D?style=flat-square"></a>
-  <img alt="version 0.9.0, not released" src="https://img.shields.io/badge/version-0.9.0_unreleased-D97706?style=flat-square">
+  <a href="https://github.com/ElmarNazarov/StateForensics/releases/tag/v0.9.0-rc.1"><img alt="version 0.9.0-rc.1, pre-release" src="https://img.shields.io/badge/version-0.9.0--rc.1_pre--release-D97706?style=flat-square"></a>
   <img alt="production access: read-only" src="https://img.shields.io/badge/production-read--only-1D4ED8?style=flat-square">
 </p>
 
@@ -28,7 +28,7 @@
   <br><sub>A real review in the web UI, one frame per step: the ERP approved 10 units, the warehouse reserved 8. StateForensics confirms the mismatch, shows the evidence, rejects a direct edit of the data, rehearses a safe fix in the lab (<b>LAB_VERIFIED</b>) and still reports production as mismatched, because nobody fixed it there. All data is synthetic.</sub>
 </p>
 
-> **Status: version 0.9.0, not released.** Everything works end to end on synthetic data and is
+> **Status: version 0.9.0-rc.1, a [pre-release](https://github.com/ElmarNazarov/StateForensics/releases/tag/v0.9.0-rc.1).** Everything works end to end on synthetic data and is
 > covered by tests in CI, but nothing has been accepted by an independent reviewer yet, and some
 > targets were missed or not measured. See [Project status](#project-status) and
 > [Known limits](docs/guides/known-limits.md).
@@ -347,7 +347,7 @@ knowledge-time cutoffs ([ADR-0004](docs/adr/0004-knowledge-time-cutoffs.md)) and
 
 ## Project status
 
-**Version 0.9.0, release candidate, not released.** Of the 108 tracked requirements, 94 are verified
+**Version 0.9.0-rc.1, release candidate, published as a [signed pre-release](https://github.com/ElmarNazarov/StateForensics/releases/tag/v0.9.0-rc.1); the final 0.9.0 waits for independent acceptance.** Of the 108 tracked requirements, 94 are verified
 by tests or measurements on synthetic data, 12 are implemented but not fully verified, and 2 are
 still open: independent acceptance and the release gate that depends on it. No requirement is marked
 *accepted*, because acceptance needs an independent reviewer; two independent AI-assisted audits are

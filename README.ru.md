@@ -8,7 +8,7 @@
   <a href="https://github.com/ElmarNazarov/StateForensics/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ElmarNazarov/StateForensics/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/ElmarNazarov/StateForensics/actions/workflows/sdd.yml"><img alt="Проверки разработки по спецификации" src="https://github.com/ElmarNazarov/StateForensics/actions/workflows/sdd.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="Лицензия Apache 2.0" src="https://img.shields.io/badge/licence-Apache_2.0-15803D?style=flat-square"></a>
-  <img alt="версия 0.9.0, не выпущена" src="https://img.shields.io/badge/version-0.9.0_unreleased-D97706?style=flat-square">
+  <a href="https://github.com/ElmarNazarov/StateForensics/releases/tag/v0.9.0-rc.1"><img alt="версия 0.9.0-rc.1, пре-релиз" src="https://img.shields.io/badge/version-0.9.0--rc.1_pre--release-D97706?style=flat-square"></a>
   <img alt="доступ к боевым системам: только чтение" src="https://img.shields.io/badge/production-read--only-1D4ED8?style=flat-square">
 </p>
 
@@ -28,7 +28,7 @@
   <br><sub>Настоящий разбор в веб-интерфейсе, по кадру на шаг: в ERP одобрено 10 единиц, на складе зарезервировано 8. StateForensics подтверждает расхождение, показывает доказательства, отклоняет прямую правку данных, репетирует безопасное исправление в лаборатории (<b>LAB_VERIFIED</b>) и честно сообщает, что в боевой системе всё ещё расхождение: там его никто не исправлял. Все данные синтетические.</sub>
 </p>
 
-> **Статус: версия 0.9.0, не выпущена.** Всё работает от начала до конца на синтетических данных
+> **Статус: версия 0.9.0-rc.1, [пре-релиз](https://github.com/ElmarNazarov/StateForensics/releases/tag/v0.9.0-rc.1).** Всё работает от начала до конца на синтетических данных
 > и покрыто тестами в CI, но независимой приёмки ещё не было, а часть целевых показателей не
 > достигнута или не измерена. Подробнее — в разделе [Состояние проекта](#состояние-проекта) и в
 > [известных ограничениях](docs/guides/known-limits.md) (на английском).
@@ -355,7 +355,7 @@ flowchart TB
 
 ## Состояние проекта
 
-**Версия 0.9.0, кандидат в релиз, не выпущена.** Из 108 отслеживаемых требований 94 подтверждены
+**Версия 0.9.0-rc.1, кандидат в релиз, опубликован как [подписанный пре-релиз](https://github.com/ElmarNazarov/StateForensics/releases/tag/v0.9.0-rc.1); финальная 0.9.0 ждёт независимой приёмки.** Из 108 отслеживаемых требований 94 подтверждены
 тестами или измерениями на синтетических данных, 12 реализованы, но проверены не полностью, и 2 ещё
 открыты: независимая приёмка и зависящий от неё релизный гейт. Ни одно требование не отмечено как
 *принятое* — для этого нужен независимый проверяющий; два независимых аудита с помощью ИИ записаны как
