@@ -50,3 +50,20 @@
   worker and API replicas), and in this cluster the replacements cannot schedule anyway
   (`DoNotSchedule` spread with one healthy core node). The check's failure diagnostics now
   print each job's state and PostgreSQL's sessions.
+- Cluster DNS on the lost node (item 11): with the session guards in place `helm-multinode`
+  still failed once at its 300 s deadline, and its new diagnostics showed every job SUCCEEDED
+  (the in-flight ones with a reaper re-queue and a second attempt) a second after the
+  timeout. The surviving API replica logged no request from the check between the node kill
+  and the taint manager's eviction of the lost node's pods (300 s), and the first request
+  after the eviction succeeded: the check's polls never reached the API, so the job queue
+  was not what failed. The only shared dependency on that path is cluster DNS (the probe
+  addresses the API by its Service name). kubeadm's CoreDNS asks for anti-affinity only as
+  a preference, and both replicas can be scheduled on the first node that turns Ready after
+  the Calico install, so they may share a node; when that node is the one killed, every
+  Service name stops resolving until the eviction recreates CoreDNS elsewhere. The check now
+  makes the CoreDNS anti-affinity a hard rule and proves the replicas run on two nodes
+  before the drill, so one lost worker never takes all of cluster DNS with it (a real
+  cluster runs DNS on several nodes; this is a property of the throwaway kind cluster, not
+  of the product). The 300 s budget and every check are unchanged; a timeout now also
+  reports how many job polls got no answer, and the diagnostics print the kube-system pods,
+  the API Service's endpoints and a name lookup from the probe.
